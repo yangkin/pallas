@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.config.AuthProperties;
 import com.tcl.csot.zhiye.exception.ApiException;
 import com.tcl.csot.zhiye.service.admin.AdminService;
+import com.tcl.csot.zhiye.service.common.RateLimitService;
 import com.tcl.csot.zhiye.util.CurrentPrincipal;
 import com.tcl.csot.zhiye.util.Json;
 import com.tcl.csot.zhiye.util.PlatformToken;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,6 +39,8 @@ public class EmployeeSearchController {
     private final AuthProperties auth;
     private final com.tcl.csot.zhiye.util.ServerPort serverPort;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
+    @Autowired(required = false)
+    private RateLimitService rateLimit;
 
     public EmployeeSearchController(AdminService admin, CurrentPrincipal principal, AuthProperties auth,
                                     com.tcl.csot.zhiye.util.ServerPort serverPort) {
@@ -48,15 +52,26 @@ public class EmployeeSearchController {
 
     @GetMapping("/api/admin/employees/search")
     public List<Map<String, String>> search(@RequestParam String q, HttpServletRequest req) {
-        admin.requireActor(req, principal.workspaceId());
+        String ws = principal.workspaceId();
+        admin.requireActor(req, ws);
+        if (q == null || q.isBlank()) return List.of();
+        checkRateLimit("admin-emp-search:" + ws, 60);
         return searchDirectory(q, req);
     }
 
-    /** 普通员工给应用选择访问名单时搜索同事：只返回姓名和工号，不暴露其它目录字段。 */
+    /** 普通员工给应用选择访问名单时搜索同事：只返回姓名和工号，不暴露其它目录字段；按工作空间滑动窗口限流防遍历。 */
     @GetMapping("/api/employees/search")
     public List<Map<String, String>> searchForMemberPicker(@RequestParam String q, HttpServletRequest req) {
-        principal.workspaceId();
+        String ws = principal.workspaceId();
+        if (q == null || q.isBlank()) return List.of();
+        checkRateLimit("emp-search:" + ws, 40);
         return searchDirectory(q, req);
+    }
+
+    private void checkRateLimit(String bucket, int maxPerMinute) {
+        if (rateLimit != null) {
+            rateLimit.check(bucket, maxPerMinute, 60, "RATE_LIMITED", "员工搜索过于频繁，请稍后再试");
+        }
     }
 
     private List<Map<String, String>> searchDirectory(String q, HttpServletRequest req) {

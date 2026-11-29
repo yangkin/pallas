@@ -21,7 +21,9 @@ export function EmployeePicker({
   const [results, setResults] = useState<Employee[]>([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
+  const [names, setNames] = useState<Record<string, string>>({});
   const selected = useMemo(() => new Set(value), [value]);
+  const visibleResults = useMemo(() => results.filter((e) => !selected.has(e.loginName)), [results, selected]);
 
   useEffect(() => {
     const q = keyword.trim();
@@ -31,24 +33,33 @@ export function EmployeePicker({
       setSearching(false);
       return;
     }
+    let cancelled = false;
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
         const list = await api.employeeSearch(q);
-        setResults(list.filter((e) => !selected.has(e.loginName)));
+        if (cancelled) return;
+        setResults(list);
         setError(list.length ? '' : '没有找到匹配的员工，请确认姓名或工号。');
       } catch (e) {
+        if (cancelled) return;
         setResults([]);
         setError(errorMessage(e));
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
     }, 300);
-    return () => clearTimeout(timer);
-  }, [keyword, selected]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [keyword]);
 
   const add = (e: Employee) => {
     if (selected.has(e.loginName)) return;
+    if (e.realName) {
+      setNames((prev) => (prev[e.loginName] === e.realName ? prev : { ...prev, [e.loginName]: e.realName }));
+    }
     onChange([...value, e.loginName]);
     setKeyword('');
     setResults([]);
@@ -60,8 +71,9 @@ export function EmployeePicker({
         <div className="emp-chips">
           {value.map((login) => (
             <span className="emp-chip" key={login}>
+              {names[login] ? <span>{names[login]}</span> : null}
               <code>{login}</code>
-              <button type="button" aria-label={`移除 ${login}`} disabled={disabled} onClick={() => onChange(value.filter((x) => x !== login))}>
+              <button type="button" aria-label={`移除 ${names[login] ? `${names[login]} (${login})` : login}`} disabled={disabled} onClick={() => onChange(value.filter((x) => x !== login))}>
                 <Icon name="close" />
               </button>
             </span>
@@ -79,9 +91,12 @@ export function EmployeePicker({
       />
       {searching ? <p className="muted-note">正在搜索…</p> : null}
       {!searching && error ? <p className="muted-note">{error}</p> : null}
-      {results.length ? (
+      {!searching && !error && results.length > 0 && visibleResults.length === 0 ? (
+        <p className="muted-note">匹配的员工均已在名单中。</p>
+      ) : null}
+      {visibleResults.length ? (
         <ul className="emp-results">
-          {results.map((e) => (
+          {visibleResults.map((e) => (
             <li key={e.loginName}>
               <button type="button" disabled={disabled} onClick={() => add(e)}>
                 <span>

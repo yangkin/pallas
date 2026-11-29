@@ -38,6 +38,7 @@ export async function attachFiles(
     return 0;
   }
   let ok = 0;
+  let normalOk = 0;
   for (const file of list) {
     if (file.size > MAX_ASSET_MB * 1048576) {
       toast(`${file.name} 超过 ${MAX_ASSET_MB} MB，请压缩后再上传。`, 'error');
@@ -49,12 +50,14 @@ export async function attachFiles(
       ok++;
       if (asset.encrypted) {
         toast(asset.encryptedHint || `${file.name} 被公司文档加密系统加密，AI 读不到里面的内容，请先解密后再上传。`, 'error');
+      } else {
+        normalOk++;
       }
     } catch (error) {
       toast(`${file.name}：${errorMessage(error)}`, 'error');
     }
   }
-  if (ok) toast(`已上传 ${ok} 份参考素材。`);
+  if (normalOk) toast(`已上传 ${normalOk} 份参考素材。`);
   return ok;
 }
 

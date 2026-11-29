@@ -145,9 +145,15 @@ export function EcosystemPage() {
         )}
       </div>
 
-      {/* 三大生态概览卡片（同时可点击快速切换） */}
-      <div className="eco-stats">
-        <button type="button" className={`eco-stat-card ${tab === 'feishu' ? 'active' : ''}`} onClick={() => setTab('feishu')}>
+      {/* 三大生态概览卡片（唯一分类切换入口，同时展示能力说明与实时数量） */}
+      <div className="eco-stats" role="tablist" aria-label="生态类型">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'feishu'}
+          className={`eco-stat-card ${tab === 'feishu' ? 'active' : ''}`}
+          onClick={() => { setTab('feishu'); setQuery(''); }}
+        >
           <span className="eco-stat-orb is-green"><Icon name="globe" /></span>
           <span className="eco-stat-meta">
             <b>飞书与多维表格</b>
@@ -156,7 +162,13 @@ export function EcosystemPage() {
           <span className="eco-stat-num">{connQ.data?.length ?? 0}</span>
         </button>
 
-        <button type="button" className={`eco-stat-card ${tab === 'agw' ? 'active' : ''}`} onClick={() => setTab('agw')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'agw'}
+          className={`eco-stat-card ${tab === 'agw' ? 'active' : ''}`}
+          onClick={() => { setTab('agw'); setQuery(''); }}
+        >
           <span className="eco-stat-orb"><Icon name="database" /></span>
           <span className="eco-stat-meta">
             <b>AGW 企业接口</b>
@@ -165,7 +177,13 @@ export function EcosystemPage() {
           <span className="eco-stat-num">{sourcesQ.data?.length ?? 0}</span>
         </button>
 
-        <button type="button" className={`eco-stat-card ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'mcp'}
+          className={`eco-stat-card ${tab === 'mcp' ? 'active' : ''}`}
+          onClick={() => { setTab('mcp'); setQuery(''); }}
+        >
           <span className="eco-stat-orb is-indigo"><Icon name="spark" /></span>
           <span className="eco-stat-meta">
             <b>企业知识与工具 (MCP)</b>
@@ -175,18 +193,17 @@ export function EcosystemPage() {
         </button>
       </div>
 
-      {/* 搜索与筛选栏 */}
-      <div className="collection-toolbar">
-        <div className="filter-tabs" role="tablist" aria-label="生态类型">
-          <button type="button" role="tab" aria-selected={tab === 'feishu'} className={tab === 'feishu' ? 'active' : ''} onClick={() => setTab('feishu')}>
-            飞书与多维表格 ({connQ.data?.length ?? 0})
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'agw'} className={tab === 'agw' ? 'active' : ''} onClick={() => setTab('agw')}>
-            AGW 企业接口 ({sourcesQ.data?.length ?? 0})
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'mcp'} className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}>
-            企业知识 / MCP ({mcpQ.data?.length ?? 0})
-          </button>
+      {/* 当前分类列表头与搜索栏 */}
+      <div className="eco-list-toolbar">
+        <div className="eco-list-heading">
+          <h2>
+            {tab === 'feishu' ? '已配置的飞书连接器' : tab === 'agw' ? '已接入的 AGW 企业接口' : '已配置的企业知识库 / MCP'}
+          </h2>
+          <span className="eco-list-count">
+            {kw
+              ? `匹配 ${tab === 'feishu' ? connectors.length : tab === 'agw' ? sources.length : mcpServers.length} / ${tab === 'feishu' ? (connQ.data?.length ?? 0) : tab === 'agw' ? (sourcesQ.data?.length ?? 0) : (mcpQ.data?.length ?? 0)} 项`
+              : `共 ${tab === 'feishu' ? (connQ.data?.length ?? 0) : tab === 'agw' ? (sourcesQ.data?.length ?? 0) : (mcpQ.data?.length ?? 0)} 项`}
+          </span>
         </div>
         <div className="collection-controls">
           <label className="search-field">
@@ -602,9 +619,13 @@ function FeishuConnectorModal({
   const isEdit = Boolean(existing);
   const existingCfg = (existing?.config && typeof existing.config === 'object' ? existing.config : {}) as Record<string, unknown>;
   const existingBitableHint =
-    existingCfg.appToken && existingCfg.tableId
-      ? `https://feishu.cn/base/${String(existingCfg.appToken)}?table=${String(existingCfg.tableId)}`
-      : '';
+    typeof existingCfg.bitableUrl === 'string' && existingCfg.bitableUrl.trim()
+      ? existingCfg.bitableUrl.trim()
+      : existingCfg.appToken && existingCfg.tableId
+        ? `https://feishu.cn/base/${String(existingCfg.appToken)}?table=${String(existingCfg.tableId)}`
+        : existingCfg.wikiToken && existingCfg.tableId
+          ? `https://feishu.cn/wiki/${String(existingCfg.wikiToken)}?table=${String(existingCfg.tableId)}`
+          : '';
   const [kind, setKind] = useState<'feishu_bot' | 'feishu_bitable'>(
     String(existing?.kind ?? 'feishu_bot') === 'feishu_bitable' ? 'feishu_bitable' : 'feishu_bot',
   );

@@ -338,6 +338,8 @@ public class EnterpriseConnectorService {
                        updated_at = now()
                 """).params(id, effectiveWs, name, kind, mode, enabled, Json.write(config), secretsEnc, rateLimit).update();
         tokenCache.remove(id);
+        final String cachePrefix = id + "|";
+        wikiAppTokenCache.keySet().removeIf(k -> k.startsWith(cachePrefix));
         return toView(findById(id).orElseThrow());
     }
 
@@ -356,13 +358,13 @@ public class EnterpriseConnectorService {
                 throw new ApiException(HttpStatus.FORBIDDEN, "CONNECTOR_READONLY", "平台托管连接器仅管理员可修改，请新建自己的工作空间连接器");
             }
         }
-        // 支持用户直接粘贴飞书多维表格浏览器链接，自动提取 appToken & tableId（同时兼容 bitableAppToken/bitableTableId）
+        // 支持用户直接粘贴飞书多维表格浏览器链接，自动提取 appToken / wikiToken & tableId；编辑时以新链接为准覆盖旧值
         String bitableUrl = normalized.path("bitableUrl").asText("").trim();
         if (!bitableUrl.isEmpty()) {
             ObjectNode cfg = normalized.has("config") && normalized.get("config").isObject()
                     ? (ObjectNode) normalized.get("config") : Json.obj();
             cfg.put("bitableUrl", bitableUrl);
-            extractBitableUrl(bitableUrl, cfg);
+            extractBitableUrl(bitableUrl, cfg, true);
             normalized.set("config", cfg);
         }
         // 统一使用真实公域飞书直连模式（live），若填写了 Webhook URL 则立即做 SSRF 白名单校验
@@ -386,6 +388,8 @@ public class EnterpriseConnectorService {
     public void delete(String id) {
         jdbc.sql("delete from enterprise_connector where id = ?").param(id).update();
         tokenCache.remove(id);
+        final String cachePrefix = id + "|";
+        wikiAppTokenCache.keySet().removeIf(k -> k.startsWith(cachePrefix));
     }
 
     public List<Map<String, Object>> recentAudits(String connectorId, int limit) {
@@ -614,23 +618,37 @@ public class EnterpriseConnectorService {
 
     // ==================== 2. 公域飞书多维表格 (Bitable) CRUD ====================
 
-    /** 从飞书浏览器链接提取 App Token / Table ID；wiki 链接先保存 wikiToken，调用多维表格时再解析成背后的 app token。 */
+    /** 从飞书浏览器链接提取 App Token / Table ID（不覆盖已有字段，适用于运行时兜底解析）。 */
     static void extractBitableUrl(String url, ObjectNode cfg) {
+        extractBitableUrl(url, cfg, false);
+    }
+
+    /** 从飞书浏览器链接提取 App Token / Table ID；overwrite=true 时以新粘贴链接为准覆盖旧值并清理互斥 token。 */
+    static void extractBitableUrl(String url, ObjectNode cfg, boolean overwrite) {
+        if (url == null || url.isBlank() || cfg == null) return;
         var mApp = BASE_URL_APP_TOKEN.matcher(url);
         if (mApp.find()) {
-            if (cfg.path("appToken").asText("").isBlank()) cfg.put("appToken", mApp.group(1));
-            if (cfg.path("bitableAppToken").asText("").isBlank()) cfg.put("bitableAppToken", mApp.group(1));
+            if (overwrite || cfg.path("appToken").asText("").isBlank()) cfg.put("appToken", mApp.group(1));
+            if (overwrite || cfg.path("bitableAppToken").asText("").isBlank()) cfg.put("bitableAppToken", mApp.group(1));
+            if (overwrite) cfg.remove("wikiToken");
         } else {
             var mWiki = WIKI_URL_NODE_TOKEN.matcher(url);
-            if (mWiki.find() && cfg.path("appToken").asText("").isBlank() && cfg.path("bitableAppToken").asText("").isBlank()
-                    && cfg.path("wikiToken").asText("").isBlank()) {
-                cfg.put("wikiToken", mWiki.group(1));
+            if (mWiki.find()) {
+                if (overwrite) {
+                    cfg.put("wikiToken", mWiki.group(1));
+                    cfg.remove("appToken");
+                    cfg.remove("bitableAppToken");
+                } else if (cfg.path("appToken").asText("").isBlank()
+                        && cfg.path("bitableAppToken").asText("").isBlank()
+                        && cfg.path("wikiToken").asText("").isBlank()) {
+                    cfg.put("wikiToken", mWiki.group(1));
+                }
             }
         }
         var mTbl = TABLE_ID.matcher(url);
         if (mTbl.find()) {
-            if (cfg.path("tableId").asText("").isBlank()) cfg.put("tableId", mTbl.group(1));
-            if (cfg.path("bitableTableId").asText("").isBlank()) cfg.put("bitableTableId", mTbl.group(1));
+            if (overwrite || cfg.path("tableId").asText("").isBlank()) cfg.put("tableId", mTbl.group(1));
+            if (overwrite || cfg.path("bitableTableId").asText("").isBlank()) cfg.put("bitableTableId", mTbl.group(1));
         }
     }
 
@@ -638,12 +656,20 @@ public class EnterpriseConnectorService {
     private String bitableAppToken(ConnectorRow conn, String apiBase, String tenantToken, Map<String, Object> opts) {
         ObjectNode cfg = conn.config().deepCopy();
         String savedUrl = cfg.path("bitableUrl").asText("").trim();
-        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg);
+        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
         String direct = optStr(opts, "appToken", cfg.path("bitableAppToken").asText(cfg.path("appToken").asText("")));
         if (!direct.isBlank()) return direct;
         String wikiToken = cfg.path("wikiToken").asText("").trim();
         if (wikiToken.isBlank()) return "";
         return resolveWikiAppToken(conn, apiBase, tenantToken, wikiToken);
+    }
+
+    /** 多维表格 Table ID：优先显式参数，其次配置字段，最后从保存的 bitableUrl 兜底提取。 */
+    private String bitableTableId(ConnectorRow conn, Map<String, Object> opts) {
+        ObjectNode cfg = conn.config().deepCopy();
+        String savedUrl = cfg.path("bitableUrl").asText("").trim();
+        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
+        return optStr(opts, "tableId", cfg.path("bitableTableId").asText(cfg.path("tableId").asText("")));
     }
 
     private String resolveWikiAppToken(ConnectorRow conn, String apiBase, String tenantToken, String wikiToken) {
@@ -659,7 +685,12 @@ public class EnterpriseConnectorService {
             HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
             JsonNode parsed = Json.read(resp.body());
             if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
-                throw new IllegalStateException("解析飞书 Wiki 节点失败: " + truncate(resp.body(), 300));
+                int feishuCode = parsed != null ? parsed.path("code").asInt(resp.statusCode()) : resp.statusCode();
+                String feishuMsg = parsed != null ? parsed.path("msg").asText("") : "";
+                throw new IllegalStateException(
+                        "解析飞书 Wiki 节点失败（code=" + feishuCode + (feishuMsg.isBlank() ? "" : ", " + feishuMsg)
+                                + "）。请确认飞书自建应用已开通 wiki:wiki:readonly 权限，且已将该应用添加为该知识库/多维表格的协作者；原始响应："
+                                + truncate(resp.body(), 240));
             }
             JsonNode node = parsed.path("data").path("node");
             String objType = node.path("obj_type").asText("");
@@ -696,8 +727,10 @@ public class EnterpriseConnectorService {
             String apiBase = apiBaseOf(conn);
             String token = getTenantAccessToken(conn, apiBase, secrets);
             String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = optStr(opts, "tableId", conn.config().path("bitableTableId").asText(conn.config().path("tableId").asText("")));
-            if (appToken.isBlank() || tableId.isBlank()) throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId");
+            String tableId = bitableTableId(conn, opts);
+            if (appToken.isBlank() || tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
+            }
             int pageSize = Math.max(1, Math.min(100, Integer.parseInt(String.valueOf(opts == null ? 20 : opts.getOrDefault("pageSize", 20)))));
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records?page_size=" + pageSize;
             validateOutboundUrl(url, conn.config());
@@ -746,7 +779,10 @@ public class EnterpriseConnectorService {
             String apiBase = apiBaseOf(conn);
             String token = getTenantAccessToken(conn, apiBase, secrets);
             String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = optStr(opts, "tableId", conn.config().path("bitableTableId").asText(conn.config().path("tableId").asText("")));
+            String tableId = bitableTableId(conn, opts);
+            if (appToken.isBlank() || tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
+            }
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records";
             validateOutboundUrl(url, conn.config());
             HttpResponse<String> resp = postJson(url, Json.write(Map.of("fields", fields == null ? Map.of() : fields)), Map.of("Authorization", "Bearer " + token));
@@ -783,7 +819,13 @@ public class EnterpriseConnectorService {
             String apiBase = apiBaseOf(conn);
             String token = getTenantAccessToken(conn, apiBase, secrets);
             String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = optStr(opts, "tableId", conn.config().path("bitableTableId").asText(conn.config().path("tableId").asText("")));
+            String tableId = bitableTableId(conn, opts);
+            if (appToken.isBlank() || tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
+            }
+            if (recordId == null || recordId.isBlank()) {
+                throw ApiException.validation("缺少待更新的多维表格记录 ID（recordId）");
+            }
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records/" + recordId;
             validateOutboundUrl(url, conn.config());
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))

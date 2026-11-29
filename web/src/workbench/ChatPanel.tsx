@@ -750,6 +750,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           }
         />
         )}
+        {(convMessages.length === 0 || phase !== 'ready' || stream.timeline.length > 0 || stream.tools.length > 0) ? (
         <div className="assistant-message">
           <span className="assistant-avatar">
             <img src="/brand.svg" alt="" />
@@ -795,6 +796,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             )}
           </div>
         </div>
+        ) : null}
         {list.map((m, idx) => {
           const version = m.versionId
             ? (versions.find((v) => v.id === m.versionId) ?? (currentVersion?.id === m.versionId ? currentVersion : undefined))

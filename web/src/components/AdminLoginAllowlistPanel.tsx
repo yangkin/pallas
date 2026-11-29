@@ -233,29 +233,37 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
   const [role, setRole] = useState<'user' | 'admin'>('user');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const visibleResults = useMemo(() => results.filter((e) => !existing.has(e.loginName)), [results, existing]);
 
   useEffect(() => {
     const q = keyword.trim();
     if (!q) {
       setResults([]);
       setSearchError('');
+      setSearching(false);
       return;
     }
+    let cancelled = false;
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
         const list = await searchEmployees(q);
-        setResults(list.filter((e) => !existing.has(e.loginName)));
+        if (cancelled) return;
+        setResults(list);
         setSearchError(list.length ? '' : '公司目录里没有找到匹配的员工，请确认姓名或工号。');
       } catch (e) {
+        if (cancelled) return;
         setResults([]);
         setSearchError(errorMessage(e));
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
     }, 350);
-    return () => clearTimeout(timer);
-  }, [keyword, existing]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [keyword]);
 
   const submit = async () => {
     const names = [...selected];
@@ -300,9 +308,12 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
             onChange={(e) => setKeyword(e.target.value)}
           />
           {searching ? <p className="muted-note">正在搜索…</p> : null}
-          {searchError ? <p className="muted-note">{searchError}</p> : null}
+          {!searching && searchError ? <p className="muted-note">{searchError}</p> : null}
+          {!searching && !searchError && results.length > 0 && visibleResults.length === 0 ? (
+            <p className="muted-note">匹配的员工均已在允许名单中。</p>
+          ) : null}
           <ul className="access-results">
-            {results.map((e) => (
+            {visibleResults.map((e) => (
               <li key={e.loginName}>
                 <label className={`access-result ${selected.has(e.loginName) ? 'on' : ''}`}>
                   <input

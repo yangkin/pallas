@@ -168,6 +168,7 @@ export function ChatPage() {
     initialStarted.current = false;
     action.current = null;
     askAbort.current?.abort();
+    setTitle('新会话');
     setMessages([]);
     setPrompt(id ? loadDraft<string>('chat:' + id) ?? '' : '');
     setActionError('');
@@ -198,6 +199,28 @@ export function ChatPage() {
       content: m.role === 'assistant' ? stripBuildMarker(m.content) : m.content,
     })));
   }, [data?.messages, id]);
+
+  useEffect(() => {
+    if (!data) return;
+    setTitle((cur) => {
+      if (data.title && data.title !== '新会话' && data.title !== '新对话') return data.title;
+      return cur === '新会话' || cur === '新对话' ? (data.title || '新会话') : cur;
+    });
+    if (!initial) {
+      if (data.type) setType(data.type);
+      if (data.model) {
+        setModel(data.model);
+        if (data.model !== 'auto') modelTouched.current = true;
+      }
+      if (data.mode) setMode(data.mode);
+      if (data.assets) setAttachments(data.assets);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data?.title, data?.type, data?.model, data?.mode, data?.assets, initial, id]);
+
+  useEffect(() => {
+    if (data?.sources) setSources(data.sources);
+  }, [data?.sources, id]);
 
 
 

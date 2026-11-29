@@ -141,6 +141,12 @@ export function useComposerAssets(options: {
             const asset = await api.uploadAsset(entry.file);
             uploaded.push(asset);
             optsRef.current.addAttachment(asset);
+            if (asset.encrypted) {
+              toast(
+                asset.encryptedHint || `${entry.file.name} 被公司文档加密系统加密，AI 读不到里面的内容，请先解密后再上传。`,
+                'error',
+              );
+            }
           } catch (err) {
             toast(`${entry.file.name}：${errorMessage(err)}`, 'error');
           } finally {
@@ -161,9 +167,10 @@ export function useComposerAssets(options: {
         if (imgCount > 0) {
           setPasteNotice((cur) => (cur ? { ...cur, pastedImagesAfterNotice: cur.pastedImagesAfterNotice + imgCount } : null));
         }
-        if (!opts?.silentSuccessToast) {
+        const normalCount = uploaded.filter((a) => !a.encrypted).length;
+        if (!opts?.silentSuccessToast && normalCount > 0) {
           const skipHint = skippedCount > 0 ? `（已达 ${maxAttachments} 份上限，其余 ${skippedCount} 份已忽略）` : '';
-          toast(`已上传 ${uploaded.length} 份参考素材${skipHint}`);
+          toast(`已上传 ${normalCount} 份参考素材${skipHint}`);
         }
         opts?.onUploaded?.(uploaded);
       }
@@ -378,13 +385,17 @@ export function ComposerAttachmentList({
             <button
               type="button"
               className="ca-file-open"
-              title={`${a.name}${a.size ? ` · ${formatBytes(a.size)}` : ''}（点击预览）`}
+              title={a.encrypted ? (a.encryptedHint || `${a.name} 已被公司文档加密系统加密，请先解密后再上传`) : `${a.name}${a.size ? ` · ${formatBytes(a.size)}` : ''}（点击预览）`}
               onClick={() => void openDocPreview(a)}
             >
               <span className="ca-file-ext">{fileExtBadge(a.name, a.mime)}</span>
               <span className="ca-file-meta">
                 <b>{a.name}</b>
-                {a.size ? <small>{formatBytes(a.size)}</small> : null}
+                {a.encrypted ? (
+                  <small style={{ color: '#dc2626' }}>已加密 · 请先解密</small>
+                ) : a.size ? (
+                  <small>{formatBytes(a.size)}</small>
+                ) : null}
               </span>
             </button>
             <button
