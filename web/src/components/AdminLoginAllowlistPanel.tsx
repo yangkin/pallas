@@ -104,7 +104,7 @@ export function AdminLoginAllowlistPanel() {
       <div className="dash-panel-head">
         <div>
           <h3>人员管理（登录白名单）</h3>
-          <p className="muted-note">开启后只有名单内的人员和平台管理员能登录织页。管理员账号（admin 白名单 / 管理员角色）始终可登录，不受此名单影响。</p>
+          <p className="muted-note">开启后只有名单内的人员和平台管理员能登录 Pallas。管理员账号（admin 白名单 / 管理员角色）始终可登录，不受此名单影响。</p>
         </div>
         <button type="button" className="primary-button" onClick={() => setAddOpen(true)}>
           <Icon name="plus" /> 添加人员

@@ -3,7 +3,7 @@ import type { AppType, StyleId } from '../api/types';
 /**
  * 创造页的场景模板（TCL 华星光电高频业务场景，共 61 个）。
  * 点击后自动匹配对应应用形态并把完整需求填入输入框，用户可继续修改或叠加生态能力后发送。
- * 所有示例数据均为脱敏仿真数据；接入企业数据源/飞书/云服务时一律走织页平台托管代理，零密钥硬编码。
+ * 所有示例数据均为脱敏仿真数据；接入企业数据源/飞书/云服务时一律走 Pallas 平台托管代理，零密钥硬编码。
  */
 export interface SceneTemplate {
   id: string;
@@ -24,7 +24,7 @@ const DASH = `平台能力与工程要求（参考内置技能 charts-dashboard�
 - 所有下拉筛选使用自定义下拉组件（禁原生 <select>），筛选条件同步 URL 参数并同时联动所有 KPI 卡与图表
 - KPI 指标卡展示当前值、目标与达成率、按业务含义着色的环比（不良/超标上升标红）及近 14 天迷你趋势线；每个图表带数据实时算出的自动结论，点击图表元素可下钻并用顶部面包屑返回
 - 右侧「目标与阈值」设置抽屉可修改告警线并持久化到 localStorage，保存后图表参考线与异常判定即时重算
-- 织页平台联动：
+- Pallas 平台联动：
   1）提供「AI 经营诊断」按钮调用 window.zhiye.ai.chat，基于当前筛选口径真实指标生成异常归因与改善建议（不可用时降级为规则结论）；
   2）提供「推送飞书群汇报卡」按钮调用 window.zhiye.feishu.sendCard（免后端零密钥，绝不索要群 ID 或 Webhook），一键将核心指标与异常推送到工作空间飞书群；
   3）若应用绑定了企业数据源，优先通过 window.zhiye.source.query 拉取实时数据，未绑定时用固定种子生成近 90 天高仿真数据（埋入 2～3 处业务异常）并角标注明「示例数据」；
@@ -35,14 +35,14 @@ const TOOL = `平台能力与工程要求（参考内置技能 enterprise-ui-cra
 - 桌面宽屏全宽流式布局（左侧可折叠导航 + 顶部全局工具栏 + 右侧全宽主工作区），至少包含「核心工作台」「历史台账与统计分析」「规则配置/导入导出」3 个联动视图与右侧详情抽屉，配套 Recharts 专业图表，不做简陋单页或空壳按钮
 - 所有筛选与选择器采用自定义下拉组件（禁原生 <select>），数值统一 tabular-nums，操作后给出清晰 Toast 与二次确认
 - 内置 25～40 条确定性业务仿真数据并自动 localStorage 持久化（提供一键恢复默认示例），支持真实新增/编辑/删除/搜索/筛选、模板下载、.xlsx/.csv 拖拽导入逐行校验预览，以及导出带日期 .xlsx 报表与高颜值打印报告（@media print）
-- 织页平台联动：支持「推送飞书群卡片」调用 window.zhiye.feishu.sendCard（免后端免密钥直发，绝不索要群 ID）；支持「AI 智能分析/辅助」调用 window.zhiye.ai.chat（不可用时优雅规则兜底）；若绑定企业数据源则优先通过 window.zhiye.source.query 读取实时数据`;
+- Pallas 平台联动：支持「推送飞书群卡片」调用 window.zhiye.feishu.sendCard（免后端免密钥直发，绝不索要群 ID）；支持「AI 智能分析/辅助」调用 window.zhiye.ai.chat（不可用时优雅规则兜底）；若绑定企业数据源则优先通过 window.zhiye.source.query 读取实时数据`;
 
 /** 内部业务系统（开发网站）通用要求（多角色状态机 + 共享云服务/Deno 云函数 + SSO + AI + 飞书闭环） */
 const WEB_APP = `平台能力与工程要求（参考内置技能 enterprise-ui-craft、forms-and-tables、cloud-functions、feishu-ecosystem）：
 - 多页面 HashRouter 架构（左侧可折叠导航 + 顶部全局筛选 + 右侧全宽主工作区），适配 1440px～4K 宽屏，包含「经营/业务驾驶舱（KPI + Recharts 多维联动）」「主业务列表与看板双视图」「右侧详情抽屉（完整操作审计时间轴、流转备注与附件）」「统计与报表中心」
 - 所有下拉筛选、状态与角色切换均采用自定义下拉组件（禁原生 <select>），状态机严格校验合法流转与角色权限，关键操作留痕
-- 双态数据与身份：默认内置 35+ 条确定性业务种子数据并 localStorage 持久化（右上角「切换演示角色」体验多角色权限）；当启用织页共享云服务时无缝接入 window.zhiye.cloud.db / cloud.storage 与 Deno 云函数 window.zhiye.fn.call 执行多表事务校验，并由 window.zhiye.user（华星员工 SSO）控制真实权限；若绑定企业数据源则优先通过 window.zhiye.source.query 同步主数据
-- 织页生态闭环：关键流转/超时催办节点支持调用 window.zhiye.feishu.sendCard 免后端推送飞书交互卡片（绝不索要群 ID 或 Webhook）；提供「AI 智能分析/辅助」调用 window.zhiye.ai.chat（支持图文识别与 JSON 抽取，含规则兜底）；支持 .xlsx/.csv 模板下载、批量导入逐行报错定位与多 Sheet 报表导出`;
+- 双态数据与身份：默认内置 35+ 条确定性业务种子数据并 localStorage 持久化（右上角「切换演示角色」体验多角色权限）；当启用 Pallas 共享云服务时无缝接入 window.zhiye.cloud.db / cloud.storage 与 Deno 云函数 window.zhiye.fn.call 执行多表事务校验，并由 window.zhiye.user（华星员工 SSO）控制真实权限；若绑定企业数据源则优先通过 window.zhiye.source.query 同步主数据
+- Pallas 生态闭环：关键流转/超时催办节点支持调用 window.zhiye.feishu.sendCard 免后端推送飞书交互卡片（绝不索要群 ID 或 Webhook）；提供「AI 智能分析/辅助」调用 window.zhiye.ai.chat（支持图文识别与 JSON 抽取，含规则兜底）；支持 .xlsx/.csv 模板下载、批量导入逐行报错定位与多 Sheet 报表导出`;
 
 /** 前后端一体全栈应用通用要求（React + Express + DATA_DIR/PG 双模持久化 + 平台企业连接器零密钥直连 + SSO） */
 const FULLSTACK_RULE = `全栈架构与平台契约（参考内置技能 fullstack-app、feishu-ecosystem、enterprise-ui-craft）：
@@ -52,11 +52,11 @@ const FULLSTACK_RULE = `全栈架构与平台契约（参考内置技能 fullsta
 - 平台受控连接器免密直连：严禁要求用户手动填写 Webhook 地址、飞书应用密钥或群 ID！后端统一通过平台自动注入的 process.env.ZHIYE_CONNECTOR_API（Header: Authorization: Bearer \${ZHIYE_CONNECTOR_TOKEN}）与默认 ZHIYE_FEISHU_BOT_ID 调用：/feishu/send-card 推飞书群交互卡片（无需 groupId）、/bitable/{list|create|update} 读写多维表格、/source/query 调 AGW 数据源、/org/employees 查员工目录；离线构建或未注入连接器时优雅降级为演练模式并完整记录审计日志
 - 遵守单应用 1C 1G 约束，不引入 Redis/Kafka 等外部中间件，支持 .xlsx/.csv 导入导出，交付前运行 verify_app 验证构建、起服与 /api/health`;
 
-/** Skill 包通用要求（遵循 SkillHub 规范 + 三层资产 + 织页对话生态协同） */
-const SKILL_RULE = `产出要求（严格遵循织页 SkillHub 规范，产出一个可发布并在对话中 @调用 的完整技能包，不要做成网页）：
+/** Skill 包通用要求（遵循 SkillHub 规范 + 三层资产 + Pallas 对话生态协同） */
+const SKILL_RULE = `产出要求（严格遵循 Pallas SkillHub 规范，产出一个可发布并在对话中 @调用 的完整技能包，不要做成网页）：
 - 目录结构完整三件套：根目录 SKILL.md（总行数 ≤500 行）+ references/（≥2 份高含金量规范、评分表与脱敏正反对比样例）+ scripts/（≥1 个真实可运行的标准库 Python 3 或 Node.js 校验/计算脚本，带 --help 与用法注释，不联网、不装第三方依赖）
 - YAML 配置头：name 仅小写字母、数字与连字符（2～4 词段，≤64 字符，不含版本号）；description 简明写清做什么与触发时机（≤120 字）；有脚本或工具依赖时填具体 compatibility（不得只写「兼容飞书」等笼统词）
-- SKILL.md 正文结构清晰：适用场景、必备输入清单与缺失信息追问策略、分步执行 SOP、结构化输出模板（兼容复制发飞书群卡片）、质量自检清单，以及在织页对话中配合企业数据源/MCP/飞书多维表格使用时的协同方式，并用相对路径引用 references/ 与 scripts/
+- SKILL.md 正文结构清晰：适用场景、必备输入清单与缺失信息追问策略、分步执行 SOP、结构化输出模板（兼容复制发飞书群卡片）、质量自检清单，以及在 Pallas 对话中配合企业数据源/MCP/飞书多维表格使用时的协同方式，并用相对路径引用 references/ 与 scripts/
 - 安全与清理：示例全部脱敏虚构，严禁包含密钥、密码、token、真实内网地址或飞书用户 ID（ou_xxx），交付前清理缓存、日志与临时输出文件`;
 
 /** 技术文档站点通用要求（贴合平台「技术文档」站点形态：docs/*.md + 三栏导航 + 全文检索 + 嵌入交互工具 + AI 问答） */
@@ -64,7 +64,7 @@ const DOC_SITE = `文档站点与平台能力要求（参考平台「技术文�
 - 产出是一个完整的企业级交互式在线技术文档站点（Vite + React + TypeScript + Tailwind），全部正文以多章节 Markdown 存于 docs/*.md，通过 import.meta.glob('../docs/*.md', { query: '?raw', import: 'default', eager: true }) 加载渲染
 - 专业文档阅读架构（类 Mintlify / VitePress 宽屏质感）：左侧可折叠多级目录树 + 中间沉浸式正文（语法高亮代码块带语言标签与一键复制、多语言代码 Tab、警示/提示 Callout 块、清晰参数表格、SVG 架构/流程图）+ 右侧自动生成的页内目录 TOC（滚动高亮锚点）
 - 全局即时检索：顶栏搜索框支持 Cmd/Ctrl + K 快捷弹窗，按标题与正文关键词实时检索并高亮直达对应章节
-- 织页平台联动：
+- Pallas 平台联动：
   1）右侧抽屉内置「AI 文档助手」调用 window.zhiye.ai.chat，围绕当前 docs/*.md 正文回答问题并标出参考章节（不可用时降级为关键词段落定位）；
   2）顶栏提供「导出完整 Markdown / 打印版 PDF（@media print）」与「分享卡片到飞书群」（调用 window.zhiye.feishu.sendCard，免后端免密钥）；
 - 所有接口地址、账号、密钥与制度数值均为脱敏虚构示例，不含真实生产敏感信息`;
@@ -221,7 +221,7 @@ ${DASH}`,
 - 智能图表推荐与自由编辑：上传后自动推荐 4 张高价值图表（日期+数值→趋势图、分类+数值→排行/占比、双数值→散点、单指标→KPI 卡）；支持修改图表类型、聚合方式（求和/平均/计数/最大/最小）、分组维度、拖动排序与调节卡宽（1/3、1/2、整行）
 - 自动全局筛选器：按表内日期列和分类列自动生成筛选条，联动当前看板全部卡片
 - 多看板页签管理 + IndexedDB 本地持久化（刷新不丢失，支持重新上传同名表无损刷新数据）；内置一份 50 行产线项目台账示例表开箱即用
-- 织页平台联动：内置「AI 问数与图表推荐」侧栏调用 window.zhiye.ai.chat，用自然语言提问当前数据表直接返回计算洞察；支持导出看板摘要为 .xlsx 或一键推送飞书群汇报卡片
+- Pallas 平台联动：内置「AI 问数与图表推荐」侧栏调用 window.zhiye.ai.chat，用自然语言提问当前数据表直接返回计算洞察；支持导出看板摘要为 .xlsx 或一键推送飞书群汇报卡片
 ${TOOL}`,
   },
 
@@ -239,7 +239,7 @@ ${TOOL}`,
 - 核心指标卡：当日投入数、产出数、综合良率、白夜班良率差、环比昨日涨跌与达标状态灯
 - 多维图表区：各工段良率 vs 目标对比柱状图（低于目标标红）、白班 vs 夜班小时良率双线走势图、不良 Top5 柏拉图（Mura、亮点、暗点、线缺陷、划伤的数量与累计占比）
 - 班次异常备注录入与历史日报对比视图：支持录入当日良率波动原因与责任人，按近 14 天回溯各班组达标率
-- 织页早会闭环：提供「AI 生成 1 分钟早会口播稿」与「一键推送飞书早会良率卡片」（调用 window.zhiye.feishu.sendCard），支持导入当日产线 .xlsx/.csv 并导出标准日报
+- Pallas 早会闭环：提供「AI 生成 1 分钟早会口播稿」与「一键推送飞书早会良率卡片」（调用 window.zhiye.feishu.sendCard），支持导入当日产线 .xlsx/.csv 并导出标准日报
 ${TOOL}`,
   },
   {
@@ -662,7 +662,7 @@ ${FULLSTACK_RULE}`,
     desc: '免密对接平台 AGW 数据源与托管飞书群机器人，超阈秒推告警卡并认领闭环',
     thumb: 'dashboard',
     style: 'rose',
-    prompt: `打造一个「产线良率超限监控 + 飞书群告警机器人」全栈应用（深度对接织页平台受控企业连接器）：
+    prompt: `打造一个「产线良率超限监控 + 飞书群告警机器人」全栈应用（深度对接 Pallas 平台受控企业连接器）：
 - 核心体验：零密钥配置、开箱即用——后端直接通过平台自动注入的 ZHIYE_CONNECTOR_API / ZHIYE_CONNECTOR_TOKEN 与默认 ZHIYE_FEISHU_BOT_ID 推飞书群卡片及查 AGW 数据源，严禁要求用户手填 Webhook、密钥或群 ID！
 - 前端四大模块：
   1）实时监控驾驶舱：各厂区/工段良率监控卡、红/黄线告警阈值规则配置、近 24 小时触发频次与良率走势图；支持切换「AGW 绑定数据源实时拉取 / 仿真演练巡检」并手工触发即时巡检；
@@ -680,7 +680,7 @@ ${FULLSTACK_RULE}`,
     desc: '免密对接平台飞书多维表格连接器，双向读写记录、异常派单与逾期推群催办',
     thumb: 'todo',
     style: 'mint',
-    prompt: `打造一个「飞书多维表格同步 · 产线点检与整改台账」全栈应用（对接织页平台托管多维表格与飞书机器人连接器）：
+    prompt: `打造一个「飞书多维表格同步 · 产线点检与整改台账」全栈应用（对接 Pallas 平台托管多维表格与飞书机器人连接器）：
 - 核心体验：严禁要求用户手填飞书应用凭证或多维表格 Token！后端直接通过平台注入的 ZHIYE_CONNECTOR_API/bitable/{list|create|update} 读写工作空间已授权的飞书多维表格连接器（离线或未绑定连接器时自动切换演练同步模式并可预览将要同步的差异记录）。
 - 前端四大模块：
   1）多维表格同步中心：展示连接器就绪状态、上次同步时间、本地 vs 多维表格记录数对比，支持「拉取最新记录」「将本地变更回写多维表格」「查看同步历史与字段映射」；
@@ -715,7 +715,7 @@ ${FULLSTACK_RULE}`,
     desc: '粘贴会议记录 AI 抽取决议与行动项，免后端一键推送飞书交互卡片与导出 Excel',
     thumb: 'todo',
     style: 'cyber',
-    prompt: `打造一个「会议纪要 AI 提炼 + 飞书群卡片助手」（充分发挥织页零后端 AI + 飞书直发双原生能力）：
+    prompt: `打造一个「会议纪要 AI 提炼 + 飞书群卡片助手」（充分发挥 Pallas 零后端 AI + 飞书直发双原生能力）：
 - 视图 1「双栏 AI 提炼工作台」：
   - 左侧粘贴原始会议速记、飞书群讨论记录或语音转写稿（内置 3 份华星产线早会 / 新品评审 / 异常复盘真实感样例一键填充试用）；
   - 点击「AI 智能结构化提炼」调用 window.zhiye.ai.chat（json: true，不可用时自动切换本地规则解析兜底），自动输出结构化的「会议摘要」「正式决议」「行动项（事项 / 责任人 / 截止日 / 优先级 / 状态）」「风险阻塞」；
@@ -770,7 +770,7 @@ ${FULLSTACK_RULE}`,
     desc: 'SkillHub 标准包：D1–D8 规范、5Why 根因样例与 Python 报告完整度校验脚本',
     thumb: 'todo',
     style: 'sand',
-    prompt: `开发一个高质量「8D 质量报告生成与审查」skill 包，发布后员工可在织页对话中 @调用，快速把零散客诉或制程异常整理为审核级 8D 报告。
+    prompt: `开发一个高质量「8D 质量报告生成与审查」skill 包，发布后员工可在 Pallas 对话中 @调用，快速把零散客诉或制程异常整理为审核级 8D 报告。
 - SKILL.md：明确触发场景（客诉/制程/来料重大异常）、必填信息收集表与缺失追问规则、D1～D8 分步写作 SOP（含 5W2H 问题描述、D3 围堵与库存排查、D4 5Why+鱼骨双维根因区分发生原因与流出原因、D5/D6 永久对策量化验证、D7 标准化文件更新清单、D8 总结）、以及兼容飞书群汇报的精简摘要版输出格式
 - references/：提供《8D 写作与审核红线规范》（含常见不合格写法反例对比）与《某显示模组 Mura 客诉完整脱敏 8D 范例》
 - scripts/：提供标准库 Python 3 脚本 scripts/check_8d.py，解析 Markdown 8D 报告，自动校验 D1–D8 章节是否齐备、5Why 是否达标、是否遗漏责任人/截止日或存在空泛措辞（如「加强培训」），输出结构化体检分数与整改项
@@ -784,7 +784,7 @@ ${SKILL_RULE}`,
     desc: 'SkillHub 标准包：制造数仓字典、高性能 SQL 规范与静态安全/性能检查脚本',
     thumb: 'counter',
     style: 'ink',
-    prompt: `开发一个「生产制造数据 SQL 编写与审查」skill 包，帮助产线分析员与研发把自然语言取数需求翻译为高性能、安全合规的 SQL，并可配合织页数据源/MCP 在对话中协同使用。
+    prompt: `开发一个「生产制造数据 SQL 编写与审查」skill 包，帮助产线分析员与研发把自然语言取数需求翻译为高性能、安全合规的 SQL，并可配合 Pallas 数据源/MCP 在对话中协同使用。
 - SKILL.md：定义需求澄清步骤（口径、时间分区、良率计算分子分母约定）、SQL 编写硬规范（强制分区时间过滤、禁 SELECT *、大表先裁剪再 JOIN、防除零 NULLIF、窗口函数去重规范）、以及「业务理解 → SQL 代码 → 口径解释 → 性能提示」四段式标准输出
 - references/：提供《制造域示例数仓表字典》（工单表、过站记录表、缺陷明细表、机台状态表，均为脱敏虚构字段与分区键说明）与《8 组高频取数问答范例》（如工段直通良率 FPY、不良 Top5 柏拉图、机台 MTTR 计算）
 - scripts/：提供标准库 Python 3 脚本 scripts/lint_sql.py，扫描 SQL 文件检查是否出现 SELECT *、缺失 WHERE 时间过滤、DDL/DML 危险写语句、无别名多表关联等问题并输出分级报告
@@ -1059,7 +1059,7 @@ ${DOC_SITE}`,
 /** 未选定具体类型时，在输入框下方展示的 4 个跨类别代表性快捷模板 */
 export const FEATURED_TEMPLATE_IDS = ['eco-agw-feishu-alert', 'eco-feishu-approval-hub', 'dash-cockpit', 'skill-8d'] as const;
 
-/** 首页默认精选 8 张跨形态代表作（覆盖全栈/生态/深色大屏/日常看板/业务系统/Skill/在线文档站，一屏看全织页能力） */
+/** 首页默认精选 8 张跨形态代表作（覆盖全栈/生态/深色大屏/日常看板/业务系统/Skill/在线文档站，一屏看全 Pallas 能力） */
 export const HOME_FEATURED_IDS = [
   'eco-agw-feishu-alert',
   'eco-feishu-approval-hub',

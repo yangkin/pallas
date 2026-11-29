@@ -535,7 +535,7 @@ export function ChatPage() {
               <article className="chat-msg assistant msg-row" key={message.id}>
                 <span className="chat-avatar"><img src="/brand.svg" alt="" /></span>
                 <div className="chat-body">
-                  <div className="chat-msg-meta"><b>织页</b><span>· Auto</span></div>
+                  <div className="chat-msg-meta"><b>Pallas</b><span>· Auto</span></div>
                   {message.thinking ? <ThinkingBlock text={message.thinking} live={!!message.pending && !message.content} seconds={message.thinkSeconds} /> : null}
                   {message.content ? (
                     <AnswerBody

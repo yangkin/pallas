@@ -1,4 +1,4 @@
-// 织页云服务 SDK（唯一副本）：页面注入 window.__ZHIYE_CLOUD__ 后加载本文件；Vite 复制到 dist/cloud/sdk.js，由 /cloud/sdk.js 和发布站点的 /__zhiye/sdk.js 提供。
+// Pallas 云服务 SDK（唯一副本）：页面注入 window.__ZHIYE_CLOUD__ 后加载本文件；Vite 复制到 dist/cloud/sdk.js，由 /cloud/sdk.js 和发布站点的 /__zhiye/sdk.js 提供。
 /* 两种模式：
    - 预览：带有时效的应用令牌（30 分钟，过期刷新页面即可）调用 api 域的 /cloud/{appId}
    - 发布站点：同源 /__zhiye/*，不放令牌，身份来自站点登录会话 */
@@ -43,11 +43,11 @@
   window.zhiye.user = cfg.user || null;
   window.zhiye.auth = {
     login: function () {
-      if (!site) return console.info('[织页] 预览里请用工作台的「预览身份」切换登录状态');
+      if (!site) return console.info('[Pallas] 预览里请用工作台的「预览身份」切换登录状态');
       location.href = '/__zhiye/auth/login?next=' + encodeURIComponent(location.pathname + location.search + location.hash);
     },
     logout: function () {
-      if (!site) return console.info('[织页] 预览里请用工作台的「预览身份」切换登录状态');
+      if (!site) return console.info('[Pallas] 预览里请用工作台的「预览身份」切换登录状态');
       location.href = '/__zhiye/auth/logout';
     },
   };
@@ -73,7 +73,7 @@
   window.zhiye.fn = {
     call: async function (name, args) {
       var out = await call('POST', '/fn/' + encodeURIComponent(name), { args: args || {} });
-      if (out && out.logs && out.logs.length) console.info('[织页云函数 ' + name + ']', out.logs.join('\n'));
+      if (out && out.logs && out.logs.length) console.info('[Pallas 云函数 ' + name + ']', out.logs.join('\n'));
       return out ? out.result : null;
     },
   };

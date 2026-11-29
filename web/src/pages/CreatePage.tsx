@@ -428,12 +428,12 @@ export function CreatePage() {
           ))}
         </button>
         <i className="cp-dot">·</i>
-        <span className="cp-brand">织页</span>
+        <span className="cp-brand">Pallas</span>
       </h1>
       {thread.length ? (
         <section className="cp-thread" aria-label="对话">
           <header className="cp-thread-head">
-            <b>和织页聊聊</b>
+            <b>和 Pallas 聊聊</b>
             <span>问清楚再开始做；做好了点下面「开始做」</span>
             <button type="button" onClick={() => { askAbort.current?.abort(); setThread([]); toast('已开始新对话'); }}>
               <Icon name="plus" /> 新对话
@@ -900,7 +900,7 @@ export function CreatePage() {
       <footer className="page-footer">
         <span>每个想法，都值得开始。</span>
         <span>
-          由织页创造 <i>✦</i>
+          由 Pallas 创造 <i>✦</i>
         </span>
       </footer>
       <SkillPicker

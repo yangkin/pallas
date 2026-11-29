@@ -77,7 +77,7 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
           <Icon name="alert" />
         </span>
         <h3>{this.props.area}没能打开</h3>
-        <p>{chunk ? '加载页面文件时网络中断了，或者织页刚更新过。其他区域不受影响，你的草稿也还在。' : '这一块出了点问题，其他区域不受影响。'}</p>
+        <p>{chunk ? '加载页面文件时网络中断了，或者 Pallas 刚更新过。其他区域不受影响，你的草稿也还在。' : '这一块出了点问题，其他区域不受影响。'}</p>
         <div className="boundary-actions">
           <button className="subtle-button" onClick={this.reset}>
             <Icon name="refresh" />

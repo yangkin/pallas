@@ -1,4 +1,4 @@
-/* 织页 React 版补充样式：原型之外新增的状态（加载、错误、任务细节、真实代码视图等） */
+/* Pallas React 版补充样式：原型之外新增的状态（加载、错误、任务细节、真实代码视图等） */
 .inline-error{color:#c0586d;background:#fff6f7;border:1px solid #f3d6dc;border-radius:9px;padding:9px 12px;font-size:11px;line-height:1.7;margin-top:12px}
 .create-error{max-width:780px;margin:12px auto 0}
 .loading-state p,.error-state p{max-width:420px;margin-left:auto;margin-right:auto}
@@ -131,9 +131,16 @@
   box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
 }
 .login-brand-pill img {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 0;
+  object-fit: contain;
+  display: block;
+}
+.login-brand-pill .login-brand-wordmark {
+  height: 11px;
+  width: auto;
+  color: #0f172a;
   display: block;
 }
 .login-brand-pill span {
@@ -172,7 +179,8 @@
   margin: 0;
   font-size: 15px;
   line-height: 1.72;
-  color: #334155;
+  letter-spacing: 0.04em;
+  color: #475569;
   max-width: 440px;
 }
 
@@ -199,11 +207,12 @@
   flex-direction: column;
 }
 .login-auth-logo {
-  width: 44px;
-  height: 44px;
-  border-radius: 13px;
-  margin-bottom: 26px;
-  box-shadow: 0 6px 20px rgba(104, 72, 209, 0.16);
+  width: 48px;
+  height: 48px;
+  border-radius: 0;
+  box-shadow: none;
+  object-fit: contain;
+  margin-bottom: 24px;
   display: block;
 }
 .login-head h2 {

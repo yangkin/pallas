@@ -77,8 +77,26 @@ const json = (body: unknown): RequestInit => ({
 
 const enc = encodeURIComponent;
 
+const rebrandText = (s: string) =>
+  s
+    .replace(/织页\s*AI/g, 'Pallas')
+    .replace(/织页/g, 'Pallas')
+    .replace(/([\u4e00-\u9fff])Pallas/g, '$1 Pallas')
+    .replace(/Pallas([\u4e00-\u9fff])/g, 'Pallas $1');
+
 export const helpApi = {
-  docs: () => call<{ items: import('./types').HelpKnowledgeArticle[] }>('/api/help/docs'),
+  docs: async () => {
+    const res = await call<{ items: import('./types').HelpKnowledgeArticle[] }>('/api/help/docs');
+    return {
+      ...res,
+      items: (res?.items ?? []).map((it) => ({
+        ...it,
+        title: rebrandText(it.title ?? ''),
+        summary: rebrandText(it.summary ?? ''),
+        contentMd: rebrandText(it.contentMd ?? ''),
+      })),
+    };
+  },
   conversations: () => call<HelpConversation[]>('/api/help/conversations'),
   create: () => call<HelpConversation>('/api/help/conversations', { method: 'POST' }),
   messages: (id: string) => call<HelpMessage[]>(`/api/help/conversations/${enc(id)}/messages`),

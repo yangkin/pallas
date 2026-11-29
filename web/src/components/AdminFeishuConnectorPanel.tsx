@@ -32,7 +32,7 @@ export function AdminFeishuConnectorPanel() {
   const [saving, setSaving] = useState(false);
 
   // 管理员指令调试
-  const [simCommand, setSimCommand] = useState('@织页 状态');
+  const [simCommand, setSimCommand] = useState('@Pallas 状态');
   const [simBusy, setSimBusy] = useState(false);
 
   const connQ = useQuery({ queryKey: ['admin-connectors'], queryFn: api.adminConnectorsList, staleTime: 15_000 });
@@ -104,7 +104,8 @@ export function AdminFeishuConnectorPanel() {
     if (!simCommand.trim() || simBusy) return;
     setSimBusy(true);
     try {
-      const res = await api.adminFeishuSimulate({ text: simCommand.trim(), userName: '平台管理员' });
+      const wireText = simCommand.trim().replace(/^@pallas\b/i, '@织页');
+      const res = await api.adminFeishuSimulate({ text: wireText, userName: '平台管理员' });
       toast(`飞书事件控制面已响应（意图：${String(res.intent ?? 'ok')}）。`);
       await refreshAll();
     } catch (e) {
@@ -143,7 +144,7 @@ export function AdminFeishuConnectorPanel() {
             飞书连接器与事件控制中心
           </h3>
           <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
-            统一托管飞书机器人 / 多维表格凭据（AES-256-GCM 加密 + SSRF 白名单），支持云函数 <code>ctx.feishu</code> / <code>ctx.bitable</code> 与群聊 <code>@织页</code> 卡片审批上线。
+            统一托管飞书机器人 / 多维表格凭据（AES-256-GCM 加密 + SSRF 白名单），支持云函数 <code>ctx.feishu</code> / <code>ctx.bitable</code> 与群聊 <code>@Pallas</code> 卡片审批上线。
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -286,7 +287,7 @@ export function AdminFeishuConnectorPanel() {
                 type="text"
                 value={simCommand}
                 onChange={(e) => setSimCommand(e.target.value)}
-                placeholder="输入飞书群指令，例如：@织页 状态 / @织页 诊断 <应用名> / @织页 发布 <应用名>"
+                placeholder="输入飞书群指令，例如：@Pallas 状态 / @Pallas 诊断 <应用名> / @Pallas 发布 <应用名>"
                 style={{ flex: 1, height: 36, borderRadius: 8, padding: '0 12px', border: '1px solid var(--line, #e2e8f0)', fontSize: 13, background: '#fff' }}
               />
               <button type="button" className="primary-button dash-compact-btn" disabled={simBusy} onClick={() => void handleSimulate()}>
@@ -297,7 +298,7 @@ export function AdminFeishuConnectorPanel() {
 
           {sessions.length === 0 ? (
             <p style={{ fontSize: 12.5, color: 'var(--muted)', margin: 0 }}>
-              暂无飞书事件会话记录；在飞书开放平台配置上述事件订阅与卡片回调地址后，群内 <code>@织页</code> 指令与审批记录将自动同步至此。
+              暂无飞书事件会话记录；在飞书开放平台配置上述事件订阅与卡片回调地址后，群内 <code>@Pallas</code> 指令与审批记录将自动同步至此。
             </p>
           ) : (
             <div className="dash-table-wrap">

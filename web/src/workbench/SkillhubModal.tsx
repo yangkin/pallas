@@ -361,7 +361,7 @@ export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
                 <li key={i}>{msg}</li>
               ))}
             </ul>
-            <span>可在「代码」里编辑 SKILL.md 或在对话中让织页按 SkillHub 规范自动修复。</span>
+            <span>可在「代码」里编辑 SKILL.md 或在对话中让 Pallas 按 SkillHub 规范自动修复。</span>
           </div>
         ) : !loading && !loadError ? (
           <p className="skill-check-pass">规范性与安全预检通过（正式发布时服务端将再次校验全包文件）。</p>

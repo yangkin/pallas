@@ -215,7 +215,7 @@ export function SkillPicker({ open, anchor, picked, mentionQuery, onPick, onClos
       <div className="skill-picker-count">已添加 {picked.length} 项技能</div>
       {tab === 'builtin' ? (
         <ul className="skill-picker-list skill-picker-builtin" aria-label="内置技能">
-          <li className="skill-picker-note">织页会根据需求自动加载，无需手动添加</li>
+          <li className="skill-picker-note">Pallas 会根据需求自动加载，无需手动添加</li>
           {builtin
             .filter((b) => !query || b.title.toLowerCase().includes(query) || b.name.includes(query))
             .map((b) => (

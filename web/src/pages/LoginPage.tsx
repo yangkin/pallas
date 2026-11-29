@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useMeta } from '../api/queries';
+import { PallasWordmark } from '../components/PallasBrand';
 import { Icon } from '../lib/icons';
 import { setPlatformToken } from '../lib/platformToken';
 
@@ -36,26 +37,26 @@ export function LoginPage() {
 
   return (
     <div className="login-page">
-      <section className="login-art-wrap" aria-label="织页产品概览">
+      <section className="login-art-wrap" aria-label="Pallas 产品概览">
         <div className="login-art-frame">
           <img className="login-art-img" src="/login-glass.jpg" alt="" aria-hidden="true" />
           <div className="login-art-veil" aria-hidden="true" />
 
           <header className="login-art-top">
             <div className="login-brand-pill">
-              <img src="/brand.svg" alt="织页 AI" />
-              <span>织页 AI</span>
+              <img src="/brand.svg" alt="Pallas" />
+              <PallasWordmark className="login-brand-wordmark" />
             </div>
             <span className="login-art-tag">TCL CSOT</span>
           </header>
 
           <div className="login-art-bottom">
             <h1>
-              说清想法，
+              一句描述，
               <br />
-              织出你的专属应用。
+              让灵感落成页面。
             </h1>
-            <p>不用写代码，把日常报表、看板和小工具交给织页，几分钟就能亲手做出顺手好用的应用。</p>
+            <p>从灵光一现，到触手可及。</p>
           </div>
         </div>
       </section>
@@ -66,15 +67,15 @@ export function LoginPage() {
         </div>
 
         <div className="login-form-wrap">
-          <img className="login-auth-logo" src="/brand.svg" alt="织页 AI" />
+          <img className="login-auth-logo" src="/brand.svg" alt="Pallas" />
 
           <div className="login-head">
-            <h2>{forSite ? '验证员工身份' : '登录织页 AI'}</h2>
+            <h2>{forSite ? '验证员工身份' : '登录 Pallas'}</h2>
             <p className="login-sub">
               {forSite
-                ? '该发布应用需要员工登录，完成公司统一认证后将自动返回应用页面（无需开通织页创作平台权限）。'
+                ? '该发布应用需要员工登录，完成公司统一认证后将自动返回应用页面（无需开通 Pallas 创作平台权限）。'
                 : ssoEnabled
-                  ? '使用华星统一账号登录，管理并继续创作你的个人应用，无需单独注册密码。'
+                  ? '通过企业统一身份认证进入你的创作空间。'
                   : '当前为本地免登录模式，可直接进入工作空间开始创作。'}
             </p>
           </div>
@@ -86,7 +87,7 @@ export function LoginPage() {
               <ol className="login-denied-steps">
                 <li>
                   <b>公司统一账号认证</b>
-                  <span>已完成，无需开通织页创作平台权限</span>
+                  <span>已完成，无需开通 Pallas 创作平台权限</span>
                 </li>
                 <li>
                   <b>联系该应用作者添加访问权限</b>
@@ -101,7 +102,7 @@ export function LoginPage() {
           ) : error === 'platform_access_denied' ? (
             <div className="login-denied" role="alert">
               <h3>暂时还没有平台使用权限</h3>
-              <p>{params.get('msg') ?? '你的公司账号已通过统一认证，但还没有开通织页使用权限。按下面步骤开通后就能登录：'}</p>
+              <p>{params.get('msg') ?? '你的公司账号已通过统一认证，但还没有开通 Pallas 使用权限。按下面步骤开通后就能登录：'}</p>
               <ol className="login-denied-steps">
                 <li>
                   <b>公司统一账号认证</b>
@@ -140,7 +141,7 @@ export function LoginPage() {
             ) : (
               <>
                 <a className="login-primary-btn" href="/create">
-                  <span>进入织页工作台</span>
+                  <span>进入 Pallas 工作台</span>
                   <svg className="login-btn-arrow-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
@@ -162,7 +163,7 @@ export function LoginPage() {
         </div>
 
         <footer className="login-panel-foot">
-          <span>织页 AI · 智能应用创作平台</span>
+          <span>Pallas · 智能应用创作平台</span>
           <span>TCL 华星光电</span>
         </footer>
       </section>

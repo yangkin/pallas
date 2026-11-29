@@ -100,8 +100,8 @@ const FALLBACK_MESSAGES: Record<number, string> = {
 
 /**
  * 登录失效的统一处理（只有 sso 模式会出现这两种 401）：
- * - UNAUTHORIZED：织页会话过期 → 整页跳登录页（整页才会重新读 /api/meta，缓存里的用户信息作废），登录页保持干净、不再显示红色告警；
- * - PLATFORM_TOKEN_INVALID：织页会话还在、平台令牌过期 → 直接重走统一认证换新令牌。
+ * - UNAUTHORIZED：Pallas 会话过期 → 整页跳登录页（整页才会重新读 /api/meta，缓存里的用户信息作废），登录页保持干净、不再显示红色告警；
+ * - PLATFORM_TOKEN_INVALID：Pallas 会话还在、平台令牌过期 → 直接重走统一认证换新令牌。
  * 草稿都在 localStorage，重新登录回来还在。同时有多个请求 401 时只跳一次；登录页本身不跳，不会循环。
  */
 let authRedirecting = false;

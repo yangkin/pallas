@@ -17,8 +17,8 @@ const PAGE = 50;
 
 export const ACCESS_OPTIONS: { value: AccessLevel; label: string; hint: string }[] = [
   { value: 'public', label: '内网公开', hint: '公司内网打开链接就能用，不需要登录。适合看板、展示页、计算器' },
-  { value: 'login', label: '员工登录', hint: '公司任意员工用统一账号登录后即可访问（无需开通织页创作平台权限）。适合申请、审批、个人数据' },
-  { value: 'members', label: '指定人员', hint: '仅名单里的员工登录后可打开（支持任意公司 SSO 工号，无需开通织页创作平台权限）。适合敏感数据' },
+  { value: 'login', label: '员工登录', hint: '公司任意员工用统一账号登录后即可访问（无需开通 Pallas 创作平台权限）。适合申请、审批、个人数据' },
+  { value: 'members', label: '指定人员', hint: '仅名单里的员工登录后可打开（支持任意公司 SSO 工号，无需开通 Pallas 创作平台权限）。适合敏感数据' },
 ];
 
 const accessKey = (appId: string) => ['access', appId];
@@ -141,7 +141,7 @@ export function AccessForm({
         <div className="cc-field">
           <span>可以打开的人（从公司员工目录搜索添加）</span>
           <EmployeePicker value={memberList} onChange={(next) => setMembers(next.join('\n'))} disabled={busy} />
-          <small className="cc-hint">支持选择未开通织页创作平台权限的公司员工；对方通过公司统一认证后仅可访问本应用，无法进入织页创作平台。</small>
+          <small className="cc-hint">支持选择未开通 Pallas 创作平台权限的公司员工；对方通过公司统一认证后仅可访问本应用，无法进入 Pallas 创作平台。</small>
         </div>
       ) : null}
       {mismatch && !compact ? (
@@ -277,7 +277,7 @@ export function CloudConsole({ appId, onDisable, disabling }: { appId: string; o
                   <div>
                     <b>平台接口层强制执行（页面代码绕不过去）</b>
                     <p>
-                      为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由织页按业务需求自动维护。如需调整（例如改为「员工仅看自己提交的数据，管理员可看全部」），直接在左侧对话告诉织页即可；整站访问门禁与管理员名单请在左侧「访问与登录」中配置。
+                      为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由 Pallas 按业务需求自动维护。如需调整（例如改为「员工仅看自己提交的数据，管理员可看全部」），直接在左侧对话告诉 Pallas 即可；整站访问门禁与管理员名单请在左侧「访问与登录」中配置。
                     </p>
                   </div>
                 </div>
@@ -442,7 +442,7 @@ function TableView({
       </div>
       <div className="cc-meta">
         {table.description ? <span>描述：{table.description}</span> : <span>{userCols.length} 个字段</span>}
-        <span className="cc-preset-tag" title="当前数据表权限（平台接口层强制执行，如需调整请在左侧对话告诉织页）">
+        <span className="cc-preset-tag" title="当前数据表权限（平台接口层强制执行，如需调整请在左侧对话告诉 Pallas）">
           <Icon name="lock" />
           {preset?.label ?? '所有人可看可改'}
         </span>

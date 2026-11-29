@@ -600,7 +600,7 @@ export function HelpPanel() {
       ref={panelRef}
       className={`xz-panel ${helpTab === 'docs' ? 'is-docs' : ''}`}
       role="dialog"
-      aria-label={helpTab === 'docs' ? '织页帮助文档与资源限制' : '小织 · 使用帮助'}
+      aria-label={helpTab === 'docs' ? 'Pallas 帮助文档与资源限制' : '小织 · 使用帮助'}
       onClick={(e) => e.stopPropagation()}
     >
       <header className="xz-head">

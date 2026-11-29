@@ -127,7 +127,7 @@ export interface PublishRegistrationForm {
 export interface PublishAccessMember {
   loginName: string;
   realName?: string | null;
-  /** 仅在开启平台登录白名单时返回：false 表示该员工未开通织页创作平台权限，仅可通过公司 SSO 访问此已发布应用 */
+  /** 仅在开启平台登录白名单时返回：false 表示该员工未开通 Pallas 创作平台权限，仅可通过公司 SSO 访问此已发布应用 */
   inPlatformAllowlist?: boolean | null;
 }
 
@@ -459,7 +459,7 @@ export interface Meta {
   limits: { uploadMaxBytes: number; uploadMaxFiles: number; assetMaxBytes: number };
   /** 登录方式。缺省视为 anonymous（免登录），旧服务端不返回该字段时也能正常使用 */
   auth?: AuthInfo;
-  /** 织页内置技能（编码、问答时按需自动加载） */
+  /** Pallas 内置技能（编码、问答时按需自动加载） */
   builtinSkills?: { name: string; title: string; description: string }[];
   /** 当前工作空间已安装的 SkillHub 技能 */
   hubSkills?: { id: string; skillId: string; name: string; title: string; description: string; version: string; source: 'skillhub' }[];

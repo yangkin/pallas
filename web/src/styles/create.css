@@ -1,5 +1,5 @@
 /* ==========================================================================
-   织页 · 创造页新布局（参考简洁的单屏创作布局）+ 图标侧栏 + 小织帮助
+   Pallas · 创造页新布局（参考简洁的单屏创作布局）+ 图标侧栏 + 小织帮助
    ========================================================================== */
 
 /* ---------- 图标侧栏（顶部品牌固定 + 中间导航支持平滑上下滑动 + 底部帮助/空间常驻） ---------- */
@@ -8,9 +8,10 @@
   .sidebar.rail { width: var(--sidebar); padding: 16px 8px 14px; align-items: center; background: #f7f6fb; overflow: hidden; }
 }
 .sidebar.rail { gap: 4px; overflow: hidden; }
-.rail-brand { flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 12px; text-decoration: none; color: #3d2f55; }
-.rail-brand .brand-logo { width: 36px; height: 36px; flex: none; aspect-ratio: 1; }
-.rail-brand b { font-size: 11px; letter-spacing: 1px; font-weight: 600; }
+.rail-brand { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 14px; text-decoration: none; color: #0f172a; }
+.rail-brand .brand-logo { width: 38px; height: 38px; flex: none; aspect-ratio: 1; border-radius: 0; box-shadow: none; object-fit: contain; }
+.rail-brand .rail-wordmark { height: 8.5px; width: auto; color: #1e293b; display: block; opacity: 0.92; }
+.rail-brand b { font-size: 11px; letter-spacing: 1.5px; font-weight: 600; color: #0f172a; }
 .rail-nav {
   flex: 1 1 auto;
   min-height: 0;
@@ -123,7 +124,7 @@
 .cp-char { display: inline-block; will-change: transform, filter, opacity; animation: cp-char-in .5s cubic-bezier(.2,.7,.2,1) both; }
 @keyframes cp-char-in { from { opacity: 0; filter: blur(10px); transform: translateY(35%) scale(.92); } to { opacity: 1; filter: none; transform: none; } }
 .cp-dot { font-style: normal; color: #2a2238; }
-.cp-brand { background: linear-gradient(100deg, #4b3aa8 0%, #8a6ae6 45%, #e195c9 100%); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 700; letter-spacing: 1px; }
+.cp-brand { background: linear-gradient(115deg, #0f172a 0%, #334155 52%, #64748b 100%); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 700; letter-spacing: 0.04em; }
 
 /* ---------- 输入卡片：类型页签贴在卡片顶部 ---------- */
 .cp-card { position: relative; z-index: 25; max-width: 860px; margin: 0 auto; padding: 8px 8px 0; border-radius: 26px; background: #f3f1f8; border: 1px solid #ebe7f3; isolation: isolate; }
@@ -391,8 +392,8 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 .cp-tu p{margin:0;background:#f4effc;color:#4b4358;font-size:12px;line-height:1.75;padding:9px 13px;border-radius:12px 12px 4px 12px;max-width:86%;white-space:pre-wrap}
 .cp-tu small{font-size:12px;color:#b0a3c4}
 .cp-ta{display:flex;gap:9px;align-items:flex-start}
-.cp-ta-avatar{flex:none;width:24px;height:24px;border-radius:8px;background:#f4efff;display:grid;place-items:center}
-.cp-ta-avatar img{width:15px;height:15px}
+.cp-ta-avatar{flex:none;width:24px;height:24px;border-radius:8px;background:#f1f5f9;display:grid;place-items:center}
+.cp-ta-avatar img{width:17px;height:17px;object-fit:contain}
 .cp-ta>div{flex:1;min-width:0;font-size:12px;line-height:1.85;color:#3f394a}
 .cp-ta>div>:first-child{margin-top:0}
 .cp-ta>div>:last-child{margin-bottom:0}
@@ -424,8 +425,8 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 .chat-msg-meta span{color:#a9a4b8;font-size:12px}
 .chat-bubble{margin-top:9px;background:#f4f5fb;border-radius:16px;padding:13px 18px;font-size:14.5px;line-height:1.8;color:#33303d;white-space:pre-wrap;word-break:break-word}
 .chat-skill-note{display:block;font-size:12px;color:#8a84a3;margin-bottom:4px}
-.chat-avatar{width:30px;height:30px;border-radius:50%;overflow:hidden;flex:none;background:#efe9fb;display:grid;place-items:center}
-.chat-avatar img{width:100%;height:100%;object-fit:cover}
+.chat-avatar{width:30px;height:30px;border-radius:50%;overflow:hidden;flex:none;background:#f1f5f9;display:grid;place-items:center}
+.chat-avatar img{width:72%;height:72%;object-fit:contain}
 .chat-avatar.user{width:26px;height:26px;background:#fdecef;color:#c9627a;font-size:11px}
 .chat-body{flex:1;min-width:0}
 .conversation-markdown{padding:0;max-width:none;font-size:15px;line-height:1.9;color:#33303d}

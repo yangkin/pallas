@@ -717,7 +717,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 </span>
                 <div className="assistant-content">
                   <b className="assistant-head">
-                    织页 <small>{fmtTime(m.createdAt)}</small>
+                    Pallas <small>{fmtTime(m.createdAt)}</small>
                   </b>
                   <Markdown text={splitNext(m.content).body} />
                   <div className="msg-actions assistant-actions">
@@ -758,7 +758,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           <div className="assistant-content">
             {convMessages.length ? null : (
               <b>
-                织页 <small>与你一起创造</small>
+                Pallas <small>与你一起创造</small>
               </b>
             )}
             {convMessages.length ? null : <p>{assistantText}</p>}
@@ -807,7 +807,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             inlineWriteTaskIdx >= 0 &&
             m.role === 'system' &&
             m.taskId === stream.taskId &&
-            (m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('修改失败：'));
+            (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('修改失败：'));
           return (
             <Fragment key={m.id}>
               {hideDupSystem ? null : (
@@ -857,7 +857,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               </span>
               <div className="assistant-content">
                 <b className="assistant-head">
-                  织页
+                  Pallas
                 </b>
                 {!asking.a && !asking.planUpdating ? (
                   <p className="asking-thinking" role="status">
@@ -930,7 +930,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           />
         ) : cloudAsk && cloudEnabled === false ? (
           <ConfirmView
-            title="是否要启用织页云服务？"
+            title="是否要启用 Pallas 云服务？"
             reason="确认后立即启用，AI 会按这个应用现在的功能设计数据表，并把数据改成云端保存。"
             items={CLOUD_CONFIRM_ITEMS}
             busy={cloudBusy ? 'accept' : null}
@@ -1015,7 +1015,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   ? '说「继续」接着做，也可以顺便补充要求…'
                   : runningTaskId
                     ? '补充要求，当前任务完成后自动执行…'
-                    : '告诉织页你还想调整什么，支持粘贴 Word/图片或 @ 使用技能'
+                    : '告诉 Pallas 你还想调整什么，支持粘贴 Word/图片或 @ 使用技能'
               }
               aria-label="修改需求"
               value={draft}
@@ -1245,7 +1245,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               id="plan-feedback"
               rows={2}
               maxLength={MAX_PROMPT_CHARS}
-              placeholder="继续聊聊，或粘贴参考文档/图片告诉织页怎么调整计划…"
+              placeholder="继续聊聊，或粘贴参考文档/图片告诉 Pallas 怎么调整计划…"
               aria-label="讨论或优化计划"
               value={draft}
               onChange={(e) => {
@@ -1571,11 +1571,11 @@ function MessageItem({
   onRestoreEcosystems?: (items: EcosystemItem[]) => void;
 }) {
   const { body, next: nextItems } = splitNext(m.content);
-  if (m.role === 'system' && (m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('已停止，')))
+  if (m.role === 'system' && (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('已停止，')))
     return (
       <p className="stop-note">
         <Icon name="stop" />
-        <span>{m.content}</span>
+        <span>{m.content.replace(/^织页的回复被用户取消/, 'Pallas 的回复被用户取消')}</span>
       </p>
     );
   if (m.role === 'system')
@@ -1608,7 +1608,7 @@ function MessageItem({
       </span>
       <div className="assistant-content">
         <b className="assistant-head">
-          织页 <small>{fmtTime(m.createdAt)}</small>
+          Pallas <small>{fmtTime(m.createdAt)}</small>
           {versionNumber ? (
             <span className="tiny-badge current" title={version?.title ? `V${versionNumber} · ${version.title}` : `V${versionNumber}`}>
               V{versionNumber}

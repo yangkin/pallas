@@ -79,7 +79,7 @@ const empty = (taskId: string | null): TaskStreamState => ({
 
 const CONFIRM_STATE: Record<ConfirmRequest['state'], string> = { pending: '等待你确认', accepted: '已启用', declined: '暂不启用', timeout: '没有回应，暂不启用' };
 
-/** 「启用 织页云服务」这一步后面带上确认结果 */
+/** 「启用 Pallas 云服务」这一步后面带上确认结果 */
 function confirmSummary(summary: string, c: ConfirmRequest | null) {
   const base = summary.split(' · ')[0];
   return c ? `${base} · ${CONFIRM_STATE[c.state] ?? c.state}` : base;

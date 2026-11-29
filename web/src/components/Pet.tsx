@@ -5,7 +5,7 @@ const GREET_MS = 900;
 type Pose = 'type' | 'peek' | 'blink' | 'tilt' | 'greet';
 
 /**
- * 织页的小宠物「小织」：一只小机器人（素材在 public/pet/robot-*，原图在交接包「动图」目录）。
+ * Pallas 的小宠物「小织」：一只小机器人（素材在 public/pet/robot-*，原图在交接包「动图」目录）。
  * 平时在小电脑上打字（robot-type.webp 循环）；鼠标移上去停下来趴在输入框边缘，偶尔眨眼、歪头；
  * 点击时抬头笑眼挥手，再打开使用帮助。睡觉状态是闭眼帧 + zzz，悬停会睁眼。
  * 几个静帧（open / blink / smile）和动图同尺寸叠放，只切换显示哪一张，不会闪。「减少动态效果」时只显示静帧。
@@ -110,7 +110,7 @@ export function Pet({ onClick, size = 120, bubble = '嗨～有问题就点我', 
         if (pose === 'greet') return;
         greet();
       }}
-      aria-label={sleeping ? '小织在睡觉' : '小织：点我了解怎么使用织页（可以拖动）'}
+      aria-label={sleeping ? '小织在睡觉' : '小织：点我了解怎么使用 Pallas（可以拖动）'}
       title="点我聊聊怎么用，也可以拖到别处"
     >
       <span className="pet-bubble" aria-hidden="true">{bubble}</span>

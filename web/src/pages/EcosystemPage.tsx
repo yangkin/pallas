@@ -1075,11 +1075,11 @@ function FeishuTestCardModal({
 }) {
   const [templateColor, setTemplateColor] = useState<'blue' | 'green' | 'orange' | 'red'>('blue');
   const [title, setTitle] = useState('产线巡检日报提醒');
-  const [content, setContent] = useState('当前设备与指标巡检正常，这是一条来自织页 AI 生态中心的自定义测试卡片。');
+  const [content, setContent] = useState('当前设备与指标巡检正常，这是一条来自 Pallas 生态中心的自定义测试卡片。');
   const [sending, setSending] = useState(false);
 
   const kw = (connector.keyword ?? '').trim();
-  const previewTitle = kw && !title.includes(kw) && !content.includes(kw) ? `[${kw}] ${title || '织页 AI 试发卡片'}` : title || '织页 AI 试发卡片';
+  const previewTitle = kw && !title.includes(kw) && !content.includes(kw) ? `[${kw}] ${title || 'Pallas 试发卡片'}` : title || 'Pallas 试发卡片';
 
   const handleSend = async () => {
     if (!title.trim()) return toast('请填写卡片标题', 'error');

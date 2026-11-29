@@ -51,7 +51,7 @@ export function RecoverPage() {
             {error}
           </p>
           <button className="primary-button" onClick={() => navigate('/create')}>
-            回到织页 <Icon name="arrow" />
+            回到 Pallas <Icon name="arrow" />
           </button>
         </>
       ) : (

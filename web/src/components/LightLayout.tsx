@@ -8,6 +8,7 @@ import { copyText } from '../lib/format';
 import { toast, useUi } from '../lib/store';
 import { preloadRoute } from '../lib/routes';
 import { ErrorBoundary } from './ErrorBoundary';
+import { PallasWordmark } from './PallasBrand';
 import { Modal } from './Modal';
 import { Select } from './Select';
 import { HelpPanel } from './HelpPanel';
@@ -84,9 +85,9 @@ function Sidebar({ page, onHelp, onWorkspace }: { page: string; onHelp: () => vo
   ] as const;
   return (
     <aside className="sidebar rail">
-      <Link className="rail-brand" to="/create" aria-label="织页 · 让想法成形" title="织页 · 让想法成形">
-        <img className="brand-logo" src="/brand.svg" alt="" />
-        <b>织页</b>
+      <Link className="rail-brand" to="/create" aria-label="Pallas · 让灵感落成页面" title="Pallas · 从灵光一现，到触手可及">
+        <img className="brand-logo" src="/brand.svg" alt="Pallas" />
+        <PallasWordmark className="rail-wordmark" />
       </Link>
       <nav className="main-nav rail-nav" aria-label="主导航">
         {creatorItems.map(([p, i, t]) => (
@@ -134,7 +135,7 @@ function Sidebar({ page, onHelp, onWorkspace }: { page: string; onHelp: () => vo
           <span>帮助</span>
         </button>
         <button className="profile rail-profile" onClick={onWorkspace} aria-label="我的工作空间" title={user ? user.realName : '我的工作空间 · 免登录'}>
-          <span className="avatar">{user ? user.realName.slice(0, 1) : '织'}</span>
+          <span className="avatar">{user ? user.realName.slice(0, 1) : 'P'}</span>
           <small>{user ? user.realName : '免登录'}</small>
         </button>
       </div>
@@ -214,7 +215,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       ) : (
-        <p className="muted-note">织页无需登录。工作空间与应用记忆保存在服务器上，并通过当前浏览器识别。</p>
+        <p className="muted-note">Pallas 无需登录。工作空间与应用记忆保存在服务器上，并通过当前浏览器识别。</p>
       )}
       {/* 恢复链接只对免登录工作空间有意义；统一认证下身份跟着账号走，换浏览器登录即恢复 */}
       {!user ? (

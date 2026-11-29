@@ -239,7 +239,7 @@ export function AppsPage() {
           </div>
           {apps.length === 0 ? (
             unfiltered ? (
-              <EmptyState title="还没有应用" desc="从一个新想法开始，织页会和你一起把它做出来。" canCreate icon="spark" />
+              <EmptyState title="还没有应用" desc="从一个新想法开始，Pallas 会和你一起把它做出来。" canCreate icon="spark" />
             ) : (
               <EmptyState title="还没有找到这个应用" desc="换个关键词试试，或从一个新想法开始。" canCreate />
             )

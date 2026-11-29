@@ -61,7 +61,7 @@ export function PublishAccessSummaryCard({ item }: { item: PublishRequestItem })
                 {m.inPlatformAllowlist === false ? (
                   <span
                     className="review-access-ext-tag"
-                    title="该员工未开通织页创作平台权限，通过公司统一认证后仅可访问此已发布应用"
+                    title="该员工未开通 Pallas 创作平台权限，通过公司统一认证后仅可访问此已发布应用"
                   >
                     仅应用访客
                   </span>
@@ -84,7 +84,7 @@ export function PublishAccessSummaryCard({ item }: { item: PublishRequestItem })
                 {a.inPlatformAllowlist === false ? (
                   <span
                     className="review-access-ext-tag"
-                    title="该员工未开通织页创作平台权限，通过公司统一认证后仅可访问此已发布应用"
+                    title="该员工未开通 Pallas 创作平台权限，通过公司统一认证后仅可访问此已发布应用"
                   >
                     仅应用访客
                   </span>
@@ -159,7 +159,7 @@ const TARGET_USER_OPTIONS = [
   { value: '部门或中心', label: '部门或中心', hint: '跨科室或全中心推广' },
 ];
 const DEPLOY_MODE_OPTIONS = [
-  { value: '托管部署', label: '托管部署', hint: '由织页平台统一托管运行（推荐）' },
+  { value: '托管部署', label: '托管部署', hint: '由 Pallas 平台统一托管运行（推荐）' },
   { value: '本地部署', label: '本地部署', hint: '导出源码后在本地环境运行' },
   { value: '私有化部署', label: '私有化部署', hint: '部署到部门或产线独立服务器' },
 ];
@@ -826,7 +826,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           <Icon name="alert" />
           {blocked.sso
             ? `表 ${blocked.tables.join('、')} 需要登录身份，请改成「员工登录」后再提交。`
-            : `表 ${blocked.tables.join('、')} 需要登录身份，暂时不能公开发布。请在左侧对话让织页调整表的数据权限，或接入统一登录后改为「员工登录」。`}
+            : `表 ${blocked.tables.join('、')} 需要登录身份，暂时不能公开发布。请在左侧对话让 Pallas 调整表的数据权限，或接入统一登录后改为「员工登录」。`}
         </p>
       ) : needsSave ? (
         <p className="notice-box">有未保存的编辑，提交审核前会先存成新版本。</p>

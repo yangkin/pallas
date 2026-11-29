@@ -1,1 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><defs><linearGradient id="p" x1="6" y1="2" x2="61" y2="64" gradientUnits="userSpaceOnUse"><stop stop-color="#a18aff"/><stop offset="1" stop-color="#6848d1"/></linearGradient><linearGradient id="f" x1="14" y1="14" x2="52" y2="52" gradientUnits="userSpaceOnUse"><stop stop-color="white"/><stop offset="1" stop-color="#e5dcff"/></linearGradient></defs><rect width="64" height="64" rx="19" fill="url(#p)"/><path d="M15 16h34L31 33H15l18-17Z" fill="url(#f)"/><path d="M49 48H15l18-17h16L31 48Z" fill="url(#f)"/><path d="m31 33 18-17v15L31 48V33Z" fill="#cbbdff"/><path d="m15 16 18 15-18 17V16Z" fill="white" fill-opacity=".25"/><path d="M16 16h32M16 48h32" stroke="white" stroke-opacity=".5" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <filter id="pm_drop" x="-18%" y="-18%" width="136%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#050812" flood-opacity="0.22"/>
+    </filter>
+    <filter id="pm_ao" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <clipPath id="pm_uclip"><path d="M 410 156 C 422 188 420 238 392 282 C 358 334 284 352 174 346 L 174 286 C 242 292 298 290 342 266 C 384 242 408 198 410 156 Z"/></clipPath>
+    <linearGradient id="pm_ugrad" x1="416" y1="196" x2="178" y2="326" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8"/><stop offset="30%" stop-color="#475569"/>
+      <stop offset="70%" stop-color="#162033"/><stop offset="100%" stop-color="#090E1A"/>
+    </linearGradient>
+    <linearGradient id="pm_sbev" x1="138" y1="52" x2="142" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1"/><stop offset="38%" stop-color="#475569"/><stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="pm_ograd" x1="168" y1="466" x2="366" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D1424"/><stop offset="28%" stop-color="#223148"/>
+      <stop offset="56%" stop-color="#64748B"/><stop offset="80%" stop-color="#CBD5E1"/>
+      <stop offset="93%" stop-color="#ECF1F7"/><stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <radialGradient id="pm_sheen" cx="278" cy="64" r="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/><stop offset="55%" stop-color="#CBD5E1" stop-opacity="0.16"/><stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pm_rim" x1="142" y1="452" x2="418" y2="204" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.45"/><stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="85%" stop-color="#FFFFFF" stop-opacity="0.9"/><stop offset="100%" stop-color="#CBD5E1" stop-opacity="0.5"/>
+    </linearGradient>
+  </defs>
+  <g filter="url(#pm_drop)">
+    <path d="M 410 156 C 422 188 420 238 392 282 C 358 334 284 352 174 346 L 174 286 C 242 292 298 290 342 266 C 384 242 408 198 410 156 Z" fill="url(#pm_ugrad)" stroke="#64748B" stroke-opacity="0.34" stroke-width="1.05"/>
+    <g clip-path="url(#pm_uclip)"><rect x="166" y="268" width="58" height="96" fill="#03060E" fill-opacity="0.8" filter="url(#pm_ao)"/></g>
+    <path d="M 398 208 C 380 244 354 260 342 266 C 298 290 242 292 174 286" fill="none" stroke="#E2E8F0" stroke-opacity="0.46" stroke-width="1.25" stroke-linecap="round"/>
+    <path d="M 137.5 450 C 135.5 342 135.5 212 135.5 148 C 135.5 64 190 42 268 42 C 194 42 142 66 142 148 C 142 212 142 342 144 452 Z" fill="url(#pm_sbev)"/>
+    <path d="M 144 452 C 142 342 142 212 142 148 C 142 66 196 42 278 42 C 368 42 422 106 418 204 C 416 142 348 102 274 102 C 228 102 204 114 204 162 C 204 230 204 352 204 466 Z" fill="url(#pm_ograd)"/>
+    <path d="M 144 452 C 142 342 142 212 142 148 C 142 66 196 42 278 42 C 368 42 422 106 418 204 C 416 142 348 102 274 102 C 228 102 204 114 204 162 C 204 230 204 352 204 466 Z" fill="url(#pm_sheen)"/>
+    <path d="M 144 452 C 142 342 142 212 142 148 C 142 66 196 42 278 42 C 368 42 422 106 418 204 C 416 142 348 102 274 102 C 228 102 204 114 204 162 C 204 230 204 352 204 466 Z" fill="none" stroke="#475569" stroke-opacity="0.32" stroke-width="1.05"/>
+    <path d="M 144 452 C 142 342 142 212 142 148 C 142 66 196 42 278 42 C 368 42 422 106 418 204" fill="none" stroke="url(#pm_rim)" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M 204 162 C 204 114 228 102 274 102 C 348 102 416 142 418 204" fill="none" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="1.2" stroke-linecap="round"/>
+  </g>
+</svg>

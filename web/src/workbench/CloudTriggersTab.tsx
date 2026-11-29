@@ -48,7 +48,7 @@ export function CloudTriggersTab({
   const [tableName, setTableName] = useState(tableNames[0] || '');
   const [actionType, setActionType] = useState<'feishu_card' | 'cloud_function'>('feishu_card');
   const [connectorId, setConnectorId] = useState('');
-  const [cardTitle, setCardTitle] = useState(isService ? '应用运行日报提醒' : '织页自动化提醒：{{table}} 有新记录');
+  const [cardTitle, setCardTitle] = useState(isService ? '应用运行日报提醒' : 'Pallas 自动化提醒：{{table}} 有新记录');
   const [cardContent, setCardContent] = useState(isService ? '触发事件：`{{event}}`\n摘要：`{{payload}}`' : '触发事件：`{{event}}`\n数据摘要：`{{payload}}`');
   const [functionName, setFunctionName] = useState('');
   const [busy, setBusy] = useState<string | null>(null);

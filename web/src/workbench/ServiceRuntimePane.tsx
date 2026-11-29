@@ -786,7 +786,7 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                   <div>
                     <h4>平台自动注入变量（免手动配置）</h4>
                     <p>
-                      以下环境变量由织页平台在预览与线上运行态自动安全注入（不含明文飞书密钥），后端代码可直接通过 <code>process.env.*</code> / <code>os.environ</code> 读取。
+                      以下环境变量由 Pallas 平台在预览与线上运行态自动安全注入（不含明文飞书密钥），后端代码可直接通过 <code>process.env.*</code> / <code>os.environ</code> 读取。
                     </p>
                   </div>
                   <span className="eco-pill is-live">已自动就绪</span>
