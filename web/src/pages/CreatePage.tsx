@@ -38,6 +38,13 @@ interface CreateForm {
 
 type CreateDraft = Omit<CreateForm, 'set'>;
 const savedCreate = loadDraft<Partial<CreateDraft>>('create');
+if (savedCreate?.prompt && savedCreate.prompt.includes('织页')) {
+  savedCreate.prompt = savedCreate.prompt
+    .replace(/织页\s*AI/g, 'Pallas')
+    .replace(/织页/g, 'Pallas')
+    .replace(/([\u4e00-\u9fff])Pallas/g, '$1 Pallas')
+    .replace(/Pallas([\u4e00-\u9fff])/g, 'Pallas $1');
+}
 
 export const useCreateForm = create<CreateForm>((set) => ({
   type: '开发网站',
@@ -155,7 +162,7 @@ const sanitizeMarkdown = (src: string) =>
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'iframe'],
   });
 
-const HEADLINES = ['让想法成形', '一句话成应用', '把灵感织成页', '改一句就生效', '想好就上线'];
+const HEADLINES = ['让想法成形', '一句话成应用', '让灵感落成页面', '改一句就生效', '想好就上线'];
 
 export function CreatePage() {
   const f = useCreateForm();

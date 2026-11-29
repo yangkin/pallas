@@ -124,7 +124,8 @@
 .cp-char { display: inline-block; will-change: transform, filter, opacity; animation: cp-char-in .5s cubic-bezier(.2,.7,.2,1) both; }
 @keyframes cp-char-in { from { opacity: 0; filter: blur(10px); transform: translateY(35%) scale(.92); } to { opacity: 1; filter: none; transform: none; } }
 .cp-dot { font-style: normal; color: #2a2238; }
-.cp-brand { background: linear-gradient(115deg, #0f172a 0%, #334155 52%, #64748b 100%); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 700; letter-spacing: 0.04em; }
+.cp-brand { color: #0f172a; font-weight: 700; letter-spacing: 0.04em; }
+.cp-brand::selection { background: #dbe4f0; color: #0f172a; -webkit-text-fill-color: #0f172a; }
 
 /* ---------- 输入卡片：类型页签贴在卡片顶部 ---------- */
 .cp-card { position: relative; z-index: 25; max-width: 860px; margin: 0 auto; padding: 8px 8px 0; border-radius: 26px; background: #f3f1f8; border: 1px solid #ebe7f3; isolation: isolate; }
