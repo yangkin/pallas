@@ -491,7 +491,7 @@
 }
 
 .xa-rank-dot.top {
-  background: #2563eb;
+  background: #4c43df;
   color: #ffffff;
 }
 
@@ -763,7 +763,7 @@
   padding: 14px 16px;
   border-radius: 10px;
   background: linear-gradient(180deg, #f8faff 0%, #ffffff 100%);
-  border: 1px solid #dbeafe;
+  border: 1px solid #dae2ff;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -827,7 +827,7 @@
 }
 
 .xa-drawer-bar-col i.on {
-  background: #2563eb;
+  background: #4c43df;
 }
 
 .xa-profile-split {
@@ -955,8 +955,8 @@
   border-radius: 4px;
   font-size: 10.5px;
   font-weight: 600;
-  background: #eef2ff;
-  color: #1e42b6;
+  background: #ecf1ff;
+  color: #3730a1;
   white-space: nowrap;
 }
 
@@ -1059,13 +1059,13 @@
 
 .xa-anchor-pill.active {
   background: #eff4f8;
-  color: #1e42b6;
+  color: #3730a1;
   font-weight: 600;
 }
 
 .xa-anchor-pill.active i {
   background: transparent;
-  color: #1e46c1;
+  color: #3a32ab;
 }
 
 .xa-anchor-right {
@@ -1089,9 +1089,9 @@
 }
 
 .xa-top-btn:hover {
-  border-color: #b4d6fe;
+  border-color: #b4c1fd;
   background: #f3f7fa;
-  color: #1e42b6;
+  color: #3730a1;
 }
 
 /* 3. 日历热力图 & 桑基图实时浮层 Tooltip */
@@ -1200,14 +1200,14 @@
 }
 
 .xa-dock-btn:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border-color: #95a2fa;
+  background: #edf1ff;
+  color: #453ace;
 }
 
 .xa-dock-btn b {
   font-variant-numeric: tabular-nums;
-  color: #2563eb;
+  color: #4c43df;
 }
 
 .xa-dock-btn.primary {

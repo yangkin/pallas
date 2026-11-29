@@ -279,8 +279,8 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
             padding: '10px 13px',
             marginBottom: 12,
             borderRadius: 11,
-            border: autoLearnEnabled ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
-            background: autoLearnEnabled ? '#f8fbff' : '#f8fafc',
+            border: autoLearnEnabled ? '1px solid #c7d2fe' : '1px solid #e2e8f0',
+            background: autoLearnEnabled ? '#f8f9ff' : '#f8fafc',
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -292,8 +292,8 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
                   fontWeight: 600,
                   padding: '1px 7px',
                   borderRadius: 999,
-                  background: autoLearnEnabled ? '#dbeafe' : '#f1f5f9',
-                  color: autoLearnEnabled ? '#1d4ed8' : '#64748b',
+                  background: autoLearnEnabled ? '#e0e7ff' : '#f1f5f9',
+                  color: autoLearnEnabled ? '#4338ca' : '#64748b',
                 }}
               >
                 {autoLearnEnabled ? '已开启' : '已关闭'}
@@ -318,7 +318,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
               padding: 2,
               flexShrink: 0,
               cursor: memBusy ? 'not-allowed' : 'pointer',
-              background: autoLearnEnabled ? '#0f172a' : '#cbd5e1',
+              background: autoLearnEnabled ? '#4f46e5' : '#cbd5e1',
               display: 'flex',
               alignItems: 'center',
               justifyContent: autoLearnEnabled ? 'flex-end' : 'flex-start',
@@ -405,8 +405,8 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
                     fontSize: 11,
                     padding: '2px 7px',
                     borderRadius: 999,
-                    background: '#eff6ff',
-                    color: '#1d4ed8',
+                    background: '#eef2ff',
+                    color: '#4338ca',
                     whiteSpace: 'nowrap',
                   }}
                 >

@@ -207,7 +207,7 @@ export interface TrapezoidStep {
   medianSec?: number | null;
 }
 
-const FUNNEL_SHADES = ['#0f172a', '#1e3a8a', '#1d4ed8', '#2563eb', '#3b82f6', '#60a5fa'];
+const FUNNEL_SHADES = ['#1e1b4b', '#312e81', '#3730a3', '#4338ca', '#4f46e5', '#6366f1'];
 const FUNNEL_CHAIN_PARENT: Record<string, string> = {
   ready: 'apps',
   published: 'ready',
@@ -780,7 +780,7 @@ export function PolarRoseChart({
   const maxR = 96;
 
   const shiftColor = (h: number) => {
-    if (h >= 8 && h < 16) return '#2563eb'; // 早班 08-16
+    if (h >= 8 && h < 16) return '#4f46e5'; // 早班 08-16
     if (h >= 16 && h < 24) return '#0ea5e9'; // 中班 16-24
     return '#334155'; // 夜班 00-08
   };
@@ -1003,10 +1003,10 @@ export function SankeyFlowChart({
         if (label.includes('模型') || label.includes('网关')) return '#f59e0b';
         if (label.includes('失败')) return '#ef4444';
         if (label.includes('取消')) return '#94a3b8';
-        return '#2563eb';
+        return '#4f46e5';
       }
-      const p0 = ['#0f172a', '#2563eb', '#0ea5e9', '#0d9488', '#64748b'];
-      const p1 = ['#2563eb', '#06b6d4', '#0f172a', '#e11d48', '#f59e0b'];
+      const p0 = ['#4f46e5', '#6366f1', '#0ea5e9', '#0d9488', '#475569'];
+      const p1 = ['#4f46e5', '#06b6d4', '#6366f1', '#e11d48', '#f59e0b'];
       return (col === 0 ? p0 : p1)[idx % 5];
     };
 

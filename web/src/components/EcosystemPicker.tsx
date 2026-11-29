@@ -104,7 +104,7 @@ export function EcosystemChips({
           style={{
             background: it.category === 'mcp' ? '#eef2ff' : '#ecfdf5',
             borderColor: it.category === 'mcp' ? '#c7d2fe' : '#a7f3d0',
-            color: it.category === 'mcp' ? '#1d4ed8' : '#047857',
+            color: it.category === 'mcp' ? '#4338ca' : '#047857',
           }}
         >
           <Icon name={it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe'} />

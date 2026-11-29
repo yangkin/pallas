@@ -131,7 +131,7 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
               {activeTableMeta.columns.map((col) => (
-                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                   {col.name} <em style={{ fontStyle: 'normal', opacity: 0.7 }}>{col.type}{col.nullable ? '' : ' NOT NULL'}</em>
                 </span>
               ))}

@@ -23,7 +23,7 @@ export interface BarItem {
   color?: string;
 }
 
-export const CHART_PALETTE = ['#2563eb', '#0d9488', '#d97706', '#e11d48', '#0284c7', '#475569', '#0f172a', '#16a34a'];
+export const CHART_PALETTE = ['#4f46e5', '#0d9488', '#d97706', '#e11d48', '#0284c7', '#475569', '#6366f1', '#16a34a'];
 
 export function fmtNum(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString('zh-CN');
@@ -64,7 +64,7 @@ export function MultiTrendChart({
   kind,
   primaryLabel,
   secondaryLabel,
-  primaryColor = '#2563eb',
+  primaryColor = '#4f46e5',
   secondaryColor = '#2f9e8f',
   unit = '',
 }: {
@@ -455,7 +455,7 @@ export function SegmentedStrip({ segments }: { segments: { key: string; label: s
 }
 
 /** 迷你趋势线（嵌入 KPI 卡片底部，提供直观走势）。 */
-export function Sparkline({ values, color = '#2563eb' }: { values: number[]; color?: string }) {
+export function Sparkline({ values, color = '#4f46e5' }: { values: number[]; color?: string }) {
   const pts = values.length > 1 ? values : [0, values[0] ?? 0];
   const w = 120;
   const h = 28;

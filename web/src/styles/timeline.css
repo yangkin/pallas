@@ -60,15 +60,15 @@ button.tl-step:hover{background:var(--st-raised)}
 .tl-thinking>p{margin:2px 0 6px;padding:0 8px 0 22px;font-size:11px;line-height:1.8;color:var(--st-muted);white-space:pre-wrap;max-height:220px;overflow:auto}
 
 /* 进行中的底部实时脉搏条（静默思考 / 等待下一轮模型输出 / 工具执行） */
-.tl-live-bar{display:inline-flex;align-items:center;gap:7px;margin-top:8px;padding:6px 11px;border-radius:999px;background:var(--st-accent-softer,#f6f8fb);border:1px solid var(--st-accent-line,#b9d8fe);color:var(--st-accent-ink,#1d4acd);font-size:11.5px;font-weight:500;max-width:100%;align-self:flex-start}
+.tl-live-bar{display:inline-flex;align-items:center;gap:7px;margin-top:8px;padding:6px 11px;border-radius:999px;background:var(--st-accent-softer,#f6f8fb);border:1px solid var(--st-accent-line,#b9c5fd);color:var(--st-accent-ink,#3d34b6);font-size:11.5px;font-weight:500;max-width:100%;align-self:flex-start}
 .tl-live-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tl-live-sec{flex:none;font-size:11px;font-weight:600;opacity:.72;font-variant-numeric:tabular-nums;margin-left:2px}
-.tl-live-orb{flex:none;width:7px;height:7px;border-radius:50%;background:var(--st-accent,#235fe7);box-shadow:0 0 0 0 rgba(35, 95, 231,.45);animation:tl-orb-pulse 1.5s ease-out infinite}
+.tl-live-orb{flex:none;width:7px;height:7px;border-radius:50%;background:var(--st-accent,#4b41db);box-shadow:0 0 0 0 rgba(75, 65, 219,.45);animation:tl-orb-pulse 1.5s ease-out infinite}
 .tl-live-dots{flex:none;display:inline-flex;align-items:center;gap:3px;height:10px}
 .tl-live-dots i{display:block;width:3.5px;height:3.5px;border-radius:50%;background:currentColor;opacity:.35;animation:tl-dot-bounce 1.2s ease-in-out infinite}
 .tl-live-dots i:nth-child(2){animation-delay:.18s}
 .tl-live-dots i:nth-child(3){animation-delay:.36s}
-@keyframes tl-orb-pulse{0%{box-shadow:0 0 0 0 rgba(35, 95, 231,.48)}70%{box-shadow:0 0 0 6px rgba(35, 95, 231,0)}100%{box-shadow:0 0 0 0 rgba(35, 95, 231,0)}}
+@keyframes tl-orb-pulse{0%{box-shadow:0 0 0 0 rgba(75, 65, 219,.48)}70%{box-shadow:0 0 0 6px rgba(75, 65, 219,0)}100%{box-shadow:0 0 0 0 rgba(75, 65, 219,0)}}
 @keyframes tl-dot-bounce{0%,80%,100%{opacity:.28;transform:translateY(0)}40%{opacity:1;transform:translateY(-2.5px)}}
 @media (prefers-reduced-motion:reduce){.tl-live-orb,.tl-live-dots i{animation:none}}
 
@@ -179,8 +179,8 @@ button.tl-step:hover{background:var(--st-raised)}
 .cs-scene{position:relative;width:240px;height:160px;margin-bottom:6px}
 /* 小机器人敲代码：动图本身带眨眼和屏幕进度，外面只加两点闪光 */
 .cs-pet{display:block;position:absolute;left:50%;top:0;transform:translateX(-50%)}
-.cs-pet img{display:block;width:200px;height:156px;user-select:none;filter:drop-shadow(0 6px 10px #1d48c71f)}
-.cs-pet-spark{position:absolute;color:#6aabfb;animation:cs-twinkle 2.2s ease-in-out infinite}
+.cs-pet img{display:block;width:200px;height:156px;user-select:none;filter:drop-shadow(0 6px 10px #3b33b01f)}
+.cs-pet-spark{position:absolute;color:#7279f4;animation:cs-twinkle 2.2s ease-in-out infinite}
 .cs-s1{left:86%;top:46px;font-size:12px}
 .cs-s2{left:10%;top:22px;font-size:12px;animation-delay:.7s}
 @keyframes cs-twinkle{0%,100%{opacity:.25}50%{opacity:1}}
@@ -304,11 +304,11 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .confirm-actions button:disabled{opacity:.6;cursor:default}
 .confirm-options{display:grid;gap:7px;margin:0 0 10px}
 .confirm-option{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--st-line-strong);background:#fff;color:var(--st-ink);font-size:12.5px;text-align:left;cursor:pointer;transition:border-color .14s,background .14s}
-.confirm-option:hover:not(:disabled){border-color:var(--st-accent,#2766ec);background:#f9fafc}
-.confirm-option.recommended{border-color:#bfdbfe;background:#f9fafc}
-.confirm-option-idx{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:6px;background:#e8f2ff;color:#1d49cb;font-size:11px;font-weight:600;flex:none}
+.confirm-option:hover:not(:disabled){border-color:var(--st-accent,#4d44e1);background:#f9fafc}
+.confirm-option.recommended{border-color:#bfcbfe;background:#f9fafc}
+.confirm-option-idx{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:6px;background:#e7ecff;color:#3c33b4;font-size:11px;font-weight:600;flex:none}
 .confirm-option-label{flex:1;min-width:0;line-height:1.4}
-.confirm-option-tag{font-style:normal;font-size:11px;padding:1px 6px;border-radius:999px;background:#e3effe;color:#1e46c1;flex:none}
+.confirm-option-tag{font-style:normal;font-size:11px;padding:1px 6px;border-radius:999px;background:#e1e8ff;color:#3a32ab;flex:none}
 .confirm-choice-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--st-muted)}
 
 /* 输入框（对齐 meoo）：圆角更大；确认卡 / 待办 / 待发送消息悬浮在输入框上方；消息滚到输入框处渐隐 */
@@ -333,7 +333,7 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .queued-card .queued-remove{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px}
 .queued-card .queued-remove:hover{background:var(--st-raised)}
 .queued-card .queued-remove .icon{width:12px;height:12px}
-.queued-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;line-height:1;padding:3px 6px;border-radius:999px;background:#e8f4fd;color:#2f7fc1}
+.queued-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;line-height:1;padding:3px 6px;border-radius:999px;background:#e5ebff;color:#4338ca}
 .queued-tag .icon{width:11px;height:11px}
 .studio-main .chat-scroll{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent)}
 /* 悬浮层盖住的高度留给最后一条消息：留白在 ChatPanel 里按悬浮层实际高度算（ResizeObserver） */

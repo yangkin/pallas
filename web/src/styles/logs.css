@@ -62,8 +62,8 @@
 
 .logs-search-box:focus-within {
   background: #fff;
-  border-color: #2665ec;
-  box-shadow: 0 0 0 3px #2665ec18;
+  border-color: #4d44e1;
+  box-shadow: 0 0 0 3px #4d44e118;
 }
 
 .logs-search-box .icon {
@@ -128,14 +128,14 @@
 }
 
 .logs-chip:hover {
-  border-color: #9fcbfd;
-  color: #1e46c1;
+  border-color: #a0aefb;
+  color: #3a32ab;
 }
 
 .logs-chip.active {
-  background: #e0edfe;
-  border-color: #89bffc;
-  color: #1e46c1;
+  background: #dfe6ff;
+  border-color: #8b97f9;
+  color: #3a32ab;
   font-weight: 600;
 }
 
@@ -230,14 +230,14 @@
 }
 
 .logs-task-card:hover {
-  border-color: #a2cdfd;
+  border-color: #a2b1fc;
   background: #f8fafc;
 }
 
 .logs-task-card.selected {
-  border-color: #2665ec;
+  border-color: #4d44e1;
   background: #f3f6fa;
-  box-shadow: 0 2px 10px #2665ec14;
+  box-shadow: 0 2px 10px #4d44e114;
 }
 
 .logs-task-card.failed:not(.selected) {
@@ -245,7 +245,7 @@
 }
 
 .logs-task-card.active-run:not(.selected) {
-  border-left: 3px solid #2665ec;
+  border-left: 3px solid #4d44e1;
 }
 
 .logs-card-top {
@@ -364,8 +364,8 @@
 }
 
 .logs-status.run {
-  background: #e0edfe;
-  color: #1e46c1;
+  background: #dfe6ff;
+  color: #3a32ab;
 }
 
 .logs-status.muted {
@@ -395,7 +395,7 @@
   font-size: 11px;
   font-weight: 600;
   background: #f1f5f9;
-  color: #1e43b8;
+  color: #3730a3;
 }
 
 .logs-mini-badge.err {
@@ -490,7 +490,7 @@
   gap: 4px;
   padding: 0;
   font-size: 12px;
-  color: #1e46c1;
+  color: #3a32ab;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -543,7 +543,7 @@
 .logs-prompt-box summary {
   cursor: pointer;
   font-weight: 600;
-  color: #1e46c1;
+  color: #3a32ab;
   user-select: none;
 }
 
@@ -576,18 +576,18 @@
 }
 
 .logs-subtabs button:hover {
-  color: #1e46c1;
+  color: #3a32ab;
 }
 
 .logs-subtabs button.active {
-  color: #1e46c1;
+  color: #3a32ab;
   font-weight: 600;
-  border-bottom-color: #2665ec;
+  border-bottom-color: #4d44e1;
 }
 
 .logs-subtabs button small {
   background: #edf1f6;
-  color: #1e46c1;
+  color: #3a32ab;
   border-radius: 999px;
   padding: 1px 6px;
   font-size: 11px;
@@ -673,12 +673,12 @@
   flex: none;
 }
 
-.logs-ev-type.tool { background: #eff6ff; color: #1d4ed8; }
+.logs-ev-type.tool { background: #edf1ff; color: #453ace; }
 .logs-ev-type.log { background: #1e293b; color: #e2e8f0; }
 .logs-ev-type.verify { background: #ecfdf5; color: #047857; }
 .logs-ev-type.thinking { background: #f3f4f6; color: #4b5563; }
 .logs-ev-type.status { background: #f1f5f9; color: #475569; }
-.logs-ev-type.finished { background: #eef2ff; color: #1d4cd1; }
+.logs-ev-type.finished { background: #ecf1ff; color: #4238c8; }
 .logs-ev-type.err { background: #fef2f2; color: #b91c1c; }
 
 .logs-ev-summary {
@@ -700,7 +700,7 @@
 
 .logs-ev-toggle {
   font-size: 11px;
-  color: #1e46c1;
+  color: #3a32ab;
   padding: 2px 7px;
   border-radius: 5px;
   background: #f2f6fa;
@@ -763,7 +763,7 @@
 }
 
 .logs-term-line.is-java {
-  color: #9ed7ff;
+  color: #a0affb;
 }
 
 .logs-term-no {
@@ -848,8 +848,8 @@
 
 .logs-info-banner {
   background: #f4f7fa;
-  border: 1px solid #cde3fe;
-  color: #1e3c97;
+  border: 1px solid #ccd6fe;
+  color: #322e87;
   border-radius: 10px;
   padding: 10px 14px;
   font-size: 12px;
@@ -864,7 +864,7 @@
   border-radius: 7px;
   border: 1px solid #dde4ed;
   background: #f9fafc;
-  color: #1e45bf;
+  color: #3931aa;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -967,8 +967,8 @@
 }
 
 .logs-wf-pill:hover {
-  border-color: #2665ec;
-  color: #1e40af;
+  border-color: #4d44e1;
+  color: #36309b;
 }
 
 .logs-wf-pill em.err {
@@ -995,7 +995,7 @@
 }
 
 .logs-wf-seg.work {
-  background: #2665ec;
+  background: #4d44e1;
 }
 
 .logs-wf-seg.work.err {
@@ -1090,7 +1090,7 @@ mark.logs-hl {
   padding: 4px;
   border-radius: 10px;
   background: #f1f5f9;
-  border: 1px solid #d3e6fe;
+  border: 1px solid #d2dbfe;
   align-self: flex-start;
   flex-wrap: wrap;
 }
@@ -1109,12 +1109,12 @@ mark.logs-hl {
 }
 
 .logs-segment-bar button:hover {
-  color: #1e42b6;
+  color: #3730a1;
 }
 
 .logs-segment-bar button.active {
   background: #ffffff;
-  color: #1e42b6;
+  color: #3730a1;
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(39, 51, 70, 0.08);
 }
@@ -1169,14 +1169,14 @@ mark.logs-hl {
 
 .logs-task-card:hover {
   border-color: #edf2f7;
-  border-left-color: #a6cffd;
+  border-left-color: #a6b5fc;
   background: #f3f7fa;
 }
 
 .logs-task-card.selected {
   border-color: #edf2f7;
-  border-left-color: #235de5;
-  background: #e7f1ff;
+  border-left-color: #4a40da;
+  background: #e6ecff;
   box-shadow: none;
 }
 
@@ -1185,7 +1185,7 @@ mark.logs-hl {
 }
 
 .logs-task-card.active-run:not(.selected) {
-  border-left-color: #235de5;
+  border-left-color: #4a40da;
 }
 
 .logs-card-err {

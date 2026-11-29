@@ -5,7 +5,7 @@ export interface DailyPoint {
   pv: number;
 }
 
-const SERIES = '#2563eb';
+const SERIES = '#4f46e5';
 const GRID = '#e2e8f0';
 const INK = '#0f172a';
 const MUTED = '#64748b';

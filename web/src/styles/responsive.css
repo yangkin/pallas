@@ -46,7 +46,7 @@
 }
 
 .apps-kpi-card.tone-purple::before {
-  background: linear-gradient(90deg, #2e70f0, #80b9fc);
+  background: linear-gradient(90deg, #524ae7, #838ff8);
 }
 
 .apps-kpi-card.tone-emerald::before {
@@ -54,7 +54,7 @@
 }
 
 .apps-kpi-card.tone-blue::before {
-  background: linear-gradient(90deg, #2563eb, #60a5fa);
+  background: linear-gradient(90deg, #4c43df, #6a6ff3);
 }
 
 .apps-kpi-card.tone-amber::before {
@@ -66,14 +66,14 @@
 }
 
 .apps-kpi-card:hover {
-  border-color: #b9d8fe;
+  border-color: #b9c5fd;
   box-shadow: 0 8px 22px rgba(39, 51, 70, 0.07);
   transform: translateY(-1px);
 }
 
 .apps-kpi-card.is-selected {
-  border-color: #2e70f0;
-  box-shadow: 0 0 0 2px rgba(46, 112, 240, 0.14), 0 8px 22px rgba(39, 51, 70, 0.08);
+  border-color: #524ae7;
+  box-shadow: 0 0 0 2px rgba(82, 74, 231, 0.14), 0 8px 22px rgba(39, 51, 70, 0.08);
 }
 
 .apps-kpi-head {
@@ -98,8 +98,8 @@
 }
 
 .tone-purple .apps-kpi-icon {
-  background: #eef6ff;
-  color: #225be4;
+  background: #ecf1ff;
+  color: #4a40d9;
 }
 
 .tone-emerald .apps-kpi-icon {
@@ -108,8 +108,8 @@
 }
 
 .tone-blue .apps-kpi-icon {
-  background: #eff6ff;
-  color: #2563eb;
+  background: #edf1ff;
+  color: #4c43df;
 }
 
 .tone-amber .apps-kpi-icon {
@@ -137,7 +137,7 @@
 
 .tone-purple .apps-kpi-badge {
   background: #f4f7fa;
-  color: #1d4ace;
+  color: #4237c6;
 }
 
 .tone-emerald .apps-kpi-badge {
@@ -146,8 +146,8 @@
 }
 
 .tone-blue .apps-kpi-badge {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: #edf1ff;
+  color: #453ace;
 }
 
 .tone-amber .apps-kpi-badge {
@@ -197,7 +197,7 @@
 }
 
 .tone-purple .apps-kpi-bar > i {
-  background: linear-gradient(90deg, #2e70f0, #80b9fc);
+  background: linear-gradient(90deg, #524ae7, #838ff8);
 }
 
 .tone-purple.is-full .apps-kpi-bar > i {
@@ -219,11 +219,11 @@
   flex: 1;
   max-width: 18px;
   border-radius: 3px 3px 1px 1px;
-  background: linear-gradient(180deg, #60a5fa, #dbeafe);
+  background: linear-gradient(180deg, #6a6ff3, #dae2ff);
 }
 
 .apps-kpi-spark span:last-child {
-  background: linear-gradient(180deg, #2563eb, #93c5fd);
+  background: linear-gradient(180deg, #4c43df, #95a2fa);
 }
 
 .apps-kpi-meta-pills {
@@ -571,8 +571,8 @@
 }
 
 .work-scale-pill:hover {
-  border-color: #a9d0fd;
-  color: #1d4ace;
+  border-color: #a9b7fc;
+  color: #4237c6;
   background: #f6f8fb;
 }
 
@@ -588,7 +588,7 @@
 }
 
 .work-res-picker.zy-select:hover {
-  border-color: #a9d0fd;
+  border-color: #a9b7fc;
   color: #344256;
 }
 
