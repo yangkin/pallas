@@ -258,7 +258,7 @@ export function AdminFeishuConnectorPanel() {
       ) : (
         <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-            <div style={{ minWidth: 0, padding: '10px 12px', borderRadius: 8, background: 'var(--bg-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', fontSize: 12 }}>
+            <div style={{ minWidth: 0, padding: '10px 12px', borderRadius: 8, background: 'var(--bg-subtle, #faf9f5)', border: '1px solid var(--line, #e7e2d8)', fontSize: 12 }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>飞书事件订阅 Webhook（支持 url_verification 握手）</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 <code style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{eventsUrl}</code>
@@ -267,7 +267,7 @@ export function AdminFeishuConnectorPanel() {
                 </button>
               </div>
             </div>
-            <div style={{ minWidth: 0, padding: '10px 12px', borderRadius: 8, background: 'var(--bg-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', fontSize: 12 }}>
+            <div style={{ minWidth: 0, padding: '10px 12px', borderRadius: 8, background: 'var(--bg-subtle, #faf9f5)', border: '1px solid var(--line, #e7e2d8)', fontSize: 12 }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>飞书交互卡片按钮回调地址（批准上线 / 驳回）</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 <code style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cardUrl}</code>
@@ -278,7 +278,7 @@ export function AdminFeishuConnectorPanel() {
             </div>
           </div>
 
-          <details style={{ borderRadius: 8, border: '1px solid var(--line, #e2e8f0)', padding: '8px 12px', background: 'var(--bg-subtle, #f8fafc)' }}>
+          <details style={{ borderRadius: 8, border: '1px solid var(--line, #e7e2d8)', padding: '8px 12px', background: 'var(--bg-subtle, #faf9f5)' }}>
             <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 500, color: 'var(--muted)' }}>
               管理员指令调试（验证事件回调与审批卡片链路）
             </summary>
@@ -288,7 +288,7 @@ export function AdminFeishuConnectorPanel() {
                 value={simCommand}
                 onChange={(e) => setSimCommand(e.target.value)}
                 placeholder="输入飞书群指令，例如：@Pallas 状态 / @Pallas 诊断 <应用名> / @Pallas 发布 <应用名>"
-                style={{ flex: 1, height: 36, borderRadius: 8, padding: '0 12px', border: '1px solid var(--line, #e2e8f0)', fontSize: 13, background: '#fff' }}
+                style={{ flex: 1, height: 36, borderRadius: 8, padding: '0 12px', border: '1px solid var(--line, #e7e2d8)', fontSize: 13, background: '#fff' }}
               />
               <button type="button" className="primary-button dash-compact-btn" disabled={simBusy} onClick={() => void handleSimulate()}>
                 <Icon name="send" /> {simBusy ? '执行中…' : '发送调试指令'}

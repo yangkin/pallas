@@ -14,18 +14,18 @@ interface Palette {
 /** 方案 A：统一纯净画布 + 按 5 种应用形态收敛语义色（仅深色大屏提示词使用真实深曜石画布，彻底消除彩虹杂乱感） */
 const TYPE_PALETTES: Record<SceneTemplate['type'], Palette> = {
   日常开发: {
-    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(2, 132, 199, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #f8fcff 58%, #f0f9ff 100%)',
-    accent: '#0284c7',
-    accentSoft: '#e0f2fe',
-    ink: '#0f172a',
-    orb: '#0ea5e9',
+    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(68, 64, 60, 0.08), transparent 62%), linear-gradient(168deg, #ffffff 0%, #faf9f6 58%, #f3efe8 100%)',
+    accent: '#44403c',
+    accentSoft: '#f3efe6',
+    ink: '#1c1917',
+    orb: '#78716c',
   },
   全栈应用: {
-    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(79, 70, 229, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #f9faff 58%, #eef2ff 100%)',
-    accent: '#4f46e5',
-    accentSoft: '#eef2ff',
-    ink: '#1e1b4b',
-    orb: '#6366f1',
+    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(180, 83, 9, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #fdfaf5 58%, #fbf3e4 100%)',
+    accent: '#b45309',
+    accentSoft: '#fef3e2',
+    ink: '#292524',
+    orb: '#d98a2b',
   },
   开发网站: {
     mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(13, 148, 136, 0.095), transparent 62%), linear-gradient(168deg, #ffffff 0%, #f7fcfb 58%, #eef9f6 100%)',
@@ -35,27 +35,27 @@ const TYPE_PALETTES: Record<SceneTemplate['type'], Palette> = {
     orb: '#14b8a6',
   },
   开发skill: {
-    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(217, 119, 6, 0.095), transparent 62%), linear-gradient(168deg, #ffffff 0%, #fdfcf9 58%, #f8f5ee 100%)',
-    accent: '#d97706',
-    accentSoft: '#fffbeb',
+    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(185, 28, 28, 0.08), transparent 62%), linear-gradient(168deg, #ffffff 0%, #fdfaf9 58%, #f9f1ef 100%)',
+    accent: '#9a3412',
+    accentSoft: '#fff3ed',
     ink: '#292014',
-    orb: '#f59e0b',
+    orb: '#c2410c',
   },
   技术文档: {
-    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(71, 85, 105, 0.08), transparent 62%), linear-gradient(168deg, #ffffff 0%, #fafbfc 58%, #f2f4f8 100%)',
-    accent: '#475569',
-    accentSoft: '#f1f5f9',
-    ink: '#1e293b',
-    orb: '#64748b',
+    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(120, 113, 108, 0.09), transparent 62%), linear-gradient(168deg, #ffffff 0%, #faf9f7 58%, #f3f0ea 100%)',
+    accent: '#57534e',
+    accentSoft: '#f4f1ea',
+    ink: '#1c1917',
+    orb: '#78716c',
   },
 };
 
 const DARK_SCREEN_PALETTE: Palette = {
-  mesh: 'radial-gradient(92% 74% at 94% 4%, rgba(56, 189, 248, 0.22), transparent 58%), radial-gradient(75% 70% at 6% 96%, rgba(99, 102, 241, 0.24), transparent 60%), linear-gradient(160deg, #0b1120 0%, #141c33 56%, #0f172a 100%)',
+  mesh: 'radial-gradient(92% 74% at 94% 4%, rgba(56, 189, 248, 0.22), transparent 58%), radial-gradient(75% 70% at 6% 96%, rgba(217, 119, 6, 0.22), transparent 60%), linear-gradient(160deg, #0b1120 0%, #141c33 56%, #0f172a 100%)',
   accent: '#38bdf8',
   accentSoft: 'rgba(56, 189, 248, 0.16)',
   ink: '#f8fafc',
-  orb: '#818cf8',
+  orb: '#f59e0b',
   dark: true,
 };
 
@@ -178,11 +178,11 @@ function renderMiniUi(t: SceneTemplate, p: Palette): ReactNode {
         <div className="st-scatter">
           <div className="st-mini-head"><span>项目价值 × 风险象限</span><b>14 项在研</b></div>
           <svg viewBox="0 0 150 38" className="st-svg-36">
-            <line x1="75" y1="2" x2="75" y2="36" stroke="#e2e8f0" strokeDasharray="2 2" />
-            <line x1="4" y1="19" x2="146" y2="19" stroke="#e2e8f0" strokeDasharray="2 2" />
-            <circle cx="28" cy="11" r="6" fill="#4f46e5" opacity="0.78" />
+            <line x1="75" y1="2" x2="75" y2="36" stroke="#e7e2d8" strokeDasharray="2 2" />
+            <line x1="4" y1="19" x2="146" y2="19" stroke="#e7e2d8" strokeDasharray="2 2" />
+            <circle cx="28" cy="11" r="6" fill="#b45309" opacity="0.78" />
             <circle cx="52" cy="25" r="4.5" fill="#10b981" opacity="0.75" />
-            <circle cx="104" cy="12" r="7" fill="#0f172a" opacity="0.82" />
+            <circle cx="104" cy="12" r="7" fill="#1c1917" opacity="0.82" />
             <circle cx="126" cy="16" r="4" fill="#f59e0b" opacity="0.8" />
             <circle cx="96" cy="28" r="5" fill="#ec4899" opacity="0.7" />
             <circle cx="134" cy="29" r="3.5" fill="#ef4444" opacity="0.75" />

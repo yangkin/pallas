@@ -5,10 +5,10 @@ export interface DailyPoint {
   pv: number;
 }
 
-const SERIES = '#4f46e5';
-const GRID = '#e2e8f0';
-const INK = '#0f172a';
-const MUTED = '#64748b';
+const SERIES = '#b45309';
+const GRID = '#e7e2d8';
+const INK = '#1c1917';
+const MUTED = '#78716c';
 const H = 220;
 const PAD = { top: 22, right: 14, bottom: 26, left: 40 };
 

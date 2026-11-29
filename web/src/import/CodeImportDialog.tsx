@@ -29,12 +29,12 @@ const FolderArt = () => (
   <svg viewBox="0 0 80 65" aria-hidden="true">
     <defs>
       <linearGradient id="import-folder" x2="0" y2="1">
-        <stop stopColor="#4f46e5" />
-        <stop offset="1" stopColor="#eef2ff" />
+        <stop stopColor="#b45309" />
+        <stop offset="1" stopColor="#fef3e2" />
       </linearGradient>
     </defs>
-    <path fill="#818cf8" d="M8 9a7 7 0 0 1 7-7h19l8 8h24a7 7 0 0 1 7 7v36H8z" />
-    <path fill="#c7d2fe" d="M8 14h60v37H8z" />
+    <path fill="#d98a2b" d="M8 9a7 7 0 0 1 7-7h19l8 8h24a7 7 0 0 1 7 7v36H8z" />
+    <path fill="#f3d19e" d="M8 14h60v37H8z" />
     <path fill="url(#import-folder)" d="M7 18h65a5 5 0 0 1 5 6l-5 34H9L3 24a5 5 0 0 1 4-6" />
     <path d="m32 33-7 6 7 6m16-12 7 6-7 6m-5-15-6 19" stroke="white" fill="none" strokeWidth="2.5" strokeLinecap="round" />
   </svg>

@@ -28,8 +28,8 @@
   padding: 16px 18px 15px;
   border-radius: 14px;
   background: #ffffff;
-  border: 1px solid #e4eaf1;
-  box-shadow: 0 2px 10px rgba(39, 51, 70, 0.035);
+  border: 1px solid #ede9df;
+  box-shadow: 0 2px 10px rgba(54, 50, 48, 0.035);
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
   overflow: hidden;
   min-width: 0;
@@ -46,7 +46,7 @@
 }
 
 .apps-kpi-card.tone-purple::before {
-  background: linear-gradient(90deg, #524ae7, #838ff8);
+  background: linear-gradient(90deg, #bb5f10, #e8af62);
 }
 
 .apps-kpi-card.tone-emerald::before {
@@ -54,7 +54,7 @@
 }
 
 .apps-kpi-card.tone-blue::before {
-  background: linear-gradient(90deg, #4c43df, #6a6ff3);
+  background: linear-gradient(90deg, #b35309, #e09a42);
 }
 
 .apps-kpi-card.tone-amber::before {
@@ -66,14 +66,14 @@
 }
 
 .apps-kpi-card:hover {
-  border-color: #b9c5fd;
-  box-shadow: 0 8px 22px rgba(39, 51, 70, 0.07);
+  border-color: #f5d8ad;
+  box-shadow: 0 8px 22px rgba(54, 50, 48, 0.07);
   transform: translateY(-1px);
 }
 
 .apps-kpi-card.is-selected {
-  border-color: #524ae7;
-  box-shadow: 0 0 0 2px rgba(82, 74, 231, 0.14), 0 8px 22px rgba(39, 51, 70, 0.08);
+  border-color: #bb5f10;
+  box-shadow: 0 0 0 2px rgba(187, 95, 16, 0.14), 0 8px 22px rgba(54, 50, 48, 0.08);
 }
 
 .apps-kpi-head {
@@ -98,8 +98,8 @@
 }
 
 .tone-purple .apps-kpi-icon {
-  background: #ecf1ff;
-  color: #4a40d9;
+  background: #fdf6e9;
+  color: #ac4e0a;
 }
 
 .tone-emerald .apps-kpi-icon {
@@ -108,8 +108,8 @@
 }
 
 .tone-blue .apps-kpi-icon {
-  background: #edf1ff;
-  color: #4c43df;
+  background: #fdf6ea;
+  color: #b35309;
 }
 
 .tone-amber .apps-kpi-icon {
@@ -120,7 +120,7 @@
 .apps-kpi-label {
   font-size: 12.5px;
   font-weight: 600;
-  color: #3f4d61;
+  color: #4e4a46;
   white-space: nowrap;
 }
 
@@ -136,8 +136,8 @@
 }
 
 .tone-purple .apps-kpi-badge {
-  background: #f4f7fa;
-  color: #4237c6;
+  background: #f7f4ef;
+  color: #95410e;
 }
 
 .tone-emerald .apps-kpi-badge {
@@ -146,8 +146,8 @@
 }
 
 .tone-blue .apps-kpi-badge {
-  background: #edf1ff;
-  color: #453ace;
+  background: #fdf6ea;
+  color: #9e470c;
 }
 
 .tone-amber .apps-kpi-badge {
@@ -170,7 +170,7 @@
 .apps-kpi-val b {
   font-size: 30px;
   font-weight: 700;
-  color: #11192c;
+  color: #1e1b19;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
@@ -178,14 +178,14 @@
 .apps-kpi-val small {
   font-size: 13px;
   font-weight: 500;
-  color: #75859b;
+  color: #89827e;
 }
 
 .apps-kpi-bar {
   height: 5px;
   width: 100%;
   border-radius: 999px;
-  background: #eef3f7;
+  background: #f3efe7;
   overflow: hidden;
 }
 
@@ -197,7 +197,7 @@
 }
 
 .tone-purple .apps-kpi-bar > i {
-  background: linear-gradient(90deg, #524ae7, #838ff8);
+  background: linear-gradient(90deg, #bb5f10, #e8af62);
 }
 
 .tone-purple.is-full .apps-kpi-bar > i {
@@ -219,11 +219,11 @@
   flex: 1;
   max-width: 18px;
   border-radius: 3px 3px 1px 1px;
-  background: linear-gradient(180deg, #6a6ff3, #dae2ff);
+  background: linear-gradient(180deg, #e09a42, #fcedd6);
 }
 
 .apps-kpi-spark span:last-child {
-  background: linear-gradient(180deg, #4c43df, #95a2fa);
+  background: linear-gradient(180deg, #b35309, #edbe7d);
 }
 
 .apps-kpi-meta-pills {
@@ -235,8 +235,8 @@
 
 .apps-kpi-meta-pills span {
   font-size: 11px;
-  color: #7c8ba1;
-  background: #f5f8fb;
+  color: #908985;
+  background: #f8f6f1;
   padding: 2px 8px;
   border-radius: 6px;
 }
@@ -244,7 +244,7 @@
 .apps-kpi-foot {
   margin: auto 0 0;
   font-size: 12px;
-  color: #6d7c93;
+  color: #817a75;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -463,7 +463,7 @@
   overflow: hidden;
   background: #fff;
   border-radius: 10px;
-  box-shadow: 0 1px 3px #212d3f14, 0 8px 28px #212d3f1a;
+  box-shadow: 0 1px 3px #2e2a2914, 0 8px 28px #2e2a291a;
   flex: none;
 }
 
@@ -495,13 +495,13 @@
 .studio-main .preview-stage.is-constrained-desktop,
 .work-browser-stage.is-constrained-desktop {
   justify-content: center;
-  background: #e7edf3;
+  background: #efebe2;
 }
 
 .work-browser-stage.is-constrained-desktop .preview-viewport-shell {
-  border-left: 1px solid #d9e1ea;
-  border-right: 1px solid #d9e1ea;
-  box-shadow: 0 4px 24px rgba(22, 32, 50, 0.08);
+  border-left: 1px solid #e6e1d6;
+  border-right: 1px solid #e6e1d6;
+  box-shadow: 0 4px 24px rgba(35, 31, 30, 0.08);
 }
 
 @media (max-width: 1120px) {
@@ -561,9 +561,9 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid #e3e9f1;
+  border: 1px solid #ede8df;
   background: #fff;
-  color: #5f6f86;
+  color: #726b66;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -571,9 +571,9 @@
 }
 
 .work-scale-pill:hover {
-  border-color: #a9b7fc;
-  color: #4237c6;
-  background: #f6f8fb;
+  border-color: #f2cf9b;
+  color: #95410e;
+  background: #f8f7f2;
 }
 
 .work-res-picker.zy-select {
@@ -583,13 +583,13 @@
   border-radius: 7px;
   padding: 0 22px 0 8px;
   background: #fff;
-  border-color: #e3e9f1;
-  color: #475569;
+  border-color: #ede8df;
+  color: #54504b;
 }
 
 .work-res-picker.zy-select:hover {
-  border-color: #a9b7fc;
-  color: #344256;
+  border-color: #f2cf9b;
+  color: #46423e;
 }
 
 /* 7. 独立会话页（/chat/:id）双栏文件模式比例优化 + 历史版本宽弹窗放大 */
