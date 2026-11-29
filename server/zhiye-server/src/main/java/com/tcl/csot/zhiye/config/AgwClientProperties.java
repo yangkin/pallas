@@ -7,8 +7,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("zhiye.agw.client")
 public record AgwClientProperties(String clientId,
                                   String clientSecret,
-                                  @DefaultValue("http://testmetis.csot.tcl.com/oauth/oauth/token") String tokenUrl,
-                                  @DefaultValue("https://apitest.csot.tcl.com/api/agw-admin") String baseUrl,
+                                  @DefaultValue("http://metis.csot.tcl.com/oauth/oauth/token") String tokenUrl,
+                                  @DefaultValue("https://api.csot.tcl.com/api/agw-admin") String baseUrl,
                                   String scope,
                                   @DefaultValue("auto") String dataAuthMode) {
     @ConstructorBinding

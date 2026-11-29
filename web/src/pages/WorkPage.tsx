@@ -89,7 +89,7 @@ export function WorkPage() {
               className={`work-browser-stage ${vp.isConstrained ? 'is-constrained-desktop' : ''} ${vp.isScaled ? 'is-scaled' : ''}`}
             >
               <div className="preview-viewport-shell work-preview-shell" style={vp.shellStyle}>
-                <iframe src={t.previewUrl} style={vp.frameStyle} title={`${t.name} 只读预览`} sandbox="allow-scripts" />
+                <iframe src={t.previewUrl} className={vp.isScaled ? 'preview-frame-scaled' : undefined} style={vp.frameStyle} title={`${t.name} 只读预览`} sandbox="allow-scripts" />
                 <div
                   className="work-readonly-shield"
                   role="button"

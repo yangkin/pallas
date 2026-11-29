@@ -172,10 +172,17 @@ public class TemplateService {
         return out;
     }
 
-    /** 作品详情：打开一次计一次浏览；附带同类型的相关推荐 */
+    /** 作品详情：按工作空间去重计一次浏览（作者自己打开不计）；附带同类型的相关推荐 */
     public Map<String, Object> detail(String ws, String id) {
-        jdbc.sql("update template set view_count = view_count + 1 where id = ?").param(id).update();
         Tpl t = find(ws, id).orElseThrow(() -> ApiException.notFound("作品"));
+        if (!t.ws().equals(ws)) {
+            int inserted = jdbc.sql("insert into template_view (template_id, workspace_id) values (?, ?) on conflict do nothing")
+                    .params(id, ws).update();
+            if (inserted > 0) {
+                jdbc.sql("update template set view_count = view_count + 1 where id = ?").param(id).update();
+                t = find(ws, id).orElseThrow(() -> ApiException.notFound("作品"));
+            }
+        }
         Map<String, Object> m = view(t, ws);
         String siteUrl = t.sourceAppId() == null ? null : apps.findById(t.sourceAppId())
                 .filter(a -> a.deletedAt() == null && a.publishedVersionId() != null)

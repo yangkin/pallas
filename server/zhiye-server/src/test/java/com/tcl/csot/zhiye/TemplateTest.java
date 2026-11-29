@@ -59,10 +59,12 @@ class TemplateTest extends IntegrationTest {
         assertThat(bob.ok(bob.delete("/api/templates/" + tplId + "/like")).path("liked").asBoolean()).isFalse();
         assertThat(ids(bob.ok(bob.get("/api/templates?tab=liked")))).isEmpty();
 
-        // 详情：每打开一次计一次浏览
+        // 详情：按工作空间去重计一次浏览，作者自己打开不计
         JsonNode d1 = bob.ok(bob.get("/api/templates/" + tplId));
         JsonNode d2 = bob.ok(bob.get("/api/templates/" + tplId));
-        assertThat(d2.path("viewCount").asInt()).isEqualTo(d1.path("viewCount").asInt() + 1);
+        assertThat(d2.path("viewCount").asInt()).isEqualTo(d1.path("viewCount").asInt());
+        assertThat(alice.ok(alice.get("/api/templates/" + tplId)).path("viewCount").asInt())
+                .isEqualTo(d1.path("viewCount").asInt());
         assertThat(d2.path("related").isArray()).isTrue();
 
         JsonNode r = bob.ok(bob.post("/api/templates/" + tplId + "/clone", Map.of("name", "我的计数器")));

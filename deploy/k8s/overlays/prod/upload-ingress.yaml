@@ -12,7 +12,7 @@ spec:
   tls:
     - hosts:
         - zhiye.csot.tcl.com
-      secretName: zhiye-test-tls
+      secretName: zhiye-tls
   rules:
     - host: zhiye.csot.tcl.com
       http:

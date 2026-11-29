@@ -129,11 +129,12 @@ zhiye:
     client:
       client-id: ${ZHIYE_AGW_CLIENT_ID:}
       client-secret: ${ZHIYE_AGW_CLIENT_SECRET:}
-      token-url: ${ZHIYE_AGW_CLIENT_TOKEN_URL:http://testmetis.csot.tcl.com/oauth/oauth/token}
-      base-url: ${ZHIYE_AGW_CLIENT_BASE_URL:https://apitest.csot.tcl.com/api/agw-admin}
+      token-url: ${ZHIYE_AGW_CLIENT_TOKEN_URL:http://metis.csot.tcl.com/oauth/oauth/token}
+      base-url: ${ZHIYE_AGW_CLIENT_BASE_URL:https://api.csot.tcl.com/api/agw-admin}
       scope: ${ZHIYE_AGW_CLIENT_SCOPE:}
     enabled: ${ZHIYE_AGW_ENABLED:false}
-    base-url: ${ZHIYE_AGW_BASE_URL:http://testmetis.csot.tcl.com}
+    base-url: ${ZHIYE_AGW_BASE_URL:http://metis.csot.tcl.com}
+    project-key: ${ZHIYE_AGW_PROJECT_KEY:}
     public-base-url: ${ZHIYE_AGW_PUBLIC_URL:}
     tenant-id: ${ZHIYE_AGW_TENANT_ID:31}
     timeout-seconds: 10
@@ -144,6 +145,6 @@ zhiye:
     base-url: ${ZHIYE_SKILLHUB_URL:}
     file-base-url: ${ZHIYE_SKILLHUB_FILE_URL:}
     upload-base-url: ${ZHIYE_SKILLHUB_UPLOAD_URL:}
-    portal-url: ${ZHIYE_SKILLHUB_PORTAL:http://testmetis.csot.tcl.com/fivestar-front/skillsHub?type=detail&id={id}}
+    portal-url: ${ZHIYE_SKILLHUB_PORTAL:http://metis.csot.tcl.com/fivestar-front/skillsHub?type=detail&id={id}}
     organization-id: ${ZHIYE_SKILLHUB_ORG:31}
     timeout-seconds: 60

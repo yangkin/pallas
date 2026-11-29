@@ -328,8 +328,13 @@ public class ScriptRunnerService {
     }
 
     String resolvePythonBinary() {
-        return findExecutable(List.of("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3", "/usr/bin/python"),
-                List.of("python3", "python"));
+        List<String> direct = new ArrayList<>();
+        String configured = System.getenv("ZHIYE_PYTHON_BINARY");
+        if (configured != null && !configured.isBlank()) direct.add(configured.trim());
+        direct.addAll(List.of("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3", "/usr/bin/python"));
+        // Windows 优先真实 python.exe，避开 WindowsApps 的 python3.exe 占位别名（运行返回 9009）
+        List<String> names = File.pathSeparatorChar == ';' ? List.of("python", "python3") : List.of("python3", "python");
+        return findExecutable(direct, names);
     }
 
     String resolveNodeBinary() {
@@ -362,8 +367,8 @@ public class ScriptRunnerService {
         for (String candidate : explicitPaths) {
             if (candidate == null || candidate.isBlank()) continue;
             try {
-                Path p = Path.of(candidate);
-                if (Files.isRegularFile(p) && Files.isExecutable(p)) return p.toAbsolutePath().toString();
+                Path p = executablePath(Path.of(candidate));
+                if (p != null) return p.toAbsolutePath().toString();
             } catch (Exception ignored) {}
         }
         String pathEnv = System.getenv("PATH");
@@ -374,10 +379,22 @@ public class ScriptRunnerService {
                 for (String dir : dirs) {
                     if (dir == null || dir.isBlank()) continue;
                     try {
-                        Path p = Path.of(dir, name);
-                        if (Files.isRegularFile(p) && Files.isExecutable(p)) return p.toAbsolutePath().toString();
+                        Path p = executablePath(Path.of(dir, name));
+                        if (p != null) return p.toAbsolutePath().toString();
                     } catch (Exception ignored) {}
                 }
+            }
+        }
+        return null;
+    }
+
+    /** Windows 下 PATH 里的命令通常省略 .exe；显式补后缀，避免把 App Execution Alias 当成真实运行时。 */
+    private static Path executablePath(Path path) {
+        if (Files.isRegularFile(path) && Files.isExecutable(path)) return path;
+        if (File.pathSeparatorChar == ';' && !path.getFileName().toString().contains(".")) {
+            for (String ext : List.of(".exe", ".cmd", ".bat")) {
+                Path candidate = Path.of(path.toString() + ext);
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
             }
         }
         return null;

@@ -114,6 +114,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const ctx = useChat((s) => s.elementContext);
   const setCtx = useChat((s) => s.setElementContext);
   const focusTick = useChat((s) => s.focusTick);
+  const [focusPulse, setFocusPulse] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const navigate = useNavigate();
@@ -196,6 +197,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
       el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      setFocusPulse(true);
+      window.setTimeout(() => setFocusPulse(false), 1200);
     }
   }, [focusTick]);
 
@@ -913,7 +916,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           </div>
         ) : null}
       </div>
-      <div className={`chat-composer${composer.dragOver ? ' is-drag-over' : ''}`} {...composer.dropHandlers}>
+      <div className={`chat-composer${composer.dragOver ? ' is-drag-over' : ''}${focusPulse ? ' is-focus-pulse' : ''}`} {...composer.dropHandlers}>
         <ComposerDropOverlay visible={composer.dragOver} />
         {/* 确认卡、待办、待发送消息悬浮在输入框上方，不把输入框撑高 */}
         <div className="composer-float" ref={floatRef}>
@@ -1818,7 +1821,7 @@ function CompletionCard({
         {imported ? '代码导入与部署' : skill ? '已完成技能包' : '已完成页面与交互'}
       </div>
       <div className="next-steps">
-        <button type="button" className="text-button" onClick={() => useChat.getState().requestFocus()}>
+        <button type="button" className="text-button" onClick={() => { useChat.getState().requestFocus(); toast('在下方输入框继续描述要改的地方'); }}>
           继续修改
         </button>
         {!skill && app.projectKind !== 'script' && !cloudEnabled && onEnableCloud ? (

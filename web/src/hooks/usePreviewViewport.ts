@@ -124,9 +124,8 @@ export function usePreviewViewport(initial: PreviewViewportMode = 'auto', bypass
         frameStyle: {
           width: `${DESKTOP_MIN_WIDTH}px`,
           height: `${logicalHeight}px`,
-          transform: `scale(${scale})`,
-          transformOrigin: '0 0',
-        },
+          '--preview-scale': String(scale),
+        } as CSSProperties,
       };
     }
 
@@ -150,9 +149,8 @@ export function usePreviewViewport(initial: PreviewViewportMode = 'auto', bypass
         frameStyle: {
           width: `${targetW}px`,
           height: `${logicalHeight}px`,
-          transform: `scale(${scale})`,
-          transformOrigin: '0 0',
-        },
+          '--preview-scale': String(scale),
+        } as CSSProperties,
       };
     }
 

@@ -50,7 +50,7 @@
 
 「数据源与 API → 选择可调用 API」使用 `GET /apiInfo/me/callable-apis`，只展示当前工作空间所有者在消费项目中有有效授权的 API。添加时服务端按 `projectCode + apiId` 重新校验清单，再读 `/apiInfo/{apiId}`，保存方法、公开地址、参数和返回示例；同一 API 在不同消费项目下分别添加，不去重错上下文。前端组件 `components/AgwCatalog.tsx`。
 
-鉴权由 `AgwClientTokenService` 使用 `ZHIYE_AGW_CLIENT_ID` / `ZHIYE_AGW_CLIENT_SECRET` 完成：管理端用 `grant_type=username` 按 SSO 工号取得用户 Token，再经 `/api/auth/metis` 换 AGW JWT；数据面用用户 Metis UUID Token + `X-Project-Id: projectPublicId`。Token 按身份在内存缓存并提前刷新，不落库、不返回浏览器。已有项目 Key（`agw_key`）和 V1 签名（`agw`）仍兼容；`agw_client` 用于系统身份查询。
+鉴权由 `AgwClientTokenService` 使用 `ZHIYE_AGW_CLIENT_ID` / `ZHIYE_AGW_CLIENT_SECRET` 完成：管理端用 `grant_type=username` 按 SSO 工号取得用户 Token，再经 `/api/auth/metis` 换 AGW JWT；数据面用用户 Metis UUID Token + `X-Project-Id: projectPublicId`。Token 按身份在内存缓存并提前刷新，不落库、不返回浏览器。已有项目 Key（`agw_key`）和 V1 签名（`agw`）仍兼容；`agw_client` 用于系统身份查询。`agw_key` 数据源没有单独配置凭证时使用平台默认项目 Key（Secret `ZHIYE_AGW_PROJECT_KEY`，留空则必须每个数据源单独填）；AGW 目录导入的数据源仍是 `agw_user`（按用户身份），项目 Key 只适用于项目级授权 API，不能替代 Metis 客户端凭据。
 
 实际响应的 `apiPubUrl` 若已经包含 `/agw-api/{apiCode}` 就直接使用，不能重复拼接。POST 支持参数组 JSON，也支持 `_body` 类型的完整 JSON 数组/对象；试调用里 `_body` 使用 JSON 文本框，填写后覆盖其他参数。旧版误存为 `root(string)` 的 AGW 数据源在读取时自动转换为 `_body(json)`，无需重新添加。请求体示例压缩后超过 200 字时留空，不再截成无效 JSON。除显式参数列表外，`AgwCatalogService` 还从详情中的 `{{agw.body/header/query/path.参数}}` 引用补全契约；敏感字段（secret/password/token/credential/appKey 等）不提供示例，试调用用密码框当次输入，禁止写死、持久化或记录日志。测试环境已完成真实闭环：当前用户 9 条可调用 API、3 个消费项目，授权复核、契约添加、数据面用户登录态调用及业务返回值断言均通过。写入类动作（发送消息、同步、变更）不因出现在清单里就自动执行，仍须由用户明确选择并遵守业务权限。
 

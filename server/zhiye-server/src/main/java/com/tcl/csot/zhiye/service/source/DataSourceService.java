@@ -103,9 +103,17 @@ public class DataSourceService {
     private final CloudService cloud;
     private final SourceProperties props;
     private final AgwClientTokenService agwClient;
+    private com.tcl.csot.zhiye.config.AgwProperties agwProps;
     private final HttpClient http;
     private final SecureRandom random = new SecureRandom();
     private final java.util.concurrent.ConcurrentHashMap<String, AgwUserAuthMode> agwAuthModeCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAgwProperties(com.tcl.csot.zhiye.config.AgwProperties p) { this.agwProps = p; }
+
+    private String defaultAgwProjectKey() {
+        return agwProps == null || agwProps.projectKey() == null ? "" : agwProps.projectKey().trim();
+    }
 
     public DataSourceService(JdbcClient jdbc, AppRepository apps, CloudService cloud, SourceProperties props, AgwClientTokenService agwClient) {
         this.jdbc = jdbc;
@@ -463,7 +471,10 @@ public class DataSourceService {
                 throw ApiException.validation("数据源 Header 参数 " + p.name() + " 不允许使用");
             b.header(p.name(), e.getValue());
         }
-        String secret = "none".equals(s.authType()) || "agw_client".equals(s.authType()) || "agw_user".equals(s.authType()) ? "" : secret(s);
+        boolean noSecretAuth = "none".equals(s.authType()) || "agw_client".equals(s.authType()) || "agw_user".equals(s.authType());
+        boolean useDefaultAgwKey = "agw_key".equals(s.authType()) && s.secretEnv() == null && s.secretEnc() == null
+                && !defaultAgwProjectKey().isBlank();
+        String secret = noSecretAuth || useDefaultAgwKey ? "" : secret(s);
         switch (s.authType()) {
             case "bearer" -> b.header("Authorization", "Bearer " + secret);
             case "agw_client" -> b.header("Authorization", agwClient.authorization());
@@ -485,7 +496,10 @@ public class DataSourceService {
             case "header" -> b.header(s.authHeader(), secret);
             case "basic" -> b.header("Authorization", "Basic " + Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8)));
             case "agw_key" -> {
-                b.header("Authorization", "Bearer " + secret);
+                String key = secret == null ? "" : secret.trim();
+                if (key.isEmpty()) key = defaultAgwProjectKey();
+                if (key.isEmpty()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SOURCE_SECRET_MISSING", "数据源缺少项目 Key，请重新填写");
+                b.header("Authorization", "Bearer " + key);
                 b.header("x-agw-request-id", UUID.randomUUID().toString());
             }
             case "agw" -> {
@@ -891,12 +905,13 @@ public class DataSourceService {
         boolean platformCredentials = "none".equals(auth) || "agw_client".equals(auth) || "agw_user".equals(auth);
         if (platformCredentials) enc = null;
         String env = old == null ? null : old.secretEnv();
+        boolean defaultAgwKey = "agw_key".equals(auth) && !defaultAgwProjectKey().isBlank();
         if (ws == null) {
             env = b.hasNonNull("secretEnv") ? b.get("secretEnv").asText().trim() : null;
             if (env != null && !ENV.matcher(env).matches()) throw ApiException.validation("secretEnv 必须是环境变量名");
             enc = null;
-            if (!platformCredentials && env == null) throw ApiException.validation("平台数据源需要用 secretEnv 指定凭证所在的环境变量");
-        } else if (!platformCredentials && enc == null) {
+            if (!platformCredentials && env == null && !defaultAgwKey) throw ApiException.validation("平台数据源需要用 secretEnv 指定凭证所在的环境变量");
+        } else if (!platformCredentials && enc == null && !defaultAgwKey) {
             throw ApiException.validation("请填写凭证");
         }
         return new Source(old == null ? null : old.id(), ws, key, name, desc, method, url, params, sample, auth, header, enc, env, null);

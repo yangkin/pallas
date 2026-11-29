@@ -64,7 +64,7 @@ docker build -f deploy/docker/service-base.Dockerfile \
 ## 4. Kubernetes
 
 ```bash
-kubectl apply -k deploy/k8s/overlays/test    # 测试环境；生产用 overlays/prod
+kubectl apply -k deploy/k8s/overlays/prod    # 公司 RKE2 生产环境（唯一一套环境）
 ```
 
 `base/` 里是命名空间、ConfigMap（`zhiye-config`）、Secret 模板（`secret.example.yaml`）、api / site Deployment、Ingress 和 NetworkPolicy。测试 overlay 已按公司 RKE2 集群配置 Traefik（SSE 读超时 3600 秒、请求体 100 MiB）、自建 k8s 沙箱与真实域名；TLS Secret、NAS 和密钥仍需按环境准备。通用 OpenSandbox、节点池、kind 本地验证与回滚步骤见 `deploy/k8s/README.md`。
@@ -106,6 +106,7 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 | `ZHIYE_SKILLHUB_ENABLED`、`ZHIYE_SKILLHUB_URL`、`ZHIYE_SKILLHUB_FILE_URL`、`ZHIYE_SKILLHUB_UPLOAD_URL`、`ZHIYE_SKILLHUB_PORTAL`、`ZHIYE_SKILLHUB_ORG` | `false` / — / — / — / 测试详情页 / 31 | 公司 SkillHub 浏览、安装和发布；上传地址为 `http://网关/tfle/v1`，发布前先把 ZIP 传到文件服务 |
 | `ZHIYE_SOURCES_ALLOWED_HOSTS` | 空 | 数据源代理允许访问的主机（逗号分隔，支持 `*.域名`） |
 | `ZHIYE_AGW_CLIENT_ID`、`ZHIYE_AGW_CLIENT_SECRET`*、`ZHIYE_AGW_CLIENT_TOKEN_URL`、`ZHIYE_AGW_CLIENT_BASE_URL` | 见 ConfigMap | 手动数据源的 `agw_client` 鉴权：客户端模式取 Metis Token，再换 AGW JWT；Secret 只注入 api 和 site |
+| `ZHIYE_AGW_PROJECT_KEY`* | 空 | `agw_key` 数据源的默认项目 Key；数据源单独填写的凭证优先 |
 
 独立集群部署时，上述外部服务地址必须使用织页集群可访问的平台网关 / Ingress，不能填对方集群的 `*.svc` 地址。后台模型调用只向 openclaw 传工号并换取个人虚拟密钥，平台 accessToken 不进沙箱或 llm-gateway；完整身份链路和待确认请求头见 `docs/fivestar-integration.md`。
 

@@ -18,8 +18,8 @@ deploy/
     ├── base/                    命名空间、RBAC、共享卷、ConfigMap、api/site、Ingress、NetworkPolicy
     └── overlays/
         ├── kind/                本地 kind 测试（走 legacy k8s provider，见第 7 节）
-        ├── test/                阿里云 ACK 测试环境占位
-        └── prod/                阿里云 ACK 生产占位
+        ├── prod/                公司 RKE2 生产环境（唯一一套环境）
+        └── aliyun-ack/          阿里云 ACK 参考模板（当前未使用）
 ```
 
 ## 1. 架构
@@ -89,7 +89,7 @@ flowchart LR
 | 镜像仓库 | `zhiye-server`、`zhiye-runner` | overlays `images:`、`ZHIYE_RUNNER_IMAGE` |
 | RDS PostgreSQL 16 / OSS | 数据库 / 对象存储 | ConfigMap / Secret |
 
-> 公司实际地址和 PVC 名称请写进 `overlays/prod`、`overlays/test`，不要提交到 base。base 里的值是 `application-k8s.yml` 的默认值或占位。
+> 公司实际地址和 PVC 名称请写进 `overlays/prod`，不要提交到 base。base 里的值是 `application-k8s.yml` 的默认值或占位。
 
 ## 3. 配置项
 
@@ -257,17 +257,17 @@ kubectl apply -k deploy/k8s/overlays/kind-opensandbox
 
 **本地验证到的内容**：沙箱创建与删除、PVC `subPath` 挂载（`/workspace`、`/agent`）、经 Ingress 的 SSE 长连接、`verify`（tsc + 两次 vite build + Chromium 冒烟）在沙箱内跑通、产物落回共享卷、孤儿回收器删除未知任务的沙箱、任务链路的模型调用能到达网关（额度用尽时正确返回 `PROVIDER_QUOTA`）。
 
-## 8. 部署到测试 / 生产（阿里云 ACK）
+## 8. 部署到公司 RKE2 生产环境（阿里云 ACK 模板见 `overlays/aliyun-ack`）
 
-`overlays/test`、`overlays/prod` 是占位，把 `<...>` 换成真实值：
+当前唯一一套环境用 `overlays/prod`（公司 RKE2 + Traefik + 现有 RWX PVC）；`overlays/aliyun-ack` 是阿里云 ACK 参考模板，使用前把 `<...>` 换成真实值：
 
 1. **公司 OpenSandbox**：填 `ZHIYE_OPENSANDBOX_DOMAIN`（和 `ZHIYE_OPENSANDBOX_PROTOCOL`），把 API key 放进 Secret `ZHIYE_OPENSANDBOX_API_KEY`；确认沙箱命名空间里存在指向织页 NAS 的 RWX PVC，并填入 `ZHIYE_SANDBOX_PVC`。
 2. **网络**：api 的出站要能到 OpenSandbox Server 和 Ingress Gateway；api 的入站策略需要放行公司沙箱命名空间访问 8080（`base/networkpolicy-zhiye.yaml` 里的占位，换成实际命名空间标签）。不再需要织页自己的沙箱 NetworkPolicy。
 3. **节点池**：常规池标签 `zhiye/pool=general`，运行 api / site。只有仍保留 legacy k8s 回滚时才需要沙箱池（`zhiye/pool=sandbox` + 污点）。
-4. **NAS**：通用型 NAS + 同 VPC 挂载点，目录 `/zhiye-runtime`；`ZHIYE_RUNTIME_DIR` 指向 api 的挂载点。生产用 NAS CSI 静态卷（`overlays/prod/pv-nas.yaml`）。沙箱侧由公司 OpenSandbox 把同一个 PVC 挂进沙箱。
+4. **NAS**：通用型 NAS + 同 VPC 挂载点，目录 `/zhiye-runtime`；`ZHIYE_RUNTIME_DIR` 指向 api 的挂载点。阿里云 ACK 用 NAS CSI 静态卷（`overlays/aliyun-ack/pv-nas.yaml`）；公司 RKE2 复用现有 RWX PVC。沙箱侧由公司 OpenSandbox 把同一个 PVC 挂进沙箱。
 5. **RDS PostgreSQL 16**（库 `zhiye`）、**OSS**（`ZHIYE_STORAGE_TYPE=s3`，内网 endpoint）、**ACR**（`images:` 和 `ZHIYE_RUNNER_IMAGE`）。
 6. 创建 Secret `zhiye-secrets`（建议 External Secrets / KMS 凭据托管）。
-7. `kubectl apply -k deploy/k8s/overlays/prod`（测试环境用 `overlays/test`）
+7. 公司 RKE2：`kubectl apply -k deploy/k8s/overlays/prod`；阿里云 ACK：`kubectl apply -k deploy/k8s/overlays/aliyun-ack`
 
 ## 9. 验证沙箱
 

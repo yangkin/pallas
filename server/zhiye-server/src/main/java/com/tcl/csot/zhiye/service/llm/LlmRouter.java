@@ -114,6 +114,13 @@ public class LlmRouter {
             String pub = fs.publicKey();
             if (!pub.isBlank()) apiKey = pub;
             else log.warn("billingType=FREE 但没有配置公共免费 Key（{}），退回路由下发的个人 Key", fs.publicKeyEnv());
+        } else if (apiKey.isBlank()) {
+            // 员工没有个人虚拟 Key 时统一用平台公共免费 Key（正式环境目前只提供平台免费模型）
+            String pub = fs.publicKey();
+            if (!pub.isBlank()) {
+                apiKey = pub;
+                log.warn("模型路由没有返回个人虚拟 Key，改用平台公共免费 Key（{}）", fs.publicKeyEnv());
+            }
         }
         if (apiKey.isBlank())
             throw new ApiException(HttpStatus.BAD_GATEWAY, "FIVESTAR_NO_KEY", "模型 Key 未下发，请稍后再试");

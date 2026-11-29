@@ -33,9 +33,9 @@ class SsoClientTest {
 
     @Test
     void buildsLoginUrlLikeMetisScaffold() {
-        var sso = new AuthProperties.Sso("http://testmetis.csot.tcl.com/", "/oauth/csot/login", "SSO-METIS",
+        var sso = new AuthProperties.Sso("http://metis.csot.tcl.com/", "/oauth/csot/login", "SSO-METIS",
                 "http://127.0.0.1:8080/access_token", null, 10, "zhiye_session", 7, false);
-        assertEquals("http://testmetis.csot.tcl.com/oauth/csot/login?rc=http://127.0.0.1:8080/access_token&client_id=SSO-METIS", sso.loginUrl());
-        assertEquals("http://testmetis.csot.tcl.com/iam/tcl/v1/users/self", sso.resolvedUserInfoUrl());
+        assertEquals("http://metis.csot.tcl.com/oauth/csot/login?rc=http://127.0.0.1:8080/access_token&client_id=SSO-METIS", sso.loginUrl());
+        assertEquals("http://metis.csot.tcl.com/iam/tcl/v1/users/self", sso.resolvedUserInfoUrl());
     }
 }

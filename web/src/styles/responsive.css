@@ -475,6 +475,18 @@
   background: #fff;
 }
 
+/* 等比缩小优先用 zoom（按缩放后的尺寸重排/绘制，文字清晰）；不支持 zoom 的浏览器退回 transform */
+.preview-frame-scaled {
+  transform: scale(var(--preview-scale));
+  transform-origin: 0 0;
+}
+@supports (zoom: 0.5) {
+  .preview-frame-scaled {
+    transform: none;
+    zoom: var(--preview-scale);
+  }
+}
+
 .studio-panel.preview-maximized .preview-viewport-shell {
   border-radius: 0;
   box-shadow: none;

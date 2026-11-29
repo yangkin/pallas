@@ -98,6 +98,8 @@ public class SkillHubService {
                 m.put("name", c.name());
                 m.put("description", c.description());
                 m.put("count", c.skillCount());
+                m.put("parentId", c.parentId());
+                m.put("icon", c.icon());
                 return m;
             }).toList();
     }

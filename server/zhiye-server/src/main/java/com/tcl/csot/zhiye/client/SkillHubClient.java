@@ -9,7 +9,8 @@ import com.fasterxml.jackson.databind.JsonNode;
  */
 public interface SkillHubClient {
 
-    record Category(String id, String name, String description, Long skillCount) {}
+    /** 分类是扁平列表，parentId 指向父分类（根分类为空/"0"），前端据此拼二级分类。 */
+    record Category(String id, String name, String description, Long skillCount, String parentId, String icon) {}
 
     record Item(String skillId, String slug, String name, String summary, String owner, String ownerUserName, String categoryId,
                 java.util.List<String> tags, String version, Long downloads, Long favorites, String riskLevel,

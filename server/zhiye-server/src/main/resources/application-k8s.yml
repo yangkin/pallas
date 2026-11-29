@@ -36,7 +36,7 @@ zhiye:
   auth:
     mode: ${ZHIYE_AUTH_MODE:anonymous}
     sso:
-      gateway-url: ${ZHIYE_SSO_GATEWAY_URL:http://testmetis.csot.tcl.com}
+      gateway-url: ${ZHIYE_SSO_GATEWAY_URL:http://metis.csot.tcl.com}
       client-id: ${ZHIYE_SSO_CLIENT_ID:SSO-METIS}
       redirect-url: ${ZHIYE_SSO_REDIRECT_URL:http://127.0.0.1:18080/access_token}
       secure-cookie: ${ZHIYE_SSO_SECURE_COOKIE:true}

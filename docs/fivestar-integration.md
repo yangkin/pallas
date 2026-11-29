@@ -32,7 +32,7 @@
 | 配置 | 说明 | 内网示例 |
 |---|---|---|
 | `zhiye.auth.mode` | `sso` | `sso` |
-| `zhiye.auth.sso.gateway-url` | 平台网关 | `http://testmetis.csot.tcl.com` |
+| `zhiye.auth.sso.gateway-url` | 平台网关 | `http://metis.csot.tcl.com` |
 | `zhiye.auth.sso.redirect-url` | 回调（需在网关登记） | `https://织页域名/access_token` |
 | `zhiye.fivestar.enabled` | 打开五星对接 | `true` |
 | `zhiye.fivestar.mock` | 内置模拟 openclaw / llm-gateway | `false` |
@@ -72,6 +72,8 @@ X-LLM-Virtual-Key: <平台免费虚拟 Key，配置项 ZHIYE_FIVESTAR_PUBLIC_KEY
 `includePlatformFreeModels: true` 时把平台免费模型一并返回；`billingType` 缺失按 `PAID` 处理（用个人 Key，和旧行为一致）。
 
 2026-11-27 起 openclaw 要求这两个内部接口额外带 `X-LLM-Virtual-Key: <平台免费虚拟 Key>`，缺失返回 400 `llm.internal.virtual.key.required`；织页用同一把 Key 调 Bifrost 的免费模型，配置项 `ZHIYE_FIVESTAR_PUBLIC_KEY`。
+
+2026-11-29 正式环境实测：两个内部接口都必须带 `X-LLM-Virtual-Key`（不带返回 400 `llm.internal.virtual.key.required`），返回的是这把 Key 绑定的平台免费模型（正式 Key 下是 6 个 `billingType=FREE` 模型）；`/internal/llm/models` 返回 `[]` 说明 openclaw 侧这把 Key 暂时没有绑定模型，按接口返回处理即可。正式环境目前只提供平台免费模型，`billingType=PAID` 的路由返回 400「此接口仅支持平台免费模型」。织页保持原对接逻辑：两个接口都带公共 Key，接口返回什么就用什么；`billingType=FREE` 用公共 Key 调网关，`PAID` 用路由返回的个人 `virtualKey`，路由没返回个人 Key 时回落到公共 Key。
 
 ```
 POST /internal/llm/route

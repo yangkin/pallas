@@ -54,6 +54,8 @@ spec:
               valueFrom: { secretKeyRef: { name: zhiye-secrets, key: ZHIYE_FIVESTAR_PUBLIC_KEY, optional: true } }
             - name: ZHIYE_AGW_CLIENT_SECRET
               valueFrom: { secretKeyRef: { name: zhiye-secrets, key: ZHIYE_AGW_CLIENT_SECRET, optional: true } }
+            - name: ZHIYE_AGW_PROJECT_KEY
+              valueFrom: { secretKeyRef: { name: zhiye-secrets, key: ZHIYE_AGW_PROJECT_KEY, optional: true } }
           envFrom:
             - configMapRef: { name: zhiye-config }
           resources:

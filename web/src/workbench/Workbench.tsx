@@ -706,7 +706,7 @@ function Workbench({ id }: { id: string }) {
                   {pendingReview
                     ? `审核中 (V${pendingReview.versionNumber})`
                     : rejectedReview
-                      ? '重提发布'
+                      ? '重新提交审核'
                       : hasUnpublished
                         ? `更新线上${publishedVer && currentVersion ? ` (V${publishedVer.number}→V${currentVersion.number})` : ''}`
                         : '发布'}
@@ -879,8 +879,9 @@ function Workbench({ id }: { id: string }) {
                       onChange={setPreviewAs}
                     />
                   ) : null}
-                  <button className="studio-tool-button" aria-label="在新窗口打开预览" disabled={!frameSrc} onClick={openExternal}>
+                  <button className="studio-tool-button studio-route-open" aria-label="在新窗口打开预览" title="在新标签页打开" disabled={!frameSrc} onClick={openExternal}>
                     <Icon name="external" />
+                    <span>打开</span>
                   </button>
                 </div>
                 {app.visualEditable ? (
@@ -969,31 +970,39 @@ function Workbench({ id }: { id: string }) {
               >
                 {frameSrc && mixedContentPreview ? (
                   <div className="preview-empty mixed-preview-card">
-                    <span className="mixed-preview-icon">
-                      <Icon name="external" />
-                    </span>
-                    <h3>独立 HTTP 服务实时预览</h3>
-                    <p>
-                      当前工作台运行在 HTTPS，而该独立服务站点运行在 HTTP。受浏览器安全策略限制无法直接内嵌 iframe，请点击下方按钮在新标签页中预览和调试。
-                    </p>
-                    <code className="mixed-preview-url">{frameSrc.replace(/\?_zhiye_preview=.*$/, '')}</code>
-                    <div className="mixed-preview-actions">
-                      <button type="button" className="primary-button" onClick={openExternal}>
-                        <Icon name="external" />
-                        在新标签页打开实时预览
-                      </button>
+                    <div className="mixed-preview-visual" aria-hidden="true">
+                      <span className="mixed-preview-window">
+                        <i /><i /><i />
+                        <b />
+                        <em />
+                        <span className="mixed-preview-window-badge"><Icon name="external" /></span>
+                      </span>
+                    </div>
+                    <span className="mixed-preview-kicker">独立 HTTP 服务</span>
+                    <h3>服务已启动，去新标签页看看</h3>
+                    <p>工作台运行在 HTTPS，服务站点运行在 HTTP，浏览器不允许直接嵌入页面。在新标签页打开即可正常预览和调试。</p>
+                    <div className="mixed-preview-address">
+                      <Icon name="globe" />
+                      <code title={frameSrc.replace(/\?_zhiye_preview=.*$/, '')}>{frameSrc.replace(/\?_zhiye_preview=.*$/, '')}</code>
                       <button
                         type="button"
-                        className="subtle-button"
+                        aria-label="复制访问地址"
+                        title="复制访问地址"
                         onClick={async () => {
                           const clean = frameSrc.replace(/\?_zhiye_preview=.*$/, '');
                           toast((await copyText(clean)) ? '服务地址已复制。' : '请手动复制地址。');
                         }}
                       >
                         <Icon name="copy" />
-                        复制访问地址
                       </button>
                     </div>
+                    <div className="mixed-preview-actions">
+                      <button type="button" className="primary-button" onClick={openExternal}>
+                        <Icon name="external" />
+                        打开实时预览
+                      </button>
+                    </div>
+                    <small className="mixed-preview-hint">HTTP 站点可能被浏览器标记为“不安全”，不影响内部调试。</small>
                   </div>
                 ) : frameSrc ? (
                   <>
@@ -1008,6 +1017,7 @@ function Workbench({ id }: { id: string }) {
                         ref={frameRef}
                         src={frameSrc}
                         data-preview
+                        className={vp.isScaled ? 'preview-frame-scaled' : undefined}
                         style={vp.frameStyle}
                         onLoad={() => setFrameLoading(false)}
                         sandbox={app.projectKind === 'service' ? 'allow-scripts allow-forms allow-same-origin allow-popups allow-downloads' : 'allow-scripts allow-forms'}

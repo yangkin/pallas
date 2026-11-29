@@ -61,7 +61,7 @@ public class AskService {
     public record Reply(String content, String thinking) {}
     /** 工作台问答里最多让模型调几轮只读工具（读代码），超过就收口 */
     private static final int MAX_TOOL_ROUNDS = 6;
-    public static final String UPSTREAM_ERROR = "暂时没能回答，请稍后再试";
+    public static final String UPSTREAM_ERROR = "模型这次没有返回内容（可能是上游超时或临时限流）。请再发送一次重试；如果连续出现，可以在下方模型菜单换一个模型。";
 
     static final String SYSTEM = """
             你是「织页」里的助手。织页是 TCL华星 内部员工用的 AI 应用搭建工具：用一两句话描述想法，就能生成可以预览、发布、导出源码的项目。
@@ -256,7 +256,7 @@ public class AskService {
         if (c.isEmpty()) throw ApiException.validation("请输入要润色的需求");
         if (c.length() > MAX_CHARS) throw ApiException.validation("润色内容最多 " + MAX_CHARS + " 字");
         if (!upstream.hasKey()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "ASK_UNAVAILABLE", "模型服务暂时不可用");
-        return complete(ws, POLISH_SYSTEM, c, 1200, "润色");
+        return complete(ws, POLISH_SYSTEM, c, 4000, "润色");
     }
 
     static final String INTENT_SYSTEM = """
@@ -317,7 +317,7 @@ public class AskService {
                         ? com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), text) : what + "失败（HTTP " + res.statusCode() + "）");
             }
             String out = Json.M.readTree(text).path("choices").path(0).path("message").path("content").asText("");
-            if (out.isBlank()) throw new com.tcl.csot.zhiye.exception.LlmException("模型没有返回内容");
+            if (out.isBlank()) throw new com.tcl.csot.zhiye.exception.LlmException("MODEL_EMPTY", what + "没有返回内容");
             return out.trim();
         } catch (com.tcl.csot.zhiye.exception.LlmException e) {
             throw e;

@@ -40,7 +40,7 @@ zhiye:
   auth:
     mode: sso                      # 默认 anonymous（免登录）
     sso:
-      gateway-url: http://testmetis.csot.tcl.com   # 正式环境换成正式网关
+      gateway-url: http://metis.csot.tcl.com   # 织页只连 metis，授权页由它跳到 https://sso.csot.tcl.com
       oauth-path: /oauth/csot/login
       client-id: SSO-METIS
       redirect-url: https://zhiye.内网域名/access_token

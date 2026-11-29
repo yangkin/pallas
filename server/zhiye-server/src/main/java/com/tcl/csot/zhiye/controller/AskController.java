@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 创造页的「问一句」：只回答，不创建应用。
@@ -27,6 +29,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RestController
 @RequestMapping("/api/chat")
 public class AskController {
+    private static final Logger log = LoggerFactory.getLogger(AskController.class);
     private final AskService ask;
     private final AskAttachments attachments;
     private final CurrentPrincipal principal;
@@ -56,7 +59,13 @@ public class AskController {
         try {
             return Map.of("text", ask.polish(principal.workspaceId(), body == null ? "" : body.path("content").asText("")));
         } catch (com.tcl.csot.zhiye.exception.LlmException e) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "POLISH_FAILED", userFacing(e) ? e.getMessage() : "润色暂时不可用，请稍后再试");
+            log.warn("润色失败 code={} message={}", e.code(), e.getMessage());
+            String msg = switch (e.code()) {
+                case "PROVIDER_QUOTA", "MODEL_ROUTE", "PROVIDER_RATE_LIMIT" -> e.getMessage();
+                case "MODEL_EMPTY" -> "这段内容模型没有给出润色结果，换个说法再试试";
+                default -> "润色失败：模型服务暂时不可用，请稍后重试";
+            };
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "POLISH_FAILED", msg);
         }
     }
 

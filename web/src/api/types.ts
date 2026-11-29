@@ -817,6 +817,9 @@ export interface SkillHubCategory {
   name: string;
   description?: string;
   count?: number;
+  /** 父分类；根分类为空或 "0" */
+  parentId?: string | null;
+  icon?: string | null;
 }
 export interface SkillHubMarketItem {
   skillId: string;

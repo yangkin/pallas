@@ -195,7 +195,7 @@ public class MonolithServiceManager {
     public ServiceRow deployPreview(AppRow app, VersionRow ver) throws Exception {
         synchronized (lockFor(app.id())) {
             ensureInitializedLocked(app, ver);
-            ServiceRow cur = find(app.id()).orElseThrow();
+            ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
             enforceRunQuota(app, cur);
             if (cur.pgEnabled()) {
                 var p = dbService.ensureSchema(app.id(), cur.pgSchema(), cur.pgRole(), cur.pgPasswordEnc());
@@ -234,7 +234,7 @@ public class MonolithServiceManager {
                 return find(app.id()).orElseThrow();
             } catch (Exception e) {
                 long durationMs = System.currentTimeMillis() - t0;
-                String msg = LogRedactor.redact(truncate(e.getMessage(), 4000));
+                String msg = deployErrorText(e);
                 var diag = diagnoseFailure(msg, msg, cur, app);
                 jdbc.sql("update app_service_release set status = 'failed', error = ?, build_log = ?, duration_ms = ?, error_category = ?, diagnosis_json = ?::jsonb, finished_at = now() where id = ?")
                         .params(msg, msg, durationMs, diag == null ? null : diag.category(), diag == null ? null : Json.write(diag.toMap()), relId).update();
@@ -253,6 +253,23 @@ public class MonolithServiceManager {
                 GitService.deleteRecursively(tempSrc);
             }
         }
+    }
+
+    /**
+     * 兼容旧数据：历史版本可能开启过托管 PostgreSQL，但当时账号无 CREATEROLE 导致 Schema 从未建成（pg_schema 为空）。
+     * 若当前版本实际不需要托管 PG（仓库里没有真实数据源配置），部署时自动关闭这项遗留配置，避免每次部署都被
+     * 「请确认数据库账号具备 CREATEROLE 权限」挡住；已成功建过 Schema 的应用不做任何改动。
+     */
+    ServiceRow reconcileLegacyManagedPostgres(AppRow app, VersionRow ver, ServiceRow cur) {
+        if (cur == null || !cur.pgEnabled()) return cur;
+        if (cur.pgSchema() != null && !cur.pgSchema().isBlank()) return cur;
+        if (needsManagedPostgres(app.id(), ver.gitCommit())) return cur;
+        jdbc.sql("update app_service set pg_enabled = false, updated_at = now() where app_id = ?")
+                .param(app.id()).update();
+        logEvent(true, "SERVICE_PG_AUTO_DISABLED", app,
+                "当前版本不需要托管 PostgreSQL，已自动关闭遗留的 PG 配置（不再尝试创建数据库角色）",
+                null, Map.of("versionId", ver.id()));
+        return find(app.id()).orElse(cur);
     }
 
     private void ensureInitializedLocked(AppRow app, VersionRow ver) throws Exception {
@@ -1118,7 +1135,7 @@ public class MonolithServiceManager {
 
     private ServiceRow deployWithPrebuiltCandidateLocked(AppRow app, VersionRow ver, String sourceReleaseId,
                                                          String existingImageRef, String artifactDirStr, String actionKind) throws Exception {
-        ServiceRow cur = find(app.id()).orElseThrow();
+        ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
         enforceRunQuota(app, cur);
         String relId = Ids.newId("srel");
         long t0 = System.currentTimeMillis();
@@ -1153,7 +1170,7 @@ public class MonolithServiceManager {
             return find(app.id()).orElseThrow();
         } catch (Exception e) {
             long durationMs = System.currentTimeMillis() - t0;
-            String msg = LogRedactor.redact(truncate(e.getMessage(), 4000));
+            String msg = deployErrorText(e);
             var diag = diagnoseFailure(msg, msg, cur, app);
             jdbc.sql("update app_service_release set status = 'failed', error = ?, build_log = ?, duration_ms = ?, error_category = ?, diagnosis_json = ?::jsonb, finished_at = now() where id = ?")
                     .params(msg, msg, durationMs, diag == null ? null : diag.category(), diag == null ? null : Json.write(diag.toMap()), relId).update();
@@ -1168,7 +1185,7 @@ public class MonolithServiceManager {
     }
 
     private ServiceRow deployLocked(AppRow app, VersionRow ver) throws Exception {
-        ServiceRow cur = find(app.id()).orElseThrow();
+        ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
         enforceRunQuota(app, cur);
         String relId = Ids.newId("srel");
         long t0 = System.currentTimeMillis();
@@ -1203,7 +1220,7 @@ public class MonolithServiceManager {
             return find(app.id()).orElseThrow();
         } catch (Exception e) {
             long durationMs = System.currentTimeMillis() - t0;
-            String msg = LogRedactor.redact(truncate(e.getMessage(), 4000));
+            String msg = deployErrorText(e);
             var diag = diagnoseFailure(msg, msg, cur, app);
             boolean stillAlive = provider.isRunning(app.id(), app.slug());
             jdbc.sql("update app_service set status = ?, last_error = ?, build_log = ?, updated_at = now() where app_id = ?")
@@ -1349,6 +1366,16 @@ public class MonolithServiceManager {
                 platformLogs.error("service_runtime", action, app.workspaceId(), null, app.id(), null, 500, null, summary, detail, meta);
             }
         } catch (Exception ignored) {}
+    }
+
+    /** 共享存储瞬时只读时给用户可执行的提示，不要把原始 NFS 路径当成应用错误展示。 */
+    static String deployErrorText(Exception e) {
+        String raw = LogRedactor.redact(truncate(e.getMessage(), 4000));
+        if (raw != null && (raw.contains("Read-only file system") || raw.contains("EROFS"))) {
+            return "共享存储瞬时只读，构建暂存目录写入失败（平台已自动重试约 70 秒）；请稍后重试，若持续出现请联系基础架构检查 NFS 存储。原始错误："
+                    + raw;
+        }
+        return raw;
     }
 
     private static String truncate(String s, int max) {

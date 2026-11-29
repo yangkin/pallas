@@ -279,6 +279,46 @@ class DeployEngineV2Test {
         }
     }
 
+    @Test
+    void legacyManagedPostgresReconcileOnlyClearsUnprovisionedRows() throws Exception {
+        var ws = workspaces.create();
+        createdWsId = ws.id();
+        String appId = Ids.newId("app");
+        createdAppId = appId;
+        String slug = "reconcile-" + appId.substring(appId.length() - 6);
+        apps.insert(new AppRow(
+                appId, ws.id(), "Reconcile Test", false, "web", "", "", "", "", false, "agent", "default",
+                false, "ready", "generate", "Node.js", "service", true, slug, List.of(), null, null, null, null, null
+        ));
+        VersionRow v1 = commitNodeVersion(appId, 1, "reconcile");
+        jdbc.sql("insert into app_service (app_id, runtime, framework, status, desired_version_id, pg_enabled) values (?,?,?,?,?,?)")
+                .params(appId, "node", "Express", "building", v1.id(), true).update();
+        AppRow app = apps.findById(appId).orElseThrow();
+
+        // 未建成 Schema 且项目不需要 PG → 自动关闭遗留配置
+        var out = manager.reconcileLegacyManagedPostgres(app, v1, manager.find(appId).orElseThrow());
+        assertFalse(out.pgEnabled());
+
+        // 已成功建过 Schema 的应用不动
+        jdbc.sql("update app_service set pg_enabled = true, pg_schema = 'app_x', pg_role = 'r' where app_id = ?").param(appId).update();
+        var provisioned = manager.reconcileLegacyManagedPostgres(app, v1, manager.find(appId).orElseThrow());
+        assertTrue(provisioned.pgEnabled());
+
+        // 当前版本确实声明了数据源 → 保留 PG 配置（用读取器直接验证判定逻辑，避免额外 git 提交）
+        assertTrue(MonolithServiceManager.needsManagedPostgres((p) -> switch (p) {
+            case "backend/pom.xml" -> """
+                    <project><dependencies>
+                      <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+                      <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+                    </dependencies></project>
+                    """;
+            case "backend/src/main/resources/application.properties" -> "spring.datasource.url=${JDBC_DATABASE_URL}\n";
+            default -> null;
+        }));
+        assertFalse(MonolithServiceManager.needsManagedPostgres((p) -> p.equals("package.json")
+                ? "{\"name\":\"demo\",\"scripts\":{\"start\":\"node server.js\"}}" : null));
+    }
+
     private static String httpGet(String url) throws Exception {
         HttpClient client = HttpClient.newHttpClient();
         HttpResponse<String> resp = client.send(

@@ -5,12 +5,22 @@
 set -e
 cd /workspace
 if [ -L node_modules ]; then
+  CUR="$(readlink node_modules)"
   T="${ZHIYE_TEMPLATE_NODE_MODULES:-/opt/zhiye/template-cache/node_modules}"
-  case "$(readlink node_modules)" in
+  case "$CUR" in
     */vue-template-cache/node_modules) T="${ZHIYE_VUE_TEMPLATE_NODE_MODULES:-/opt/zhiye/vue-template-cache/node_modules}" ;;
     */fullstack-template-cache/node_modules) T="${ZHIYE_FULLSTACK_TEMPLATE_NODE_MODULES:-/opt/zhiye/fullstack-template-cache/node_modules}" ;;
+    *)
+      # 活体工作区/宿主机运行时缓存链接在沙箱里不可达：按项目形态选镜像内缓存，
+      # 否则全栈应用会被误指到缺少 express/pg 的 React 模板缓存。
+      if [ -f package.json ] && [ -f server/index.mjs ]; then
+        T="${ZHIYE_FULLSTACK_TEMPLATE_NODE_MODULES:-/opt/zhiye/fullstack-template-cache/node_modules}"
+      elif [ -f frontend/package.json ] && grep -q '"vue"' frontend/package.json 2>/dev/null; then
+        T="${ZHIYE_VUE_TEMPLATE_NODE_MODULES:-/opt/zhiye/vue-template-cache/node_modules}"
+      fi
+      ;;
   esac
-  if [ "$(readlink node_modules)" != "$T" ]; then ln -sfn "$T" node_modules; fi
+  if [ "$CUR" != "$T" ]; then ln -sfn "$T" node_modules; fi
 fi
 if [ -L frontend/node_modules ]; then
   FT="${ZHIYE_VUE_TEMPLATE_NODE_MODULES:-/opt/zhiye/vue-template-cache/node_modules}"

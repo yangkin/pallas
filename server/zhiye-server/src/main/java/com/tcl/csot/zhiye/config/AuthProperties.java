@@ -17,8 +17,8 @@ public record AuthProperties(
     public boolean ssoEnabled() { return "sso".equalsIgnoreCase(mode); }
 
     public record Sso(
-            /** 统一认证网关基地址，如 http://testmetis.csot.tcl.com */
-            @DefaultValue("http://testmetis.csot.tcl.com") String gatewayUrl,
+            /** 统一认证网关基地址，如 http://metis.csot.tcl.com */
+            @DefaultValue("http://metis.csot.tcl.com") String gatewayUrl,
             /** 网关登录路径 */
             @DefaultValue("/oauth/csot/login") String oauthPath,
             /** 技术平台客户端 ID */

@@ -174,4 +174,34 @@ class K8sServiceRuntimeTest {
         assertThat(client.secrets().inNamespace("zhiye-apps").withName(depName + "-env").get()).isNull();
         assertThat(client.network().v1().networkPolicies().inNamespace("zhiye-apps").withName(depName + "-netpol").get()).isNull();
     }
+
+    @Test
+    void storageReadOnlyErrorsGetActionableHint() {
+        String text = MonolithServiceManager.deployErrorText(
+                new java.io.IOException("/var/lib/zhiye/runtime/k8s-builds: Read-only file system"));
+        assertThat(text).contains("共享存储瞬时只读").contains("基础架构").contains("Read-only file system");
+        assertThat(MonolithServiceManager.deployErrorText(new java.io.IOException("npm error code FETCH_ERROR")))
+                .isEqualTo("npm error code FETCH_ERROR");
+    }
+
+    @Test
+    void longBuildLogLinesAreClippedSoRealErrorsStayVisible() {
+        String longCmd = "RUN if [ -f package.json ]; then " + "x".repeat(4000) + " fi";
+        String raw = "INFO[0000] step 1\n" + longCmd + "\nnpm error code FETCH_ERROR\nnpm error network blocked\n";
+        String clipped = KubernetesServiceRuntimeProvider.clipLongLogLines(raw, 200);
+        assertThat(clipped.lines().count()).isEqualTo(4);
+        assertThat(clipped).contains("npm error code FETCH_ERROR").contains("network blocked");
+        assertThat(clipped.lines().filter(l -> l.startsWith("RUN")).findFirst().orElse("").length()).isLessThan(260);
+    }
+
+    @Test
+    void transientReadOnlyDetectionCoversErofsAndWrapperCauses() {
+        assertThat(KubernetesServiceRuntimeProvider.isTransientReadOnly(
+                new java.io.IOException("/var/lib/zhiye/runtime/k8s-builds: Read-only file system"))).isTrue();
+        assertThat(KubernetesServiceRuntimeProvider.isTransientReadOnly(
+                new RuntimeException("stage failed", new java.io.IOException("EROFS: read-only file system")))).isTrue();
+        assertThat(KubernetesServiceRuntimeProvider.isTransientReadOnly(
+                new java.io.IOException("/data: Permission denied"))).isFalse();
+        assertThat(KubernetesServiceRuntimeProvider.isTransientReadOnly(new IllegalStateException("timeout"))).isFalse();
+    }
 }

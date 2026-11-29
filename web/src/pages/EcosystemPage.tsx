@@ -193,18 +193,8 @@ export function EcosystemPage() {
         </button>
       </div>
 
-      {/* 当前分类列表头与搜索栏 */}
+      {/* 只保留搜索；分类由顶部卡片切换，不再单独放小标题/计数 */}
       <div className="eco-list-toolbar">
-        <div className="eco-list-heading">
-          <h2>
-            {tab === 'feishu' ? '已配置的飞书连接器' : tab === 'agw' ? '已接入的 AGW 企业接口' : '已配置的企业知识库 / MCP'}
-          </h2>
-          <span className="eco-list-count">
-            {kw
-              ? `匹配 ${tab === 'feishu' ? connectors.length : tab === 'agw' ? sources.length : mcpServers.length} / ${tab === 'feishu' ? (connQ.data?.length ?? 0) : tab === 'agw' ? (sourcesQ.data?.length ?? 0) : (mcpQ.data?.length ?? 0)} 项`
-              : `共 ${tab === 'feishu' ? (connQ.data?.length ?? 0) : tab === 'agw' ? (sourcesQ.data?.length ?? 0) : (mcpQ.data?.length ?? 0)} 项`}
-          </span>
-        </div>
         <div className="collection-controls">
           <label className="search-field">
             <Icon name="search" />

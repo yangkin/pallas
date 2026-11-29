@@ -70,23 +70,23 @@ public class HttpSkillHubClient implements SkillHubClient {
 
     @Override
     public List<Category> categories(String token) {
-        // 平台市场页用 queryByCenter（业务域分类，与 SkillHub 门户一致）；空 centerName 由平台按用户中心解析。
-        // 老环境没有该接口、拒绝空 centerName 或返回空时回退 queryAll，保证分类可用。
+        // 门户分类页用 queryAll：扁平列表带 parentId，前端据此拼“SkillHub 分类 + 细分场景”两级。
         try {
-            JsonNode d = post(token, "/" + org() + "/skillCategory/category/queryByCenter",
-                    Json.obj().put("centerName", props.centerName()));
-            List<Category> out = parseCategories(d);
+            List<Category> out = parseCategories(get(token, "/" + org() + CATEGORIES));
             if (!out.isEmpty()) return out;
-            log.warn("SkillHub queryByCenter 返回空分类，回退 queryAll");
+            log.warn("SkillHub queryAll 返回空分类，回退 queryByCenter");
         } catch (Exception e) {
-            log.warn("SkillHub queryByCenter 失败，回退 queryAll：{}", e.getMessage());
+            log.warn("SkillHub queryAll 失败，回退 queryByCenter：{}", e.getMessage());
         }
-        return parseCategories(get(token, "/" + org() + CATEGORIES));
+        return parseCategories(post(token, "/" + org() + "/skillCategory/category/queryByCenter",
+                Json.obj().put("centerName", props.centerName())));
     }
 
     private static List<Category> parseCategories(JsonNode d) {
         List<Category> out = new ArrayList<>();
-        if (d != null && d.isArray()) for (JsonNode n : d) out.add(new Category(text(n, "id", "categoryId"), text(n, "name", "categoryName"), text(n, "description"), num(n, "skillCount")));
+        if (d != null && d.isArray()) for (JsonNode n : d) out.add(new Category(
+                text(n, "id", "categoryId"), text(n, "name", "categoryName"), text(n, "description"), num(n, "skillCount"),
+                text(n, "parentId"), text(n, "icon")));
         return out;
     }
 

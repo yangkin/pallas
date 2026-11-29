@@ -64,14 +64,16 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
             String jobName = (name + "-bld-" + Long.toString(System.currentTimeMillis(), 36));
             if (jobName.length() > 63) jobName = jobName.substring(0, 63).replaceAll("-+$", "");
             Path stageDir = runtimeDir.resolve("k8s-builds").resolve(jobName);
-            stageBuildContext(spec, stageDir);
+            stageBuildContextWithRetry(spec, stageDir, buildLog);
             try {
                 String contextUrl = "dir:///workspace";
                 Job job = K8sServiceResourceFactory.buildKanikoJob(props, spec, jobName, imageRef, contextUrl);
                 client.batch().v1().jobs().inNamespace(buildNs).resource(job).create();
                 waitJobComplete(buildNs, jobName, Duration.ofSeconds(props.buildTimeoutSeconds()), buildLog);
             } finally {
-                GitService.deleteRecursively(stageDir);
+                // 共享卷偶发只读时清理也会失败，不能让它把已经成功的构建判成失败
+                try { GitService.deleteRecursively(stageDir); }
+                catch (Exception e) { buildLog.append("[k8s] 清理构建暂存目录失败（不影响构建）：").append(e.getMessage()).append('\n'); }
             }
         } else {
             buildLog.append("[k8s] 未配置 harborRegistry，跳过 Kaniko 推送，直接使用目标镜像引用\n");
@@ -253,6 +255,43 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
         return ready != null && ready > 0;
     }
 
+    /** 共享卷（NFS/CSI）偶尔会瞬时变成只读，表现为 EROFS；等 1 秒清掉半成品再试一次，仍失败才报错。 */
+    private void stageBuildContextWithRetry(DeploySpec spec, Path stageDir, StringBuilder buildLog) throws IOException {
+        long[] backoffMs = {1000, 2000, 3000, 5000, 10000, 20000, 30000};
+        IOException last = null;
+        for (int attempt = 0; attempt <= backoffMs.length; attempt++) {
+            try {
+                stageBuildContext(spec, stageDir);
+                if (attempt > 0) buildLog.append("[k8s] 构建暂存目录第 ").append(attempt + 1).append(" 次尝试成功\n");
+                return;
+            } catch (IOException e) {
+                last = e;
+                if (!isTransientReadOnly(e) || attempt == backoffMs.length) break;
+                buildLog.append("[k8s] 构建暂存目录瞬时只读（").append(e.getMessage())
+                        .append("），").append(backoffMs[attempt]).append("ms 后重试\n");
+                try {
+                    Thread.sleep(backoffMs[attempt]);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+                try { GitService.deleteRecursively(stageDir); } catch (Exception ignored) {}
+            }
+        }
+        if (last != null && isTransientReadOnly(last)) {
+            throw new IOException("共享存储瞬时只读（已自动重试 " + backoffMs.length + " 次，约 70 秒）：" + last.getMessage(), last);
+        }
+        throw last;
+    }
+
+    static boolean isTransientReadOnly(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && (m.contains("Read-only file system") || m.contains("EROFS"))) return true;
+        }
+        return false;
+    }
+
     private void stageBuildContext(DeploySpec spec, Path stageDir) throws IOException {
         Files.createDirectories(stageDir);
         if (spec.sourceDir() != null && Files.isDirectory(spec.sourceDir())) {
@@ -302,9 +341,21 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
             List<Pod> pods = client.pods().inNamespace(ns).withLabel("job-name", jobName).list().getItems();
             if (!pods.isEmpty()) {
                 String l = client.pods().inNamespace(ns).withName(pods.get(0).getMetadata().getName()).getLog();
-                if (l != null) out.append(l).append('\n');
+                if (l != null) out.append(clipLongLogLines(l, 600)).append('\n');
             }
         } catch (Exception ignored) {}
+    }
+
+    /** 构建日志里常有超长的 RUN 命令回显，逐行截断，避免真正的报错被 4000/64000 字的上限挤掉。 */
+    static String clipLongLogLines(String raw, int maxPerLine) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), 200_000));
+        for (String line : raw.split("\\R")) {
+            if (line.length() > maxPerLine) sb.append(line, 0, maxPerLine).append(" …（本行已截断）");
+            else sb.append(line);
+            sb.append('\n');
+        }
+        return sb.toString();
     }
 
     private void waitDeploymentReady(String ns, String name, Duration timeout) throws InterruptedException {
