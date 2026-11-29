@@ -49,6 +49,17 @@ public class EmployeeSearchController {
     @GetMapping("/api/admin/employees/search")
     public List<Map<String, String>> search(@RequestParam String q, HttpServletRequest req) {
         admin.requireActor(req, principal.workspaceId());
+        return searchDirectory(q, req);
+    }
+
+    /** 普通员工给应用选择访问名单时搜索同事：只返回姓名和工号，不暴露其它目录字段。 */
+    @GetMapping("/api/employees/search")
+    public List<Map<String, String>> searchForMemberPicker(@RequestParam String q, HttpServletRequest req) {
+        principal.workspaceId();
+        return searchDirectory(q, req);
+    }
+
+    private List<Map<String, String>> searchDirectory(String q, HttpServletRequest req) {
         String token = PlatformToken.of(req);
         if (token == null)
             throw new ApiException(HttpStatus.UNAUTHORIZED, "PLATFORM_TOKEN_MISSING", "请先用公司统一账号登录");

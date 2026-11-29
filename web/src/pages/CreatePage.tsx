@@ -575,8 +575,6 @@ export function CreatePage() {
               attachedCount={f.attachments.length + composer.pending.length}
               maxAttachments={MAX_ATTACHMENTS}
               onUploadFiles={composer.uploadBatch}
-              pickedSourceIds={f.sources.map((s) => s.id)}
-              onPickSource={(s) => f.set({ sources: [...useCreateForm.getState().sources, { id: s.id, name: s.name }] })}
             />
             <ModelModeButton models={models} modes={modes} model={f.model} mode={f.mode} onModel={(m) => { modelTouched.current = true; f.set({ model: m }); }} onMode={(m) => f.set({ mode: m })} />
             <button

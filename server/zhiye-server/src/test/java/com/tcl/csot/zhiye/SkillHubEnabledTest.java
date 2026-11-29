@@ -29,6 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
         "zhiye.skillhub.upload-base-url={self}/test-tfle/v1"})
 class SkillHubEnabledTest extends IntegrationTest {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    org.springframework.jdbc.core.simple.JdbcClient jdbc;
+
     @Test
     void publishRecordsResult() throws Exception {
         FakeSkillHubController.reset();
@@ -111,12 +114,27 @@ class SkillHubEnabledTest extends IntegrationTest {
 
         JsonNode meta = c.ok(c.get("/api/meta"));
         assertThat(meta.path("skillhub").asBoolean()).isTrue();
-        assertThat(meta.path("hubSkills").toString()).contains(installId).contains("周报助手");
+        // 名称用平台展示名（周报助手），不是 SKILL.md 里的 # 标题（周报助手（内部标题））
+        assertThat(meta.path("hubSkills").toString()).contains(installId).contains("周报助手").doesNotContain("内部标题");
         assertThat(c.ok(c.get("/api/skillhub/my-skills")).toString()).contains(installId).contains("周报助手");
         JsonNode app = c.ok(c.post("/api/apps", Map.of("type", "开发skill", "prompt", "使用周报技能生成会议纪要 skill",
                 "mode", "快速", "model", "auto", "assetIds", List.of(), "skillAppIds", List.of(installId))));
         assertThat(c.waitTask(app.path("activeTask").path("id").asText()).path("status").asText()).isEqualTo("SUCCEEDED");
         assertThat(c.delete("/api/skillhub/installs/" + installId).status()).isEqualTo(204);
         assertThat(c.ok(c.get("/api/meta")).path("hubSkills").size()).isZero();
+    }
+
+    @Test
+    void marketSyncsInstalledSkillName() {
+        Client c = client();
+        JsonNode installed = c.ok(c.send("POST", "/api/skillhub/installs", Map.of("skillId", "101", "versionId", "678"), SkillHubTest.bearer()));
+        String installId = installed.path("id").asText();
+        // 模拟早期安装记录：名称存的是 SKILL.md 的 # 标题
+        jdbc.sql("update skillhub_install set name = '旧标题' where id = ?").param(installId).update();
+        assertThat(c.ok(c.get("/api/meta")).path("hubSkills").toString()).contains("旧标题");
+        // 打开市场后按平台展示名校正
+        c.ok(c.send("GET", "/api/skillhub/market", null, SkillHubTest.bearer()));
+        assertThat(c.ok(c.get("/api/meta")).path("hubSkills").toString()).contains(installId).contains("周报助手").doesNotContain("旧标题");
+        assertThat(c.delete("/api/skillhub/installs/" + installId).status()).isEqualTo(204);
     }
 }

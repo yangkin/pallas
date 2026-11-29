@@ -88,4 +88,16 @@ class AskAttachmentsTest {
         String xp = AskAttachments.extract("yield.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", multiSheetXlsx);
         assertThat(xp).contains("工作表「良率明细」").contains("数据行 1 行 × 2 列").contains("`良率` [数值]").contains("T11-L1\t98.45");
     }
+
+    @Test
+    void encryptedDocumentGetsExplicitHintInsteadOfGenericNote() {
+        byte[] encrypted = ("%TSD-Header-###%tk9:\u0012\u00ea\u00f1\u0011").getBytes(StandardCharsets.ISO_8859_1);
+        String note = AskAttachments.unreadableNote(encrypted, "分享内容.docx");
+        assertThat(note).contains("文档加密系统").contains("解密").contains("粘贴");
+        assertThat(AskAttachments.extract("分享内容.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", encrypted))
+                .contains("文档加密系统").contains("解密").contains("粘贴");
+        assertThat(AskAttachments.unreadableNote(new byte[]{0x25, 0x50, 0x44, 0x46}, "x.docx"))
+                .isEqualTo("（暂时读不了这种格式的内容）");
+    }
 }

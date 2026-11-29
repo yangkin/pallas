@@ -1234,7 +1234,12 @@ function Workbench({ id }: { id: string }) {
       {modal === 'download' ? (
         <Modal title="下载应用" onClose={() => setModal(null)}>
           <div className="menu-list">
-            {skill ? null : (
+            {skill ? null : app.projectKind === 'service' ? (
+              <button disabled title="服务托管应用没有单文件页面，请导出源码">
+                <Icon name="web" />
+                下载页面<small className="menu-hint">服务应用不支持，请导出源码</small>
+              </button>
+            ) : (
               <button onClick={() => download('page')}>
                 <Icon name="web" />
                 下载页面<small className="menu-hint">单文件 HTML，可直接打开</small>

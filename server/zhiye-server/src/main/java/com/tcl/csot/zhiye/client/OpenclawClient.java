@@ -107,11 +107,14 @@ public class OpenclawClient {
     }
 
     private JsonNode internalPost(String path, JsonNode body) {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(base() + path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base() + path))
                 .timeout(Duration.ofSeconds(props.timeoutSeconds()))
                 .header("X-Internal-Token", props.internalToken())
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
+                .header("Content-Type", "application/json");
+        // openclaw 要求内部模型接口带上平台免费虚拟 Key；与发消息调 Bifrost 用的是同一把
+        String virtualKey = props.publicKey();
+        if (virtualKey != null && !virtualKey.isBlank()) builder.header("X-LLM-Virtual-Key", virtualKey);
+        HttpRequest req = builder.POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
         HttpResponse<String> res;
         try {
             res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

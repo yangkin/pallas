@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api, errorMessage } from '../api/client';
-import type { Asset, DataSourceInfo } from '../api/types';
+import type { Asset } from '../api/types';
 import { Icon } from '../lib/icons';
 import { MAX_ATTACHMENTS } from '../lib/clipboardPaste';
 import { toast, useUi } from '../lib/store';
-import { useSources } from './DataSourceDialog';
 
 interface AddMenuButtonProps {
   /** create：创造页（含导入代码）；workbench：修改已有应用（无导入代码） */
@@ -21,9 +20,6 @@ interface AddMenuButtonProps {
   maxAttachments?: number;
   /** 弹层向上展开（输入框靠近页面底部时） */
   placement?: 'bottom' | 'top';
-  /** 选择数据源（创造页：创建时绑定；工作台：立即绑定到应用） */
-  onPickSource?: (s: DataSourceInfo) => void;
-  pickedSourceIds?: string[];
 }
 
 const MAX_ASSET_MB = 10;
@@ -48,8 +44,12 @@ export async function attachFiles(
       continue;
     }
     try {
-      onAttach(await api.uploadAsset(file));
+      const asset = await api.uploadAsset(file);
+      onAttach(asset);
       ok++;
+      if (asset.encrypted) {
+        toast(asset.encryptedHint || `${file.name} 被公司文档加密系统加密，AI 读不到里面的内容，请先解密后再上传。`, 'error');
+      }
     } catch (error) {
       toast(`${file.name}：${errorMessage(error)}`, 'error');
     }
@@ -80,11 +80,8 @@ export function AddMenuButton({
   attachedCount = 0,
   maxAttachments = MAX_ATTACHMENTS,
   placement = 'bottom',
-  onPickSource,
-  pickedSourceIds = [],
 }: AddMenuButtonProps) {
   const [open, setOpen] = useState(false);
-  const [sub, setSub] = useState<false | 'data'>(false);
   // 弹层用 fixed 定位，避免被对话面板等 overflow:hidden 的容器裁掉
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: 0 });
   const place = () => {
@@ -98,11 +95,9 @@ export function AddMenuButton({
   const menu = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const setImportOpen = useUi((s) => s.setImportOpen);
-  const setSourcesOpen = useUi((s) => s.setSourcesOpen);
 
   const close = (focusButton = false) => {
     setOpen(false);
-    setSub(false);
     if (focusButton) btn.current?.focus();
   };
 
@@ -160,12 +155,6 @@ export function AddMenuButton({
     } else if (e.key === 'End') {
       e.preventDefault();
       items[items.length - 1]?.focus();
-    } else if (e.key === 'ArrowRight' && (document.activeElement as HTMLElement)?.dataset.sub) {
-      e.preventDefault();
-      setSub('data');
-      requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('.add-submenu [role="menuitem"]')?.focus());
-    } else if (e.key === 'ArrowLeft') {
-      setSub(false);
     }
   };
 
@@ -207,7 +196,6 @@ export function AddMenuButton({
             aria-disabled={!canUpload || uploading}
             className="add-menu-item"
             title={canUpload ? `图片、PDF、Word/Excel/PPT 与文本，最多 ${maxAttachments} 份、单个 ≤ ${MAX_ASSET_MB} MB；也支持直接粘贴或拖入输入框` : '创建应用时可以添加参考文件'}
-            onMouseEnter={() => setSub(false)}
             onClick={() => {
               if (!canUpload || uploading) return toast(canUpload ? '正在上传…' : '创建应用时可以添加参考文件。');
               close();
@@ -226,7 +214,6 @@ export function AddMenuButton({
             role="menuitem"
             aria-label="导入代码并部署"
             className="add-menu-item"
-            onMouseEnter={() => setSub(false)}
             onClick={() => {
               close();
               setImportOpen(true);
@@ -236,128 +223,11 @@ export function AddMenuButton({
             <span>导入代码并部署</span>
           </button>
           ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            aria-label="数据源"
-            aria-haspopup="menu"
-            aria-expanded={sub === 'data'}
-            data-sub="data"
-            className={`add-menu-item ${sub === 'data' ? 'active' : ''}`}
-            onMouseEnter={() => setSub('data')}
-            onClick={() => {
-              setSub('data');
-              requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('.add-submenu [role="menuitem"]')?.focus());
-            }}
-          >
-            <Icon name="database" />
-            <span>
-              数据源
-              <small>只读查询公司内部接口</small>
-            </span>
-            {pickedSourceIds.length ? <em className="add-menu-badge">{pickedSourceIds.length}</em> : <Icon name="chevron" className="add-menu-more" />}
-          </button>
-          {sub === 'data' ? (
-            <DataSourceMenu
-              picked={pickedSourceIds}
-              canPick={!!onPickSource}
-              onPick={(s) => {
-                close();
-                onPickSource?.(s);
-              }}
-              onManage={() => {
-                close();
-                setSourcesOpen(true);
-              }}
-              onBack={() => {
-                setSub(false);
-                menu.current?.querySelector<HTMLElement>('[data-sub="data"]')?.focus();
-              }}
-            />
-          ) : null}
         </div>
 ,
             document.body,
           )
         : null}
-    </div>
-  );
-}
-
-/** 数据源子菜单：列出工作空间可用的数据源，选中后绑定；底部进入管理。 */
-export function DataSourceMenu({
-  picked,
-  canPick,
-  onPick,
-  onManage,
-  onBack,
-}: {
-  picked: string[];
-  canPick: boolean;
-  onPick: (s: DataSourceInfo) => void;
-  onManage: () => void;
-  onBack: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const list = useSources();
-  return (
-    <div
-      className="add-submenu"
-      role="menu"
-      aria-label="数据源"
-      ref={ref}
-      onKeyDown={(e) => {
-        const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
-        const idx = items.indexOf(document.activeElement as HTMLElement);
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          e.stopPropagation();
-          items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          e.stopPropagation();
-          onBack();
-        }
-      }}
-    >
-      <div className="add-submenu-head">
-        <b>数据源</b>
-        <p>选择后连接到当前会话或应用，之后持续可用；AI 会用真实数据做页面，凭证由平台保管。</p>
-      </div>
-      {list.isLoading ? <p className="add-submenu-empty">正在读取…</p> : null}
-      {list.data && !list.data.length ? <p className="add-submenu-empty">还没有数据源，可在「管理数据源」里从 API 网关添加。</p> : null}
-      {list.data?.map((s) => {
-        const on = picked.includes(s.id);
-        return (
-          <button
-            key={s.id}
-            type="button"
-            role="menuitem"
-            aria-disabled={!canPick || on}
-            className={`add-menu-item ${on ? 'picked' : ''}`}
-            title={s.description || s.key}
-            onClick={() => {
-              if (on) return toast('这个数据源已经添加了。');
-              if (!canPick) return toast('这里暂时不能添加数据源。');
-              onPick(s);
-            }}
-          >
-            <Icon name="database" />
-            <span>
-              {s.name}
-              <small>
-                {s.key}
-                {s.platform ? ' · 平台' : ''}
-              </small>
-            </span>
-            {on ? <Icon name="check" /> : null}
-          </button>
-        );
-      })}
-      <button type="button" role="menuitem" className="add-menu-item add-menu-manage" onClick={onManage}>
-        <Icon name="settings" />
-        <span>管理数据源</span>
-      </button>
     </div>
   );
 }

@@ -133,14 +133,22 @@ public class SkillHubInstallService {
         String version = platformVersion(detail, vid);
         if (version.isBlank()) version = ex.version != null ? ex.version : "";
         String hash = sha256(pkg.bytes());
-        // 同一技能同一版本内容没变：直接返回已有记录
+        // 名称用平台展示名（市场里看到的名称）；SKILL.md 的 # 标题只是兜底
+        String name = displayName(detail, ex.title);
+        // 同一技能同一版本内容没变：直接返回已有记录（名称按市场名校正）
         var same = jdbc.sql("select * from skillhub_install where workspace_id = ? and skill_id = ? and version = ? and sha256 = ? and deleted_at is null")
                 .params(ws, String.valueOf(skillId), version == null ? "" : version, hash).query(SkillHubInstallService::map).optional();
-        if (same.isPresent()) return same.get();
+        if (same.isPresent()) {
+            Install old = same.get();
+            if (name.equals(old.name())) return old;
+            jdbc.sql("update skillhub_install set name = ? where id = ?").params(name, old.id()).update();
+            return new Install(old.id(), old.workspaceId(), old.skillId(), old.skillSlug(), name, old.description(), old.version(),
+                    old.sizeBytes(), old.fileCount(), old.createdAt(), Instant.now());
+        }
         if (count >= MAX_INSTALLS)
             throw ApiException.validation("最多安装 " + MAX_INSTALLS + " 个 SkillHub 技能，请先卸载不用的");
         Install inst = new Install(ID_PREFIX + Ids.newId("hi"), ws, String.valueOf(skillId), ex.slug == null ? "skill-" + skillId : ex.slug,
-                ex.title, ex.description, version == null ? "" : version, pkg.bytes().length, ex.files, Instant.now(), Instant.now());
+                name, ex.description, version == null ? "" : version, pkg.bytes().length, ex.files, Instant.now(), Instant.now());
         Path target = Install.dir(props, ws, inst.id());
         try {
             copyTo(ex.root, target);
@@ -159,6 +167,23 @@ public class SkillHubInstallService {
         }
         log.info("workspace {} 安装 SkillHub 技能 {}（{}，{} 个文件，{} KB）", ws, skillId, inst.version, inst.fileCount, inst.sizeBytes / 1024);
         return inst;
+    }
+
+    /** 平台展示名（市场里的名称）优先；详情拿不到时退回 SKILL.md 的 # 标题 */
+    static String displayName(SkillHubClient.Detail detail, String fallback) {
+        String name = detail != null && detail.item() != null ? detail.item().name() : null;
+        return name != null && !name.isBlank() ? name.trim() : fallback;
+    }
+
+    /** 市场列表带回的平台展示名：把已安装记录的名称校正成与市场一致（旧记录存的是 SKILL.md 标题） */
+    public void syncNames(String ws, List<SkillHubClient.Item> items) {
+        if (items == null || items.isEmpty()) return;
+        for (SkillHubClient.Item it : items) {
+            String name = it == null || it.name() == null ? null : it.name().trim();
+            if (name == null || name.isEmpty()) continue;
+            jdbc.sql("update skillhub_install set name = ? where workspace_id = ? and skill_id = ? and deleted_at is null and name <> ?")
+                    .params(name, ws, it.skillId(), name).update();
+        }
     }
 
     static String platformVersion(SkillHubClient.Detail detail, Long versionId) {
@@ -300,23 +325,6 @@ public class SkillHubInstallService {
     static Install map(java.sql.ResultSet rs, int i) throws java.sql.SQLException {
         return new Install(rs.getString("id"), rs.getString("workspace_id"), rs.getString("skill_id"), rs.getString("skill_slug"), rs.getString("name"), rs.getString("description"),
                 rs.getString("version"), rs.getLong("size_bytes"), rs.getInt("file_count"), Db.ts(rs, "created_at"), Db.ts(rs, "updated_at"));
-    }
-
-    /** 给「我的技能」列表用：补上 SKILL.md 里的 # 标题 */
-    public void withTitles(List<Map<String, Object>> out, String ws) {
-        for (Map<String, Object> m : out) {
-            String id = (String) m.get("id");
-            if (id == null) continue;
-            find(ws, id).ifPresent(inst -> {
-                Path md = inst.existingDir(props, ws).resolve("SKILL.md");
-                try {
-                    if (Files.isRegularFile(md)) {
-                        String t = Files.readString(md, StandardCharsets.UTF_8).lines().filter(l -> l.startsWith("# ")).map(l -> l.substring(2).trim()).findFirst().orElse(null);
-                        if (t != null) m.put("title", t);
-                    }
-                } catch (Exception ignored) { }
-            });
-        }
     }
 
     static String sha256(byte[] b) {

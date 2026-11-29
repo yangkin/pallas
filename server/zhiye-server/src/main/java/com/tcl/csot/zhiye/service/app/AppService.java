@@ -178,10 +178,14 @@ public class AppService {
 
     static String placeholderName(String prompt) {
         prompt = userText(prompt);
-        String p = prompt.replaceAll("\\s+", " ").replaceFirst("^(帮我|请|我想|我要)?(做|创建|生成|设计|写)?(一个|一款|个)?", "");
-        p = p.split("[，,。.：:；;！!？?]")[0].trim();
+        String p = prompt.replaceAll("\\s+", " ")
+                .replaceFirst("^(帮我|请|我想|我要)?(做|创建|生成|设计|写|开发|搭建|实现)(一个|一款|个)?", "")
+                .split("[，,。.：:；;！!？?]")[0].trim()
+                .replaceFirst("(的)?(技能|skill|工具|助手|应用|页面|网站)$", "")
+                .trim();
         if (p.isEmpty()) p = "我的应用";
-        return p.length() > 12 ? p.substring(0, 12) : p;
+        if (p.length() > 12) p = p.substring(0, 12).replaceAll("[的与和及·\\-\\s]+$", "");
+        return p;
     }
 
     public List<Map<String, Object>> list(String ws, String q, String type, String favorite, String published, String sort) {

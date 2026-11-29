@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import { qk, useMeta } from '../api/queries';
@@ -34,6 +34,11 @@ export function SkillHubMarket({ picked, onPick, onClose }: Props) {
   });
   const total = market.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / 12));
+
+  // 市场列表会把已安装技能的名称校正成市场展示名，刷新 meta 让技能选择器同步
+  useEffect(() => {
+    if (market.isSuccess) void qc.invalidateQueries({ queryKey: qk.meta });
+  }, [market.isSuccess, market.dataUpdatedAt, qc]);
 
   const install = async (skill: SkillHubMarketItem) => {
     if (busyId) return;

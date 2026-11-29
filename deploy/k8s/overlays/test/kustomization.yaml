@@ -10,7 +10,7 @@ resources:
 images:
   - name: zhiye-server
     newName: 10.110.27.113/zhiye/zhiye-server
-    newTag: "v0.3.17-test"
+    newTag: "v0.3.43-test"
 patches:
   # 现有 zhiye/zhiye-runtime 由集群手工创建，api 与沙箱直接复用。
   - patch: |-
@@ -64,6 +64,16 @@ patches:
   - patch: '[{"op":"replace","path":"/metadata/namespace","value":"zhiye"}]'
     target: { kind: NetworkPolicy, name: sandbox-egress-gateway }
   - patch: '[{"op":"replace","path":"/metadata/namespace","value":"zhiye"}]'
+    target: { kind: NetworkPolicy, name: sandbox-egress-npm }
+  # 导入/安装依赖的沙箱还需要访问内网 npm 源（Nexus 10.110.242.155:8081），公网策略的 except 10/8 会挡住它
+  - patch: |-
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - ipBlock: { cidr: 10.110.242.155/32 }
+          ports:
+            - { protocol: TCP, port: 8081 }
     target: { kind: NetworkPolicy, name: sandbox-egress-npm }
   - patch: '[{"op":"replace","path":"/metadata/namespace","value":"zhiye"}]'
     target: { kind: NetworkPolicy, name: sandbox-ingress-api }

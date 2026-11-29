@@ -507,6 +507,19 @@ public class AskService {
         com.tcl.csot.zhiye.service.llm.LlmRoute route;
         try {
             route = router.forWorkspace(ws, modelRef == null ? com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO : modelRef, billingType);
+            boolean hasImage = assets != null && assets.stream().anyMatch(AskAttachments.Attached::isImage);
+            if (hasImage && !route.multimodal()) {
+                boolean auto = modelRef == null || modelRef.isBlank()
+                        || com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO.equals(modelRef);
+                com.tcl.csot.zhiye.service.llm.LlmRoute vision = auto ? router.visionFor(route.account()) : null;
+                if (vision != null) {
+                    route = vision;
+                } else {
+                    emit(sink, "error", Json.obj().put("message",
+                            "当前模型「" + route.label() + "」不支持图片。请点输入框下方的模型菜单，切换到支持图片的模型后重试。"));
+                    return;
+                }
+            }
         } catch (ApiException e) {
             if (platformLogs != null) {
                 platformLogs.error("llm_gateway", "ASK_ROUTE_FAILED", ws, null, hasApp ? appId : null, null,

@@ -5,6 +5,8 @@ metadata:
   namespace: zhiye
 data:
   ZHIYE_DB_URL: jdbc:postgresql://10.110.170.10:5432/zhiye
+  # 外部共享库，连接数上限未知：api 2 副本 + site 1 副本，保持每副本 20 池（合计 60）
+  ZHIYE_DB_POOL_SIZE: "20"
   ZHIYE_AUTH_MODE: sso
   ZHIYE_FIVESTAR_ENABLED: "true"
   ZHIYE_FIVESTAR_MOCK: "false"
@@ -21,7 +23,7 @@ data:
   ZHIYE_S3_REGION: default
   ZHIYE_S3_BUCKET: zhiye
   ZHIYE_S3_PATH_STYLE: "true"
-  ZHIYE_RUNNER_IMAGE: 10.110.27.113/zhiye/zhiye-runner:v0.1.5-test
+  ZHIYE_RUNNER_IMAGE: 10.110.27.113/zhiye/zhiye-runner:v0.1.9-test
   ZHIYE_SERVICE_HARBOR_REGISTRY: 10.110.27.113/zhiye
   ZHIYE_SERVICE_HARBOR_SECRET: harbor-registry-secret
   ZHIYE_SERVICE_KANIKO_IMAGE: 10.110.27.113/zhiye/kaniko-project/executor:v1.23.2
@@ -32,8 +34,10 @@ data:
   ZHIYE_SERVICE_IMAGE_GO_BUILD: 10.110.27.113/zhiye/base-golang:1.23-alpine-csot
   ZHIYE_SERVICE_IMAGE_GO_RUNTIME: 10.110.27.113/zhiye/base-alpine:3.20-csot
   ZHIYE_SERVICE_RUNTIME_BUILD_NAMESPACE: zhiye
-  ZHIYE_NPM_REGISTRY: https://registry.npmmirror.com
-  ZHIYE_NPM_TARBALL_CDN: https://cdn.npmmirror.com/packages
+  # 内网 Nexus npm 代理（集群→10.110.242.155:8081 已验证可用，含 sharp 等原生包）
+  ZHIYE_NPM_REGISTRY: http://10.110.242.155:8081/repository/npm-public/
+  # 用内网源时不要改写锁文件里的 resolved 到公网 CDN，否则构建仍会去访问被拦截的域名
+  ZHIYE_NPM_TARBALL_CDN: ""
   ZHIYE_PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
   ZHIYE_GO_PROXY: https://mirrors.aliyun.com/goproxy/,direct
   ZHIYE_SANDBOX_PROVIDER: k8s

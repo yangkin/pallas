@@ -92,13 +92,6 @@ public class SkillRefs {
             m.put("source", "skillhub");
             m.put("skillId", i.skillId());
             m.put("updatedAt", i.updatedAt() == null ? null : Db.iso(i.updatedAt()));
-            Path md = i.dir(props, ws).resolve("SKILL.md");
-            try {
-                if (Files.isRegularFile(md)) {
-                    String t = Files.readString(md, StandardCharsets.UTF_8).lines().filter(l -> l.startsWith("# ")).map(l -> l.substring(2).trim()).findFirst().orElse(null);
-                    if (t != null) m.put("title", t);
-                }
-            } catch (Exception ignored) { }
             out.add(m);
         }
         return out;

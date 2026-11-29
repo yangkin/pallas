@@ -229,6 +229,9 @@ export interface Asset {
   size: number;
   url: string;
   createdAt: string;
+  /** 被公司文档加密系统（TSD）加密，问答无法读取正文 */
+  encrypted?: boolean;
+  encryptedHint?: string;
 }
 
 export interface AppDetail extends AppSummary {
@@ -802,6 +805,12 @@ export interface SkillhubPublication {
   changelog?: string;
   url: string;
   publishedAt?: string;
+  skillId?: string;
+  skillVersion?: string;
+  status?: string;
+  reviewStatus?: string;
+  scanStatus?: number | null;
+  scanStatusText?: string;
 }
 export interface SkillHubCategory {
   id: string;

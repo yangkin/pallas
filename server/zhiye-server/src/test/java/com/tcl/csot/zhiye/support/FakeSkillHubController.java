@@ -148,7 +148,7 @@ public class FakeSkillHubController {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (ZipOutputStream zip = new ZipOutputStream(out)) {
                 zip.putNextEntry(new ZipEntry("weekly-report/SKILL.md"));
-                zip.write("---\nname: weekly-report\ndescription: 生成结构化周报\n---\n# 周报助手\n".getBytes(StandardCharsets.UTF_8));
+                zip.write("---\nname: weekly-report\ndescription: 生成结构化周报\n---\n# 周报助手（内部标题）\n".getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
             return out.toByteArray();

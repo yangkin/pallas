@@ -595,6 +595,7 @@ export const api = {
   ) => request<SkillhubPublication>(`/api/skillhub/apps/${enc(appId)}/publish`, { method: 'POST', body: input, idempotencyKey }),
   skillhubScopes: () => request<SkillHubScope[]>('/api/skillhub/scopes'),
   skillhubPublications: (appId: string) => request<SkillhubPublication[]>(`/api/skillhub/apps/${enc(appId)}/publications`),
+  skillhubRefreshPublications: (appId: string) => request<SkillhubPublication[]>(`/api/skillhub/apps/${enc(appId)}/publications/refresh`, { method: 'POST', body: {} }),
   skillhubCategories: () => request<SkillHubCategory[]>('/api/skillhub/categories'),
   skillhubMarket: (input: { q?: string; categoryId?: string; page?: number; limit?: number } = {}) =>
     request<SkillHubMarket>('/api/skillhub/market' + qs(input)),
@@ -918,6 +919,9 @@ export const api = {
   // 员工目录搜索由服务端代理（浏览器直连公司网关会被 CORS / 混合内容拦截）
   adminEmployeeSearch: (q: string) =>
     request<{ loginName: string; realName: string }[]>(`/api/admin/employees/search?q=${encodeURIComponent(q)}`),
+  // 普通员工给应用访问名单搜索同事（只返回姓名+工号）
+  employeeSearch: (q: string) =>
+    request<{ loginName: string; realName: string }[]>(`/api/employees/search?q=${encodeURIComponent(q)}`),
   // ---- 动态帮助知识库管理（实时同步帮助文档与小织机器人） ----
   adminHelpKnowledgeList: () =>
     request<{ items: import('./types').HelpKnowledgeArticle[] }>('/api/admin/help-knowledge'),

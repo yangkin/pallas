@@ -791,16 +791,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               <>
                 {/* 刚结束的任务保留一行文件改动汇总（可展开回看每一步） */}
                 {(stream.timeline.length > 0 || stream.tools.length > 0) && <Timeline stream={stream} finished summaryOnly />}
-                <CompletionCard
-                  app={app}
-                  version={currentVersion}
-                  onPublish={onPublish}
-                  onFocusPreview={onFocusPreview}
-                  onEnableCloud={onEnableCloud}
-                  cloudEnabled={cloudEnabled}
-                  previewVisible={previewVisible}
-                  skill={skill}
-                />
               </>
             )}
           </div>
@@ -897,6 +887,25 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 onCancelRequested={onCancelRequested}
                 compact
                 savedDraftFirst={stream.taskId ? draftNotes[stream.taskId] : undefined}
+              />
+            </div>
+          </div>
+        ) : null}
+        {phase === 'ready' && !runningTaskId && !asking ? (
+          <div className="assistant-message">
+            <span className="assistant-avatar">
+              <img src="/brand.svg" alt="" />
+            </span>
+            <div className="assistant-content">
+              <CompletionCard
+                app={app}
+                version={currentVersion}
+                onPublish={onPublish}
+                onFocusPreview={onFocusPreview}
+                onEnableCloud={onEnableCloud}
+                cloudEnabled={cloudEnabled}
+                previewVisible={previewVisible}
+                skill={skill}
               />
             </div>
           </div>
@@ -1053,8 +1062,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   attachedCount={chatAssets.length + composer.pending.length}
                   maxAttachments={MAX_ATTACHMENTS}
                   onUploadFiles={composer.uploadBatch}
-                  pickedSourceIds={boundSources.map((s) => s.id)}
-                  onPickSource={skill ? undefined : (s) => void changeSource('bind', s.id, s.name)}
                 />
                 <ModelModeButton
                   models={meta?.models ?? []}
@@ -1262,8 +1269,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   attachedCount={chatAssets.length + composer.pending.length}
                   maxAttachments={MAX_ATTACHMENTS}
                   onUploadFiles={composer.uploadBatch}
-                  pickedSourceIds={boundSources.map((s) => s.id)}
-                  onPickSource={skill ? undefined : (s) => void changeSource('bind', s.id, s.name)}
                 />
                 <ModelModeButton
                   models={meta?.models ?? []}

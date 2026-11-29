@@ -102,11 +102,13 @@ public class SkillHubService {
             }).toList();
     }
 
-    public Map<String, Object> market(String token, String keyword, String categoryId, int pageNo, int limit) {
+    public Map<String, Object> market(String ws, String token, String keyword, String categoryId, int pageNo, int limit) {
         token = requireToken(token);
         pageNo = Math.max(1, pageNo);
         limit = Math.min(50, Math.max(1, limit));
         var p = client.market(token, keyword, categoryId, pageNo, limit);
+        // 市场返回的是平台展示名：已安装技能的名称跟市场对齐（旧记录存的是 SKILL.md 标题）
+        installs.syncNames(ws, p.items());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("items", p.items().stream().map(SkillHubService::itemView).toList());
         m.put("total", p.total());
@@ -183,9 +185,7 @@ public class SkillHubService {
     }
 
     public List<Map<String, Object>> installs(String ws) {
-        List<Map<String, Object>> out = installs.list(ws).stream().map(SkillHubService::installView).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        installs.withTitles(out, ws);
-        return out;
+        return installs.list(ws).stream().map(SkillHubService::installView).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
     }
 
     public void uninstall(String ws, String id) { installs.uninstall(ws, id); }
@@ -336,7 +336,7 @@ public class SkillHubService {
                     m.put("versionNumber", rs.getObject("number"));
                     m.put("skillId", rs.getString("skillhub_id"));
                     m.put("skillVersion", rs.getString("skill_version"));
-                    m.put("url", rs.getString("url") != null ? rs.getString("url") : portal(rs.getString("skillhub_id")));
+                    m.put("url", portal(rs.getString("skillhub_id")));
                     m.put("visibility", rs.getString("visibility"));
                     m.put("slug", rs.getString("slug"));
                     m.put("status", rs.getString("status"));
@@ -363,6 +363,10 @@ public class SkillHubService {
                 if (text != null) {
                     r.put("reviewStatus", text);
                     jdbc.sql("update skill_publication set review_status = ? where id = ?").params(text, r.get("id")).update();
+                }
+                if (st != null) {
+                    r.put("scanStatus", st.scanStatus());
+                    r.put("scanStatusText", scanText(st.scanStatus()));
                 }
             } catch (Exception e) {
                 log.warn("刷新 SkillHub 审核状态失败 skill={} version={}", sid, pvid, e);
@@ -507,6 +511,18 @@ public class SkillHubService {
         return null;
     }
 
+    /** SkillHub 只返回扫描状态码，没有逐条检测报告；带上原始码，方便对照平台侧说明排查。 */
+    static String scanText(Integer scan) {
+        if (scan == null) return "未返回扫描状态";
+        return switch (scan) {
+            case 0 -> "未扫描（0）";
+            case 1 -> "扫描中（1）";
+            case 2 -> "扫描通过（2）";
+            case 3 -> "扫描未通过（3）";
+            default -> "扫描状态码 " + scan;
+        };
+    }
+
     private String account(String token) {
         try {
             JsonNode u = openclaw == null ? null : openclaw.userInfo(token);
@@ -584,10 +600,23 @@ public class SkillHubService {
     String portal(Long skillId) { return portal(String.valueOf(skillId)); }
 
     String portal(String skillId) {
-        String base = props.portalUrl();
+        return portalUrl(props.portalUrl(), skillId);
+    }
+
+    /** 发布/我的技能都用「我的创建」上下文打开，否则市场详情会提示「当前发布版本不存在」。 */
+    static String portalUrl(String base, String skillId) {
         if (base == null || base.isBlank()) return null;
-        if (base.contains("{id}")) return base.replace("{id}", skillId);
-        return base.replaceAll("/+$", "") + "/" + skillId;
+        String url;
+        if (base.contains("{id}")) {
+            url = base.replace("{id}", skillId);
+        } else {
+            int q = base.indexOf('?');
+            String path = q < 0 ? base : base.substring(0, q);
+            String query = q < 0 ? "" : base.substring(q);
+            url = path.replaceAll("/+$", "") + "/" + skillId + query;
+        }
+        if (url.contains("from=")) return url;
+        return url + (url.contains("?") ? "&" : "?") + "from=my-created";
     }
 
     // ---------- 视图 ----------

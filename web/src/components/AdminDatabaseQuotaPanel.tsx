@@ -152,7 +152,7 @@ export function AdminDatabaseQuotaPanel() {
         title={`数据库容量与防刷治理（${summary?.totalApps ?? 0}）`}
         sub={
           defaults
-            ? `默认限额：共享云库 ${defaults.cloudDefaultQuotaMb} MB / 单表 ${defaults.cloudMaxRowsPerTable.toLocaleString()} 行 / 单行 ${Math.round(defaults.cloudMaxRowBytes / 1024)} KB / ${defaults.cloudWritesPerSecond}次每秒 · 托管 PG ${defaults.serviceDefaultQuotaMb} MB / ${defaults.serviceRoleConnectionLimit} 连接`
+            ? `单应用默认限额：共享云库 ${defaults.cloudDefaultQuotaMb} MB / 单表 ${defaults.cloudMaxRowsPerTable.toLocaleString()} 行 / 单行 ${Math.round(defaults.cloudMaxRowBytes / 1024)} KB / ${defaults.cloudWritesPerSecond}次每秒 · 托管 PG ${defaults.serviceDefaultQuotaMb} MB / ${defaults.serviceRoleConnectionLimit} 连接（均为逻辑配额，不是数据库磁盘容量）`
             : '监控共享云服务与全栈托管 PostgreSQL 容量占用，支持扩容、超限自动只读熔断与一键限写'
         }
         right={
@@ -205,7 +205,7 @@ export function AdminDatabaseQuotaPanel() {
           <div className="dbq-kpi">
             <span>全平台应用库总占用</span>
             <b>{fmtBytes(summary.totalUsedBytes)}</b>
-            <small>总配额池 {fmtBytes(summary.totalQuotaBytes)}</small>
+            <small>应用配额合计 {fmtBytes(summary.totalQuotaBytes)}（{summary.totalApps} 个应用 × 默认/自定义配额，逻辑限额，非物理磁盘容量）</small>
           </div>
           <div className="dbq-kpi">
             <span>纳管应用库</span>

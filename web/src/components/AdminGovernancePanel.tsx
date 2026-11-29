@@ -725,8 +725,7 @@ export function AdminGovernancePanel({
       label: '发布审核',
       value: pendingPublishReviews > 0 ? `${fmtNum(pendingPublishReviews)} 待审` : '0 待审',
       sub: pendingPublishReviews > 0 ? 'Vibe Coding 登记表待审批' : '全部发布申请已处理',
-      tone: pendingPublishReviews > 0 ? 'rose' : 'teal',
-      alert: pendingPublishReviews > 0,
+      tone: pendingPublishReviews > 0 ? 'amber' : 'teal',
       healthy: pendingPublishReviews === 0,
     },
     {

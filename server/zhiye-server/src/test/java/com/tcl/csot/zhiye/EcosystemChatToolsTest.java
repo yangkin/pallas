@@ -176,6 +176,8 @@ class EcosystemChatToolsTest extends IntegrationTest {
             JsonNode bobApp = bob.ok(bob.post("/api/apps", Map.of("type", "日常开发", "prompt", "简单计数器")));
             String bobTaskId = jdbc.sql("select id from task where app_id = ? order by created_at desc limit 1")
                     .param(bobApp.path("id").asText()).query(String.class).single();
+            // 等假 runner 跑完再改状态：任务结束时会让令牌失效，先发令牌会被 revoke 成 401
+            bob.waitTask(bobTaskId);
             jdbc.sql("update task set status = 'RUNNING' where id = ?").param(bobTaskId).update();
             String bobTaskTok = taskTokens.issue(bobTaskId, java.time.Duration.ofMinutes(5));
             Client.Res proxyForbidden = bob.send("POST", "/internal/connectors/bitable/inspect",

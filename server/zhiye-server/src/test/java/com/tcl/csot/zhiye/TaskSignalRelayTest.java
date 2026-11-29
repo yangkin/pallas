@@ -8,6 +8,7 @@ import com.tcl.csot.zhiye.util.Json;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.TestPropertySource;
 
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 多实例部署：确认卡的选择落到没在跑这个任务的实例上时，经 task_signal 表转给执行它的实例。
  * 这里直接按「另一个实例」的做法写信号（和 TaskController 的远端分支一致），看任务能不能收到。
+ * 说明：中途步数确认卡默认关闭（见 HardTurnLimitTest），本类显式开启检查点以覆盖跨实例信号转发。
  */
+@TestPropertySource(properties = "zhiye.task.continue-checkpoint-enabled=true")
 class TaskSignalRelayTest extends IntegrationTest {
     @Autowired JdbcClient jdbc;
     @Autowired TaskRepository taskRepo;

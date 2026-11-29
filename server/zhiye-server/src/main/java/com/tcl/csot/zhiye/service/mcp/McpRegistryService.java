@@ -40,6 +40,10 @@ import java.util.regex.Pattern;
 public class McpRegistryService {
     private static final Logger log = LoggerFactory.getLogger(McpRegistryService.class);
     private static final Pattern KEY_RE = Pattern.compile("^[a-z][a-z0-9_-]{1,47}$");
+    /** 部分 MCP 实现（如 HiAgent-MCP-Server）只接受数字型 JSON-RPC id，字符串 id 会 400。 */
+    private static final java.util.concurrent.atomic.AtomicLong RPC_ID = new java.util.concurrent.atomic.AtomicLong(0);
+
+    private static long nextRpcId() { return RPC_ID.incrementAndGet(); }
 
     public record ServerRow(
             String id, String serverKey, String name, String description, String transport,
@@ -570,7 +574,7 @@ public class McpRegistryService {
         String sessionId = tryInitializeSession(endpointUrl, authHeader, secret);
         ObjectNode rpc = Json.obj();
         rpc.put("jsonrpc", "2.0");
-        rpc.put("id", Ids.newId("rpc"));
+        rpc.put("id", nextRpcId());
         rpc.put("method", "tools/list");
         rpc.set("params", Json.obj());
         JsonNode root = postMcpJsonRpc(endpointUrl, authHeader, secret, sessionId, rpc);
@@ -646,7 +650,7 @@ public class McpRegistryService {
         try {
             ObjectNode init = Json.obj();
             init.put("jsonrpc", "2.0");
-            init.put("id", Ids.newId("init"));
+            init.put("id", nextRpcId());
             init.put("method", "initialize");
             ObjectNode params = init.putObject("params");
             params.put("protocolVersion", "2025-03-26");
@@ -744,7 +748,7 @@ public class McpRegistryService {
         String sessionId = tryInitializeSession(srv.endpointUrl(), srv.authHeader(), secret);
         ObjectNode rpc = Json.obj();
         rpc.put("jsonrpc", "2.0");
-        rpc.put("id", Ids.newId("rpc"));
+        rpc.put("id", nextRpcId());
         rpc.put("method", "tools/call");
         ObjectNode p = rpc.putObject("params");
         p.put("name", tool);

@@ -15,7 +15,7 @@ import { Select } from '../components/Select';
 import { Pagination, useClientPagination } from '../components/Pagination';
 import { confirmDialog } from '../components/ConfirmDialog';
 
-type Filter = '全部记录' | '会话记录' | '已收藏' | '线上版本' | '最近删除';
+type Filter = '全部版本' | '会话记录' | '已收藏' | '线上版本' | '最近删除';
 type DatePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
 
 function localYmd(d: Date): string {
@@ -53,7 +53,7 @@ export function HistoryPage() {
   const initialStart = params.get('startDate') ?? '';
   const initialEnd = params.get('endDate') ?? '';
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>('全部记录');
+  const [filter, setFilter] = useState<Filter>('全部版本');
   const [datePreset, setDatePreset] = useState<DatePreset>(initialStart || initialEnd ? 'custom' : 'all');
   const [customStart, setCustomStart] = useState(initialStart);
   const [customEnd, setCustomEnd] = useState(initialEnd);
@@ -125,7 +125,7 @@ export function HistoryPage() {
   // 复用顶部 HistoryStats 的 ['history-summary'] 缓存判断是否从未生成过版本，避免额外全量拉取第二遍 /api/history
   const { data: historySummary } = useQuery({ queryKey: ['history-summary'], queryFn: () => api.historySummary() });
   const rows = data ?? [];
-  const hasAnyFilter = Boolean(q || appId || hasDateFilter || filter !== '全部记录');
+  const hasAnyFilter = Boolean(q || appId || hasDateFilter || filter !== '全部版本');
   const isCompletelyEmpty = historySummary ? historySummary.versions === 0 : !hasAnyFilter && rows.length === 0;
   const pager = useClientPagination(rows, 15, `${filter}|${appId}|${q}|${startDate}|${endDate}`);
 
@@ -155,7 +155,7 @@ export function HistoryPage() {
       <HistoryStats />
       <div className="collection-toolbar history-toolbar-card">
         <div className="filter-tabs">
-          {(['全部记录', '会话记录', '已收藏', '线上版本', '最近删除'] as Filter[]).map((f) => (
+          {(['全部版本', '会话记录', '已收藏', '线上版本', '最近删除'] as Filter[]).map((f) => (
             <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
               {f === '已收藏' ? <Icon name="book" /> : null}
               {f}

@@ -58,6 +58,7 @@
 ```
 POST /internal/llm/models
 X-Internal-Token: <服务间令牌>
+X-LLM-Virtual-Key: <平台免费虚拟 Key，配置项 ZHIYE_FIVESTAR_PUBLIC_KEY>
 {"userAccount": "工号", "includePlatformFreeModels": true}
 
 200 [
@@ -70,9 +71,12 @@ X-Internal-Token: <服务间令牌>
 
 `includePlatformFreeModels: true` 时把平台免费模型一并返回；`billingType` 缺失按 `PAID` 处理（用个人 Key，和旧行为一致）。
 
+2026-11-27 起 openclaw 要求这两个内部接口额外带 `X-LLM-Virtual-Key: <平台免费虚拟 Key>`，缺失返回 400 `llm.internal.virtual.key.required`；织页用同一把 Key 调 Bifrost 的免费模型，配置项 `ZHIYE_FIVESTAR_PUBLIC_KEY`。
+
 ```
 POST /internal/llm/route
 X-Internal-Token: <服务间令牌>
+X-LLM-Virtual-Key: <平台免费虚拟 Key>
 {"userAccount": "工号", "includePlatformFreeModels": true,
  "providerId": "11", "modelId": "deepseek-v4-flash", "billingType": "PAID"}   // 都不传 = 用该员工的默认模型
 

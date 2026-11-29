@@ -219,7 +219,7 @@ export function AdminLoginAllowlistPanel() {
   );
 }
 
-/** 添加人员弹窗：搜索公司目录多选添加，或批量粘贴工号；可为这批人指定角色。 */
+/** 添加人员弹窗：只能从公司目录搜索多选，不允许手填工号；可为这批人指定角色。 */
 function AddPeopleModal({ existing, onClose, onAdded }: {
   existing: Set<string>;
   onClose: () => void;
@@ -232,13 +232,11 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [role, setRole] = useState<'user' | 'admin'>('user');
   const [note, setNote] = useState('');
-  const [pasteMode, setPasteMode] = useState(false);
-  const [pasteText, setPasteText] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const q = keyword.trim();
-    if (!q || pasteMode) {
+    if (!q) {
       setResults([]);
       setSearchError('');
       return;
@@ -248,21 +246,19 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
       try {
         const list = await searchEmployees(q);
         setResults(list.filter((e) => !existing.has(e.loginName)));
-        setSearchError(list.length ? '' : '公司目录里没找到，可以直接按这个工号添加。');
+        setSearchError(list.length ? '' : '公司目录里没有找到匹配的员工，请确认姓名或工号。');
       } catch (e) {
         setResults([]);
-        setSearchError(errorMessage(e) + '；也可以直接按工号添加。');
+        setSearchError(errorMessage(e));
       } finally {
         setSearching(false);
       }
     }, 350);
     return () => clearTimeout(timer);
-  }, [keyword, pasteMode, existing]);
+  }, [keyword, existing]);
 
   const submit = async () => {
-    const names = pasteMode
-      ? [...new Set(pasteText.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean))].filter((n) => !existing.has(n))
-      : [...selected];
+    const names = [...selected];
     if (!names.length || busy) return;
     setBusy(true);
     try {
@@ -278,8 +274,6 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
     }
   };
 
-  const pasteCount = pasteMode ? new Set(pasteText.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean)).size : 0;
-
   return (
     <Modal
       title="添加人员"
@@ -287,21 +281,15 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
       className="access-add-modal"
       footer={
         <>
-          <span className="access-add-count">{pasteMode ? `待添加 ${pasteCount} 人` : `已选 ${selected.size} 人`}</span>
+          <span className="access-add-count">已选 {selected.size} 人</span>
           <button type="button" className="subtle-button" onClick={onClose}>取消</button>
-          <button type="button" className="primary-button" disabled={busy || (pasteMode ? pasteCount === 0 : selected.size === 0)} onClick={() => void submit()}>
+          <button type="button" className="primary-button" disabled={busy || selected.size === 0} onClick={() => void submit()}>
             {busy ? '正在添加…' : '添加'}
           </button>
         </>
       }
     >
-      <div className="access-add-tabs">
-        <button type="button" className={!pasteMode ? 'active' : ''} onClick={() => setPasteMode(false)}>搜索公司目录</button>
-        <button type="button" className={pasteMode ? 'active' : ''} onClick={() => setPasteMode(true)}>批量粘贴工号</button>
-      </div>
-
-      {!pasteMode ? (
-        <>
+      <>
           <input
             className="field access-search-input"
             autoFocus
@@ -333,33 +321,10 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
               </li>
             ))}
           </ul>
-          {keyword.trim() && !searching && !results.length ? (
-            <button
-              type="button"
-              className="subtle-button access-raw-add"
-              onClick={() => {
-                const raw = keyword.trim();
-                if (raw && !existing.has(raw)) setSelected(new Set([...selected, raw]));
-                setKeyword('');
-              }}
-            >
-              <Icon name="plus" /> 直接按工号「{keyword.trim()}」添加
-            </button>
-          ) : null}
           {selected.size > 0 ? (
             <p className="access-selected">将添加：{[...selected].join('、')}</p>
           ) : null}
-        </>
-      ) : (
-        <textarea
-          className="field access-paste"
-          rows={8}
-          placeholder="每行一个工号（支持逗号或空格分隔）"
-          aria-label="批量粘贴工号"
-          value={pasteText}
-          onChange={(e) => setPasteText(e.target.value)}
-        />
-      )}
+      </>
 
       <div className="access-meta-group">
         <label className="access-note-field">

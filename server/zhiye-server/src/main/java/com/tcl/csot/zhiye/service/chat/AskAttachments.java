@@ -1,6 +1,7 @@
 package com.tcl.csot.zhiye.service.chat;
 
 import com.tcl.csot.zhiye.service.app.AssetService;
+import com.tcl.csot.zhiye.util.EncryptedDocs;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -70,6 +71,11 @@ public class AskAttachments {
                 throw new RuntimeException(e);
             }
             if (c == null) continue;
+            // 公司文档加密系统（TSD）包过的文件：不是有效 docx/zip，直接给明确说明，交给模型解释
+            if (EncryptedDocs.isEncryptedContainer(c.data())) {
+                out.add(new Attached(id, c.name(), c.mime(), "（" + EncryptedDocs.encryptedHint(c.name()) + "）", null));
+                continue;
+            }
             docCount++;
             // SVG 是 XML 文本，当文档处理（视觉模型对矢量图效果不好）
             if (c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml")) {
@@ -126,7 +132,7 @@ public class AskAttachments {
             }
             String text = extract(c.name(), c.mime(), c.data());
             if (text == null) {
-                out.add(new Attached(id, c.name(), c.mime(), "（暂时读不了这种格式的内容）", null));
+                out.add(new Attached(id, c.name(), c.mime(), unreadableNote(c.data(), c.name()), null));
                 continue;
             }
             int room = Math.min(TEXT_CHARS, TOTAL_TEXT_CHARS - textTotal);
@@ -185,8 +191,16 @@ public class AskAttachments {
                 || (mime != null && mime.toLowerCase().contains("wordprocessingml.document"));
     }
 
+    /** 读不出正文时给模型的说明：加密文档要说清原因，不能让它建议用户「换个格式」或反复重试。 */
+    static String unreadableNote(byte[] data, String name) {
+        return EncryptedDocs.isEncryptedContainer(data)
+                ? "（" + EncryptedDocs.encryptedHint(name) + "）"
+                : "（暂时读不了这种格式的内容）";
+    }
+
     /** 提取文档文字；对 CSV / XLSX 自动生成结构化数据画像 + 样例行；对 DOCX 保留标题/表格与图片标记；返回 null 表示这个格式读不了 */
     public static String extract(String name, String mime, byte[] data) {
+        if (EncryptedDocs.isEncryptedContainer(data)) return EncryptedDocs.encryptedHint(name);
         String lower = name == null ? "" : name.toLowerCase();
         String m = mime == null ? "" : mime;
         try {

@@ -50,7 +50,7 @@ public class SkillHubController {
     public Map<String, Object> market(HttpServletRequest req, @RequestParam(required = false) String q,
                                       @RequestParam(required = false) String categoryId,
                                       @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int limit) {
-        return service.market(token(req), q, categoryId, page, limit);
+        return service.market(ws(), token(req), q, categoryId, page, limit);
     }
 
     @GetMapping("/mine")

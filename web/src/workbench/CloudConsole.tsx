@@ -6,6 +6,7 @@ import { toast } from '../lib/store';
 import { excelDate, parseCsv, parseXlsx, type Sheet } from '../lib/sheet';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
+import { EmployeePicker } from '../components/EmployeePicker';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
 import { confirmDialog } from '../components/ConfirmDialog';
 
@@ -137,11 +138,11 @@ export function AccessForm({
         <p className="cc-hint">当前环境尚未接入公司统一登录（SSO），暂仅支持「内网公开」；接入公司 SSO 后可自由选择「员工登录」或「指定人员」。</p>
       ) : null}
       {level === 'members' ? (
-        <label className="cc-field">
-          <span>可以打开的人（公司登录名，一行一个或用逗号分隔）</span>
-          <textarea rows={compact ? 2 : 3} value={members} onChange={(e) => setMembers(e.target.value)} placeholder="每行一个员工登录名或工号" />
-          <small className="cc-hint">支持填写未开通织页创作平台权限的公司员工工号；对方通过公司统一认证后仅可访问本应用，无法进入织页创作平台。</small>
-        </label>
+        <div className="cc-field">
+          <span>可以打开的人（从公司员工目录搜索添加）</span>
+          <EmployeePicker value={memberList} onChange={(next) => setMembers(next.join('\n'))} disabled={busy} />
+          <small className="cc-hint">支持选择未开通织页创作平台权限的公司员工；对方通过公司统一认证后仅可访问本应用，无法进入织页创作平台。</small>
+        </div>
       ) : null}
       {mismatch && !compact ? (
         <p className="cc-warn" role="alert">

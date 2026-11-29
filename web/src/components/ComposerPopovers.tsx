@@ -203,9 +203,7 @@ export function SkillPicker({ open, anchor, picked, mentionQuery, onPick, onClos
             }}
           />
         </label>
-      ) : (
-        <div className="skill-picker-mention">@{mentionQuery}</div>
-      )}
+      ) : null}
       <div className="skill-picker-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'mine'} className={tab === 'mine' ? 'active' : ''} onClick={() => setTab('mine')}>
           我的技能

@@ -31,6 +31,28 @@ const MAX_DISPLAY_NAME = 20;
 const MAX_DESCRIPTION = 120;
 const MAX_SKILL_LINES = 500;
 
+function clipDisplayName(name: string): string {
+  return Array.from(name.trim()).slice(0, MAX_DISPLAY_NAME).join('');
+}
+
+const CREATE_VERB_RE = /^(?:帮我|请|我想|我要)?(?:开发|做|创建|生成|设计|搭建|实现|写)(?:一个|一款|个)?/;
+
+/** 从应用名/需求描述里推一个像样的 SkillHub 展示名（用户可改，不再直接拿被截断的应用名）。 */
+export function suggestDisplayName(appName: string, description: string): string {
+  const strip = (s: string) =>
+    s
+      .replace(CREATE_VERB_RE, '')
+      .replace(/(?:的)?(?:技能|skill|工具|助手|应用|页面|网站)$/i, '')
+      .replace(/[\s，,。.：:；;！!？?、]+$/, '')
+      .trim();
+  const fromApp = strip(appName);
+  const firstClause = (description || '').split(/[，,。.；;：:\n]/)[0] || '';
+  const fromDesc = strip(firstClause.replace(/^(?:用于|帮助|支持|可以|可|能够|适合)/, '').replace(/(?:定时或手动|定时|手动|自动|按需)/g, ''));
+  const preferDesc = CREATE_VERB_RE.test(appName) || Array.from(fromApp).length < 4;
+  const picked = (preferDesc && fromDesc ? fromDesc : fromApp) || fromDesc || appName;
+  return clipDisplayName(picked);
+}
+
 function isJunkPath(rel: string): boolean {
   const segs = rel.replace(/\\/g, '/').split('/');
   if (segs.slice(0, -1).some((s) => JUNK_DIRS.has(s.toLowerCase()))) return true;
@@ -109,12 +131,15 @@ interface Props {
 export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
   const [versionId, setVersionId] = useState(app.currentVersion?.id ?? versions[0]?.id ?? '');
   const [displayName, setDisplayName] = useState(app.name);
+  const [nameTouched, setNameTouched] = useState(false);
   const [visibility, setVisibility] = useState<PublishVisibility>('private');
   const [scope, setScope] = useState('');
   const [changelog, setChangelog] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [scanInfo, setScanInfo] = useState('');
+  const [scanBusy, setScanBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const keyRef = useRef<{ sig: string; key: string } | null>(null);
 
@@ -136,6 +161,12 @@ export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
   });
   const meta = useMemo(() => (skillFile.data !== undefined ? parseSkillFrontmatter(skillFile.data) : null), [skillFile.data]);
   const loading = files.isLoading || (!!skillPath && skillFile.isLoading);
+  // SKILL.md 读出来后给一个专业一点的默认名称，用户手动改过就不再覆盖
+  useEffect(() => {
+    if (nameTouched || !meta) return;
+    const suggested = suggestDisplayName(app.name, meta.description);
+    if (suggested) setDisplayName(suggested);
+  }, [meta, nameTouched, app.name]);
 
   const trimmedDisplay = displayName.trim();
   const displayLen = [...trimmedDisplay].length;
@@ -204,6 +235,22 @@ export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
     }
   };
 
+  const refreshScan = async () => {
+    if (scanBusy) return;
+    setScanBusy(true);
+    setScanInfo('');
+    try {
+      const rows = await api.skillhubRefreshPublications(app.id);
+      const row = rows[0];
+      if (!row) setScanInfo('还没有发布记录，先提交一次发布再看检测状态。');
+      else setScanInfo(`最近提交 ${row.skillVersion || ''}：审核「${row.reviewStatus || '未知'}」 · ${row.scanStatusText || 'SkillHub 未返回扫描状态'}`);
+    } catch (err) {
+      setScanInfo(errorMessage(err));
+    } finally {
+      setScanBusy(false);
+    }
+  };
+
   if (result)
     return (
       <Modal title="发布到 SkillHub" overline="SKILLHUB" onClose={onClose} className="skillhub-modal">
@@ -264,7 +311,10 @@ export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
           type="text"
           value={displayName}
           placeholder="例：t11 - 储位告警查询（厂区/业务域/系统 - 场景用途）"
-          onChange={(e) => setDisplayName(e.target.value)}
+          onChange={(e) => {
+            setNameTouched(true);
+            setDisplayName(e.target.value);
+          }}
         />
       </div>
 
@@ -386,9 +436,16 @@ export function SkillhubModal({ app, versions, onDownload, onClose }: Props) {
         </p>
       ) : null}
       {error ? (
-        <p className="inline-error" role="alert">
-          {error}
-        </p>
+        <div className="inline-error" role="alert">
+          <p>{error}</p>
+          <p className="muted-note">
+            可以点下面按钮拉取 SkillHub 最近一次提交的审核/扫描状态；SkillHub 目前只返回状态码，没有逐条检测报告。
+          </p>
+          <button type="button" className="subtle-button" disabled={scanBusy} onClick={() => void refreshScan()}>
+            {scanBusy ? '查询中…' : '查询 SkillHub 检测状态'}
+          </button>
+          {scanInfo ? <p className="muted-note">{scanInfo}</p> : null}
+        </div>
       ) : null}
       {app.skillhub?.lastPublishedAt ? (
         <p className="muted-note">

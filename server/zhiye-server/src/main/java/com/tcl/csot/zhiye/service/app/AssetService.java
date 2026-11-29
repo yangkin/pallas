@@ -1,6 +1,7 @@
 package com.tcl.csot.zhiye.service.app;
 
 import com.tcl.csot.zhiye.exception.ApiException;
+import com.tcl.csot.zhiye.util.EncryptedDocs;
 import com.tcl.csot.zhiye.util.Ids;
 import com.tcl.csot.zhiye.config.ZhiyeProperties;
 import com.tcl.csot.zhiye.storage.ObjectStore;
@@ -44,10 +45,17 @@ public class AssetService {
         if (lower.endsWith(".svg")) mime = "image/svg+xml";
         String id = Ids.newId("as");
         String key = "assets/" + ws + "/" + id;
-        store.put(key, file.getBytes());
+        byte[] data = file.getBytes();
+        store.put(key, data);
         jdbc.sql("insert into asset (id, workspace_id, object_key, mime, size, name) values (?,?,?,?,?,?)")
                 .params(id, ws, key, mime, file.getSize(), name).update();
-        return jdbc.sql("select * from asset where id = ?").param(id).query((rs, i) -> views.asset(rs)).single();
+        Map<String, Object> view = jdbc.sql("select * from asset where id = ?").param(id).query((rs, i) -> views.asset(rs)).single();
+        // 公司文档加密系统（TSD）包过的文件，问答无法提取正文，先在上传结果里告诉前端
+        if (EncryptedDocs.isEncryptedContainer(data)) {
+            view.put("encrypted", true);
+            view.put("encryptedHint", EncryptedDocs.encryptedHint(name));
+        }
+        return view;
     }
 
     public List<Map<String, Object>> list(String ws) {

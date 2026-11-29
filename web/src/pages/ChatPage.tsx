@@ -164,32 +164,6 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultId, id, model]);
 
-  // 拆分 messages/meta 与 sources 的水合依赖：避免中途增删 AGW 数据源更新缓存时覆盖掉本地刚发出的最新消息
-  useEffect(() => {
-    if (!data?.messages) return;
-    setMessages(data.messages.filter((m) => m.role !== 'system').map((m) => ({
-      ...m,
-      builtApp: m.role === 'assistant' && /\[\[build(?::[^\]]*)?\]\]/.test(m.content),
-      content: m.role === 'assistant' ? stripBuildMarker(m.content) : m.content,
-    })));
-  }, [data?.messages, id]);
-
-  useEffect(() => {
-    if (!data) return;
-    setTitle(data.title || '新会话');
-    if (!initial) {
-      if (data.type) setType(data.type);
-      if (data.model) setModel(data.model);
-      if (data.mode) setMode(data.mode);
-      if (data.assets) setAttachments(data.assets);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data?.title, data?.type, data?.model, data?.mode, data?.assets, initial]);
-
-  useEffect(() => {
-    if (data?.sources) setSources(data.sources);
-  }, [data?.sources]);
-
   useEffect(() => {
     initialStarted.current = false;
     action.current = null;
@@ -214,6 +188,18 @@ export function ChatPage() {
     composer.dismissPasteNotice();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // 拆分 messages/meta 与 sources 的水合依赖：避免中途增删 AGW 数据源更新缓存时覆盖掉本地刚发出的最新消息
+  useEffect(() => {
+    if (!data?.messages) return;
+    setMessages(data.messages.filter((m) => m.role !== 'system').map((m) => ({
+      ...m,
+      builtApp: m.role === 'assistant' && /\[\[build(?::[^\]]*)?\]\]/.test(m.content),
+      content: m.role === 'assistant' ? stripBuildMarker(m.content) : m.content,
+    })));
+  }, [data?.messages, id]);
+
+
 
   useEffect(() => {
     if (!id) return;
@@ -692,8 +678,6 @@ export function ChatPage() {
                   attachedCount={attachments.length + composer.pending.length}
                   maxAttachments={MAX_ATTACHMENTS}
                   onUploadFiles={composer.uploadBatch}
-                  pickedSourceIds={sources.map((s) => s.id)}
-                  onPickSource={(s) => void changeSources(sources.some((x) => x.id === s.id) ? sources : [...sources, { id: s.id, name: s.name }])}
                 />
                 <ModelModeButton models={models} modes={modes} model={model} mode={mode} onModel={(m) => { modelTouched.current = true; setModel(m); }} onMode={setMode} />
                 <button ref={skillBtn} type="button" className="skill-button" aria-label="选择技能" aria-expanded={picker !== null} onClick={() => setPicker(picker ? null : { via: 'button' })}>
