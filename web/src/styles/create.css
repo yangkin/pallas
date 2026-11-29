@@ -668,7 +668,20 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 .history-group-rows .version-actions .text-button:hover:not(:disabled){background:#f1ecfa;color:#5234a8}
 .history-group-rows .version-actions .icon-button{width:30px;height:30px;border-radius:7px;color:#7a7191}
 .history-group-rows .version-actions .icon-button:hover{background:#f1ecfa;color:#5234a8}
-.history-group-rows .version-actions .icon-button.is-starred{color:#d4841c;background:#fff7eb}
+.history-group-rows .version-actions .icon-button.is-starred{color:#d97706;background:#fef3c7}
+.history-group-rows .version-actions .icon-button.bookmark:hover{color:#d97706;background:#fffbeb}
+.history-group-rows .version-actions .icon-button.bookmark.is-starred:hover{background:#fde68a}
+
+/* 全站收藏星标统一醒目样式（应用卡片、历史版本、工作台版本卡与筛选 Tab） */
+.star-button,.bookmark,.studio-main .version-card .bookmark{width:28px;height:28px;border-radius:7px;color:#8e859e;transition:color .16s ease,background .16s ease,transform .16s ease}
+.star-button .icon,.bookmark .icon,.studio-main .version-card .bookmark .icon{width:16px;height:16px;stroke-width:1.85}
+.star-button:hover:not(:disabled),.bookmark:hover:not(:disabled),.studio-main .version-card .bookmark:hover:not(:disabled){color:#d97706;background:#fffbeb;transform:scale(1.06)}
+.star-button:hover:not(:disabled) svg,.bookmark:hover:not(:disabled) svg,.studio-main .version-card .bookmark:hover:not(:disabled) svg{stroke:#d97706}
+.is-starred,.star-button.is-starred,.bookmark.is-starred,.studio-main .version-card .bookmark.is-starred{color:#d97706!important;background:#fef3c7}
+.is-starred:hover:not(:disabled),.star-button.is-starred:hover:not(:disabled),.bookmark.is-starred:hover:not(:disabled),.studio-main .version-card .bookmark.is-starred:hover:not(:disabled){background:#fde68a}
+.is-starred svg,.star-button.is-starred svg,.bookmark.is-starred svg,.studio-main .version-card .bookmark.is-starred svg{fill:#f59e0b!important;stroke:#d97706!important;stroke-width:1.85}
+.filter-tabs button.fav-tab .icon{width:14px;height:14px;color:#d97706;stroke:#d97706;stroke-width:1.85}
+.filter-tabs button.fav-tab.active .icon{fill:#f59e0b;stroke:#d97706}
 
 @media (max-width:860px){
   .history-stats-bar{grid-template-columns:repeat(3,minmax(0,1fr))}

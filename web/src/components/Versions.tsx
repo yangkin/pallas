@@ -110,7 +110,7 @@ export function VersionRow({ appId, appName, version: v, compact, onOpenApp, onP
           aria-pressed={fav}
           onClick={() => void toggle()}
         >
-          <Icon name="book" />
+          <Icon name="star" />
         </button>
         <button type="button" className="icon-button" aria-label={`给 V${v.number} 写备注`} title="备注" onClick={() => setNoteOpen(true)}>
           <Icon name="edit" />

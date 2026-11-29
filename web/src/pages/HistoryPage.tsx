@@ -156,8 +156,8 @@ export function HistoryPage() {
       <div className="collection-toolbar history-toolbar-card">
         <div className="filter-tabs">
           {(['全部版本', '会话记录', '已收藏', '线上版本', '最近删除'] as Filter[]).map((f) => (
-            <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
-              {f === '已收藏' ? <Icon name="book" /> : null}
+            <button key={f} className={`${filter === f ? 'active' : ''} ${f === '已收藏' ? 'fav-tab' : ''}`.trim()} onClick={() => setFilter(f)}>
+              {f === '已收藏' ? <Icon name="star" /> : null}
               {f}
             </button>
           ))}

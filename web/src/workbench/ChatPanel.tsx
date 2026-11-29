@@ -1876,7 +1876,7 @@ function CompletionCard({
             disabled={!v}
             onClick={() => void toggleFav()}
           >
-            <Icon name="book" />
+            <Icon name="star" />
           </button>
         </div>
         <div className="version-card-actions">

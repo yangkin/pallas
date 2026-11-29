@@ -103,7 +103,7 @@ export function AppsPage() {
       <div className="collection-toolbar">
         <div className="filter-tabs">
           {(['全部', ...APP_TYPES, '已收藏'] as Filter[]).map((x) => (
-            <button key={x} className={filter === x ? 'active' : ''} onClick={() => setFilter(x)}>
+            <button key={x} className={`${filter === x ? 'active' : ''} ${x === '已收藏' ? 'fav-tab' : ''}`.trim()} onClick={() => setFilter(x)}>
               {x === '已收藏' ? <Icon name="star" /> : null}
               {x}
             </button>
