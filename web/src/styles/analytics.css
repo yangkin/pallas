@@ -14,7 +14,7 @@
   border-radius: 0;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid #ece8f3;
+  border-bottom: 1px solid #e8eef4;
   box-shadow: none;
 }
 
@@ -33,21 +33,21 @@
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: #5b556b;
+  color: #4d5c70;
   text-decoration: none;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
 .xa-anchor-pill:hover {
-  background: #f3f1f8;
-  color: #1f1c29;
+  background: #f1f5f9;
+  color: #121b2d;
 }
 
 .xa-anchor-pill i {
   font-style: normal;
   font-size: 11px;
   font-weight: 600;
-  color: #8b839e;
+  color: #7e8da3;
   background: transparent;
   padding: 0;
   border-radius: 0;
@@ -56,7 +56,7 @@
 
 .xa-anchor-meta {
   font-size: 12px;
-  color: #7c758e;
+  color: #6e7e94;
   font-variant-numeric: tabular-nums;
 }
 
@@ -87,7 +87,7 @@
   padding: 0;
   border-radius: 0;
   background: transparent;
-  color: #8c84a1;
+  color: #808fa5;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.2px;
@@ -99,13 +99,13 @@
   margin: 0;
   font-size: 15.5px;
   font-weight: 600;
-  color: #18181b;
+  color: #0d1324;
   letter-spacing: -0.2px;
 }
 
 .xa-section-sub {
   font-size: 12px;
-  color: #6b657c;
+  color: #5d6d83;
 }
 
 .xa-section-right {
@@ -956,7 +956,7 @@
   font-size: 10.5px;
   font-weight: 600;
   background: #eef2ff;
-  color: #3730a3;
+  color: #1e42b6;
   white-space: nowrap;
 }
 
@@ -1053,19 +1053,19 @@
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
-  border: 1px solid #e7e4ef;
+  border: 1px solid #e4e9f1;
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
 }
 
 .xa-anchor-pill.active {
-  background: #f1eef9;
-  color: #4f359e;
+  background: #eff4f8;
+  color: #1e42b6;
   font-weight: 600;
 }
 
 .xa-anchor-pill.active i {
   background: transparent;
-  color: #5b3db5;
+  color: #1e46c1;
 }
 
 .xa-anchor-right {
@@ -1089,9 +1089,9 @@
 }
 
 .xa-top-btn:hover {
-  border-color: #d4c8ef;
-  background: #f5f2fc;
-  color: #4f359e;
+  border-color: #b4d6fe;
+  background: #f3f7fa;
+  color: #1e42b6;
 }
 
 /* 3. 日历热力图 & 桑基图实时浮层 Tooltip */
@@ -1211,14 +1211,14 @@
 }
 
 .xa-dock-btn.primary {
-  border-color: #2563eb;
-  background: #2563eb;
+  border-color: #0f172a;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
   color: #ffffff;
 }
 
 .xa-dock-btn.primary:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
+  background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+  border-color: #1e293b;
   color: #ffffff;
 }
 

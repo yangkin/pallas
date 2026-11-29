@@ -23,7 +23,7 @@ export interface BarItem {
   color?: string;
 }
 
-export const CHART_PALETTE = ['#7953dc', '#2f9e8f', '#d9822b', '#c7527c', '#4a7bd0', '#7a8298', '#9b6fd6', '#56a36e'];
+export const CHART_PALETTE = ['#2563eb', '#0d9488', '#d97706', '#e11d48', '#0284c7', '#475569', '#0f172a', '#16a34a'];
 
 export function fmtNum(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString('zh-CN');
@@ -64,7 +64,7 @@ export function MultiTrendChart({
   kind,
   primaryLabel,
   secondaryLabel,
-  primaryColor = '#7953dc',
+  primaryColor = '#2563eb',
   secondaryColor = '#2f9e8f',
   unit = '',
 }: {
@@ -146,15 +146,15 @@ export function MultiTrendChart({
         <svg width={width} height={H} role="img" aria-label={`${primaryLabel}趋势，共 ${n} 天，峰值 ${fmtNum(max)}`} onMouseLeave={() => setActive(null)}>
           {ticks.map((t) => (
             <g key={t}>
-              <line x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} stroke="#ece9f4" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '3 3'} shapeRendering="crispEdges" />
-              <text x={PAD.left - 10} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill="#6c667d" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              <line x1={PAD.left} x2={width - PAD.right} y1={y(t)} y2={y(t)} stroke="#e2e8f0" strokeWidth={1} strokeDasharray={t === 0 ? undefined : '3 3'} shapeRendering="crispEdges" />
+              <text x={PAD.left - 10} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill="#64748b" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {fmtCompact(t)}
               </text>
             </g>
           ))}
           {data.map((d, i) =>
             i % every === 0 ? (
-              <text key={d.date} x={x(i)} y={H - 8} textAnchor="middle" fontSize={11} fill="#6c667d">
+              <text key={d.date} x={x(i)} y={H - 8} textAnchor="middle" fontSize={11} fill="#64748b">
                 {mmdd(d.date)}
               </text>
             ) : null,
@@ -169,7 +169,7 @@ export function MultiTrendChart({
               {n === 1 ? <circle cx={x(0)} cy={y(data[0].primary)} r={4.5} fill={primaryColor} /> : null}
               {active !== null ? (
                 <>
-                  <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={base} stroke="#8f8c9c" strokeWidth={1} shapeRendering="crispEdges" />
+                  <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={base} stroke="#94a3b8" strokeWidth={1} shapeRendering="crispEdges" />
                   <circle cx={x(active)} cy={y(data[active].primary)} r={4.5} fill="#fff" stroke={primaryColor} strokeWidth={2.2} />
                   {hasSecondary ? (
                     <circle cx={x(active)} cy={y(data[active].secondary ?? 0)} r={4} fill="#fff" stroke={secondaryColor} strokeWidth={2} />
@@ -328,7 +328,7 @@ export function DonutChart({
   return (
     <div className="dash-donut-wrap">
       <svg className="dash-donut" viewBox="0 0 124 124" role="img" aria-label={`${centerLabel} ${fmtNum(total)}`}>
-        <circle cx="62" cy="62" r={r} fill="none" stroke="#f1eff6" strokeWidth="16" />
+        <circle cx="62" cy="62" r={r} fill="none" stroke="#f1f5f9" strokeWidth="16" />
         {slices
           .filter((s) => s.value > 0)
           .map((s) => {
@@ -355,10 +355,10 @@ export function DonutChart({
               />
             );
           })}
-        <text x="62" y="57" textAnchor="middle" fontSize="11" fill="#5e586e">
+        <text x="62" y="57" textAnchor="middle" fontSize="11" fill="#475569">
           {activeSlice ? activeSlice.label.slice(0, 6) : centerLabel}
         </text>
-        <text x="62" y="74" textAnchor="middle" fontSize="15" fontWeight="600" fill="#1f1c29" style={{ fontVariantNumeric: 'tabular-nums' }}>
+        <text x="62" y="74" textAnchor="middle" fontSize="15" fontWeight="600" fill="#0f172a" style={{ fontVariantNumeric: 'tabular-nums' }}>
           {fmtCompact(activeSlice ? activeSlice.value : total)}
         </text>
       </svg>
@@ -455,7 +455,7 @@ export function SegmentedStrip({ segments }: { segments: { key: string; label: s
 }
 
 /** 迷你趋势线（嵌入 KPI 卡片底部，提供直观走势）。 */
-export function Sparkline({ values, color = '#7953dc' }: { values: number[]; color?: string }) {
+export function Sparkline({ values, color = '#2563eb' }: { values: number[]; color?: string }) {
   const pts = values.length > 1 ? values : [0, values[0] ?? 0];
   const w = 120;
   const h = 28;

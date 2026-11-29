@@ -14,11 +14,11 @@ interface Palette {
 /** 方案 A：统一纯净画布 + 按 5 种应用形态收敛语义色（仅深色大屏提示词使用真实深曜石画布，彻底消除彩虹杂乱感） */
 const TYPE_PALETTES: Record<SceneTemplate['type'], Palette> = {
   日常开发: {
-    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(109, 77, 224, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #faf9fe 58%, #f4f1fb 100%)',
-    accent: '#6d4de0',
-    accentSoft: '#f2edff',
-    ink: '#1f1936',
-    orb: '#8b6cf6',
+    mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(2, 132, 199, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #f8fcff 58%, #f0f9ff 100%)',
+    accent: '#0284c7',
+    accentSoft: '#e0f2fe',
+    ink: '#0f172a',
+    orb: '#0ea5e9',
   },
   全栈应用: {
     mesh: 'radial-gradient(88% 72% at 96% 0%, rgba(37, 99, 235, 0.10), transparent 62%), linear-gradient(168deg, #ffffff 0%, #f8faff 58%, #f0f5ff 100%)',
@@ -51,11 +51,11 @@ const TYPE_PALETTES: Record<SceneTemplate['type'], Palette> = {
 };
 
 const DARK_SCREEN_PALETTE: Palette = {
-  mesh: 'radial-gradient(92% 74% at 94% 4%, rgba(56, 189, 248, 0.22), transparent 58%), radial-gradient(75% 70% at 6% 96%, rgba(99, 102, 241, 0.20), transparent 60%), linear-gradient(160deg, #0b1120 0%, #141c33 56%, #0f172a 100%)',
+  mesh: 'radial-gradient(92% 74% at 94% 4%, rgba(56, 189, 248, 0.22), transparent 58%), radial-gradient(75% 70% at 6% 96%, rgba(37, 99, 235, 0.22), transparent 60%), linear-gradient(160deg, #0b1120 0%, #141c33 56%, #0f172a 100%)',
   accent: '#38bdf8',
   accentSoft: 'rgba(56, 189, 248, 0.16)',
   ink: '#f8fafc',
-  orb: '#818cf8',
+  orb: '#3b82f6',
   dark: true,
 };
 
@@ -178,11 +178,11 @@ function renderMiniUi(t: SceneTemplate, p: Palette): ReactNode {
         <div className="st-scatter">
           <div className="st-mini-head"><span>项目价值 × 风险象限</span><b>14 项在研</b></div>
           <svg viewBox="0 0 150 38" className="st-svg-36">
-            <line x1="75" y1="2" x2="75" y2="36" stroke="#e2dcf2" strokeDasharray="2 2" />
-            <line x1="4" y1="19" x2="146" y2="19" stroke="#e2dcf2" strokeDasharray="2 2" />
-            <circle cx="28" cy="11" r="6" fill="#7c3aed" opacity="0.72" />
+            <line x1="75" y1="2" x2="75" y2="36" stroke="#e2e8f0" strokeDasharray="2 2" />
+            <line x1="4" y1="19" x2="146" y2="19" stroke="#e2e8f0" strokeDasharray="2 2" />
+            <circle cx="28" cy="11" r="6" fill="#2563eb" opacity="0.78" />
             <circle cx="52" cy="25" r="4.5" fill="#10b981" opacity="0.75" />
-            <circle cx="104" cy="12" r="7" fill="#6366f1" opacity="0.8" />
+            <circle cx="104" cy="12" r="7" fill="#0f172a" opacity="0.82" />
             <circle cx="126" cy="16" r="4" fill="#f59e0b" opacity="0.8" />
             <circle cx="96" cy="28" r="5" fill="#ec4899" opacity="0.7" />
             <circle cx="134" cy="29" r="3.5" fill="#ef4444" opacity="0.75" />

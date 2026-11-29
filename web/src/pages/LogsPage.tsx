@@ -1348,7 +1348,7 @@ function TaskDiagnosticPane({
                   onChange={(v) => setRunnerTail(Number(v))}
                 />
                 {runnerLog?.exists ? (
-                  <span style={{ fontSize: 12, color: '#6b647d' }}>
+                  <span style={{ fontSize: 12, color: '#64748b' }}>
                     匹配 {fmtNum(runnerLog.matchedLines)} / {fmtNum(runnerLog.totalLines)} 行 · {fmtBytes(runnerLog.sizeBytes)}
                   </span>
                 ) : null}
@@ -2158,7 +2158,7 @@ function FunctionLogsView() {
             </button>
           </div>
           <div className="logs-filter-right">
-            <span style={{ fontSize: 12, color: '#6b647d' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
+            <span style={{ fontSize: 12, color: '#64748b' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
             <button type="button" className="dash-action-btn" onClick={() => void fnQ.refetch()} disabled={fnQ.isFetching}>
               <Icon name="refresh" className={fnQ.isFetching ? 'spinning' : ''} />
               <span>刷新</span>
@@ -2195,7 +2195,7 @@ function FunctionLogsView() {
                       <td className="dash-nowrap">{fmtDateTime(item.createdAt)}</td>
                       <td>
                         <b>{item.appName}</b>
-                        <div style={{ fontSize: 11, color: '#7c7491' }}>{item.ownerName || item.workspaceId || item.appId}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>{item.ownerName || item.workspaceId || item.appId}</div>
                       </td>
                       <td className="logs-mono">{item.name}</td>
                       <td className="logs-mono">{item.caller || '—'}</td>
@@ -2326,7 +2326,7 @@ function SourceCallsView() {
             </button>
           </div>
           <div className="logs-filter-right">
-            <span style={{ fontSize: 12, color: '#6b647d' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
+            <span style={{ fontSize: 12, color: '#64748b' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
             <button type="button" className="dash-action-btn" onClick={() => void srcQ.refetch()} disabled={srcQ.isFetching}>
               <Icon name="refresh" className={srcQ.isFetching ? 'spinning' : ''} />
               <span>刷新</span>
@@ -2362,7 +2362,7 @@ function SourceCallsView() {
                     <td className="dash-nowrap">{fmtDateTime(item.createdAt)}</td>
                     <td>
                       <b>{item.sourceName}</b>
-                      <div className="logs-mono" style={{ fontSize: 11, color: '#7c7491' }}>
+                      <div className="logs-mono" style={{ fontSize: 11, color: '#64748b' }}>
                         {item.method} · {item.sourceKey}
                       </div>
                     </td>
@@ -2778,7 +2778,7 @@ function SchemasView() {
             </button>
           </div>
           <div className="logs-filter-right">
-            <span style={{ fontSize: 12, color: '#6b647d' }}>
+            <span style={{ fontSize: 12, color: '#64748b' }}>
               已建 Schema {fmtNum(schemas.length)} 个 · 变更日志 {fmtNum(data?.total ?? 0)} 条
             </span>
             <button type="button" className="dash-action-btn" onClick={() => void schemaQ.refetch()} disabled={schemaQ.isFetching}>
@@ -2823,7 +2823,7 @@ function SchemasView() {
                       <td className="dash-nowrap">{fmtDateTime(item.createdAt)}</td>
                       <td>
                         <b>{item.appName || item.appId || '—'}</b>
-                        <div style={{ fontSize: 11, color: '#7c7491' }}>{item.ownerName || item.workspaceId || '—'}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>{item.ownerName || item.workspaceId || '—'}</div>
                       </td>
                       <td><span className="dash-tag">{item.action}</span></td>
                       <td><span className={`logs-status ${item.ok ? 'ok' : 'err'}`}>{item.ok ? '成功' : '失败'}</span></td>
@@ -2883,7 +2883,7 @@ function SchemasView() {
                     <td className="logs-mono"><b>{s.schemaName}</b></td>
                     <td>
                       <b>{s.appName}</b>
-                      <div style={{ fontSize: 11, color: '#7c7491' }}>{s.ownerName || s.workspaceId || s.appId}</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>{s.ownerName || s.workspaceId || s.appId}</div>
                     </td>
                     <td><span className={`logs-status ${s.status === 'on' ? 'ok' : 'muted'}`}>{s.status === 'on' ? '已启用' : '已关闭'}</span></td>
                     <td>{fmtNum(s.tableCount)}</td>
@@ -3029,7 +3029,7 @@ function PlatformEventsView() {
             ) : null}
           </div>
           <div className="logs-filter-right">
-            <span style={{ fontSize: 12, color: '#6b647d' }}>当前显示 {fmtNum(items.length)} / {fmtNum(data?.total ?? 0)} 条</span>
+            <span style={{ fontSize: 12, color: '#64748b' }}>当前显示 {fmtNum(items.length)} / {fmtNum(data?.total ?? 0)} 条</span>
             <button type="button" className="dash-action-btn" onClick={() => void evQ.refetch()} disabled={evQ.isFetching}>
               <Icon name="refresh" className={evQ.isFetching ? 'spinning' : ''} />
               <span>刷新</span>
@@ -3300,7 +3300,7 @@ function SandboxLogsView() {
             </button>
           </div>
           <div className="logs-filter-right">
-            <span style={{ fontSize: 12, color: '#6b647d' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
+            <span style={{ fontSize: 12, color: '#64748b' }}>共 {fmtNum(data?.total ?? 0)} 条</span>
             <button type="button" className="dash-action-btn" onClick={() => void sbxQ.refetch()} disabled={sbxQ.isFetching}>
               <Icon name="refresh" className={sbxQ.isFetching ? 'spinning' : ''} />
               <span>刷新</span>
@@ -3342,7 +3342,7 @@ function SandboxLogsView() {
                     <td className="dash-nowrap">{fmtDateTime(sb.createdAt)}</td>
                     <td>
                       <div className="logs-mono"><b>{sb.sandboxId}</b></div>
-                      <div style={{ fontSize: 11, color: '#7c7491' }}>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>
                         {sb.provider} · {sb.externalRef || '—'}
                       </div>
                     </td>
@@ -3352,7 +3352,7 @@ function SandboxLogsView() {
                           {sb.taskId}
                         </button>
                       ) : '—'}
-                      <div style={{ fontSize: 11, color: '#7c7491' }}>{sb.appName || sb.appId || '—'}</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>{sb.appName || sb.appId || '—'}</div>
                     </td>
                     <td>
                       <span className={`logs-status ${sb.state === 'failed' ? 'err' : sb.state === 'active' || sb.state === 'creating' ? 'run' : 'ok'}`}>
@@ -3361,15 +3361,15 @@ function SandboxLogsView() {
                     </td>
                     <td className="dash-nowrap">
                       <div>启 {sb.startupMs != null ? `${sb.startupMs}ms` : '—'}</div>
-                      <small style={{ color: '#7c7491' }}>共 {sb.durationSeconds != null ? `${sb.durationSeconds}s` : '—'}</small>
+                      <small style={{ color: '#64748b' }}>共 {sb.durationSeconds != null ? `${sb.durationSeconds}s` : '—'}</small>
                     </td>
                     <td>
                       <div className="logs-mono" style={{ fontSize: 11 }}>{sb.ownerInstance}</div>
-                      <div style={{ fontSize: 11, color: '#7c7491' }}>{sb.ownerName || sb.workspaceId || '—'}</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>{sb.ownerName || sb.workspaceId || '—'}</div>
                     </td>
                     <td>
                       <div>{sb.destroyReason || '—'}</div>
-                      {sb.destroyedBy ? <small style={{ color: '#7c7491' }}>操作人: {sb.destroyedBy}</small> : null}
+                      {sb.destroyedBy ? <small style={{ color: '#64748b' }}>操作人: {sb.destroyedBy}</small> : null}
                     </td>
                   </tr>
                 ))}

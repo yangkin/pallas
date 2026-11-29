@@ -39,12 +39,12 @@ export function Thumbnail({
     const rt = (app.service?.runtime || (app.framework || '').split(/[\s+]/)[0] || 'code').toUpperCase();
     const svcStatus = app.service?.status;
     return (
-      <div className={`thumbnail ${s} thumb-imported ${isSvc ? 'is-service' : ''}`}>
+      <div className={`thumbnail ink thumb-imported ${isSvc ? 'is-service' : ''}`}>
         <div className="mini-browser">
           <i />
           <i />
           <i />
-          <span>{isSvc ? 'ZHIYE SERVICE HOSTING' : 'IMPORTED WITH ZHIYE'}</span>
+          <span>{isSvc ? 'PALLAS SERVICE HOSTING' : 'IMPORTED WITH PALLAS'}</span>
         </div>
         <div className="code-project-thumb">
           <div className="code-thumb-card">
@@ -81,7 +81,7 @@ export function Thumbnail({
         <i />
         <i />
         <i />
-        <span>MADE WITH ZHIYE</span>
+        <span>MADE WITH PALLAS</span>
       </div>
       {t === 'todo' ? (
         <div className="mini-todo">

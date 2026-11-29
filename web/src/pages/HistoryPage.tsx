@@ -316,12 +316,12 @@ export function HistoryPage() {
 function HistoryStats() {
   const { data } = useQuery({ queryKey: ['history-summary'], queryFn: () => api.historySummary() });
   if (!data) return null;
-  const items: { label: string; value: number; icon: IconName; tone: 'violet' | 'indigo' | 'teal' | 'amber' | 'rose' }[] = [
+  const items: { label: string; value: number; icon: IconName; tone: 'violet' | 'indigo' | 'teal' | 'amber' | 'slate' }[] = [
     { label: '累计版本', value: data.versions, icon: 'history', tone: 'violet' },
     { label: '在用应用', value: data.apps, icon: 'grid', tone: 'indigo' },
     { label: '已发布站点', value: data.published, icon: 'globe', tone: 'teal' },
     { label: '已启云服务', value: data.cloudEnabled, icon: 'cloud', tone: 'amber' },
-    { label: '累计访问 PV', value: data.pageViews, icon: 'chart', tone: 'rose' },
+    { label: '累计访问 PV', value: data.pageViews, icon: 'chart', tone: 'slate' },
   ];
   return (
     <div className="history-stats-bar">

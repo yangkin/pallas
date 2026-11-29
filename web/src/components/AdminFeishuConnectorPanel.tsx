@@ -278,7 +278,7 @@ export function AdminFeishuConnectorPanel() {
             </div>
           </div>
 
-          <details style={{ borderRadius: 8, border: '1px solid var(--line, #e2e8f0)', padding: '8px 12px', background: 'var(--bg-subtle, #faf9fc)' }}>
+          <details style={{ borderRadius: 8, border: '1px solid var(--line, #e2e8f0)', padding: '8px 12px', background: 'var(--bg-subtle, #f8fafc)' }}>
             <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 500, color: 'var(--muted)' }}>
               管理员指令调试（验证事件回调与审批卡片链路）
             </summary>

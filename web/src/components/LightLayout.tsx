@@ -244,7 +244,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
         </details>
       ) : null}
 
-      <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid #ece7f5' }}>
+      <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid #e2e8f0' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <label className="field-label" style={{ margin: 0 }}>
             个人工作空间记忆（{items.length} / {maxItems}）
@@ -279,12 +279,12 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
             padding: '10px 13px',
             marginBottom: 12,
             borderRadius: 11,
-            border: autoLearnEnabled ? '1px solid #dfd3fa' : '1px solid #ece7f5',
-            background: autoLearnEnabled ? '#faf7ff' : '#f9f8fc',
+            border: autoLearnEnabled ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
+            background: autoLearnEnabled ? '#f8fbff' : '#f8fafc',
           }}
         >
           <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, color: '#241c36' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, color: '#0f172a' }}>
               <span>自动从聊天中学习并记住</span>
               <span
                 style={{
@@ -292,8 +292,8 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
                   fontWeight: 600,
                   padding: '1px 7px',
                   borderRadius: 999,
-                  background: autoLearnEnabled ? '#ede5ff' : '#ece9f3',
-                  color: autoLearnEnabled ? '#6d28d9' : '#7b7390',
+                  background: autoLearnEnabled ? '#dbeafe' : '#f1f5f9',
+                  color: autoLearnEnabled ? '#1d4ed8' : '#64748b',
                 }}
               >
                 {autoLearnEnabled ? '已开启' : '已关闭'}
@@ -318,7 +318,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
               padding: 2,
               flexShrink: 0,
               cursor: memBusy ? 'not-allowed' : 'pointer',
-              background: autoLearnEnabled ? '#7953dc' : '#d6d0e4',
+              background: autoLearnEnabled ? '#0f172a' : '#cbd5e1',
               display: 'flex',
               alignItems: 'center',
               justifyContent: autoLearnEnabled ? 'flex-end' : 'flex-start',
@@ -371,7 +371,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
             记住
           </button>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: -6, marginBottom: 10, fontSize: 11.5, color: memInput.length >= 240 ? '#b91c1c' : '#857d99' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: -6, marginBottom: 10, fontSize: 11.5, color: memInput.length >= 240 ? '#b91c1c' : '#64748b' }}>
           <span>{memInput.length >= 240 ? '已达单条 240 字上限，超长内容会自动截断。' : '建议简洁录入固定偏好或厂区/业务背景，回车即可保存。'}</span>
           <span style={{ fontVariantNumeric: 'tabular-nums' }}>{memInput.length} / 240</span>
         </div>
@@ -379,7 +379,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
         {memLoading ? (
           <p className="muted-note">正在加载个人记忆…</p>
         ) : items.length === 0 ? (
-          <p className="muted-note" style={{ background: '#faf8fe', padding: '10px 12px', borderRadius: 10 }}>
+          <p className="muted-note" style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 10 }}>
             {autoLearnEnabled
               ? '还没有个人记忆。你可以在上方手动录入，或在正常聊天中提到你的厂区、偏好风格与常用技术栈，系统会自动提炼并展示在这里。'
               : '还没有个人记忆（自动从聊天学习已关闭）。你可以在上方手动录入，或开启上方开关让系统从聊天中自动沉淀。'}
@@ -395,8 +395,8 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
                   gap: 8,
                   padding: '8px 10px',
                   borderRadius: 10,
-                  border: '1px solid #ece7f5',
-                  background: m.enabled ? '#fff' : '#f8f7fb',
+                  border: '1px solid #e2e8f0',
+                  background: m.enabled ? '#fff' : '#f8fafc',
                   opacity: m.enabled ? 1 : 0.65,
                 }}
               >
@@ -405,21 +405,21 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
                     fontSize: 11,
                     padding: '2px 7px',
                     borderRadius: 999,
-                    background: '#f2ecff',
-                    color: '#5f43b2',
+                    background: '#eff6ff',
+                    color: '#1d4ed8',
                     whiteSpace: 'nowrap',
                   }}
                 >
                   {m.categoryLabel}
                 </span>
-                <span style={{ flex: 1, fontSize: 13, color: '#2b233b', wordBreak: 'break-word' }}>{m.content}</span>
+                <span style={{ flex: 1, fontSize: 13, color: '#0f172a', wordBreak: 'break-word' }}>{m.content}</span>
                 <span
                   style={{
                     fontSize: 11,
                     padding: '1px 7px',
                     borderRadius: 999,
-                    background: m.source === 'auto' ? '#f0fdfa' : '#f4f2f8',
-                    color: m.source === 'auto' ? '#0f766e' : '#7b7390',
+                    background: m.source === 'auto' ? '#f0fdfa' : '#f1f5f9',
+                    color: m.source === 'auto' ? '#0f766e' : '#64748b',
                     whiteSpace: 'nowrap',
                   }}
                 >

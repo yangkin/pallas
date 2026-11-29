@@ -120,9 +120,9 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
         )}
 
         {activeTableMeta ? (
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #efecf7' }}>
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #e2e8f0' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 10 }}>
-              <div style={{ fontSize: 12.5, color: '#3c3550' }}>
+              <div style={{ fontSize: 12.5, color: '#334155' }}>
                 <b>{activeTableMeta.name}</b> 表结构（{activeTableMeta.columns.length} 列）与只读数据预览（前 50 行）
               </div>
               <button type="button" className="subtle-button" style={{ height: 28, fontSize: 12, padding: '0 10px' }} disabled={previewBusy} onClick={() => void loadPreview(activeTableMeta.name)}>
@@ -131,7 +131,7 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
               {activeTableMeta.columns.map((col) => (
-                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#f5f2fc', color: '#4c3a8a', border: '1px solid #e6dff7', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                   {col.name} <em style={{ fontStyle: 'normal', opacity: 0.7 }}>{col.type}{col.nullable ? '' : ' NOT NULL'}</em>
                 </span>
               ))}
@@ -197,9 +197,9 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
               fontSize: 12.5,
               padding: 12,
               borderRadius: 10,
-              border: '1px solid #dfd9ef',
+              border: '1px solid #cbd5e1',
               background: '#ffffff',
-              color: '#1f1b2e',
+              color: '#0f172a',
               resize: 'vertical',
               outline: 'none',
             }}

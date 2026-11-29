@@ -195,7 +195,7 @@ export function AdminMcpPanel() {
 
       {audits.length > 0 ? (
         <details style={{ marginTop: 12 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 12, color: '#6b6380' }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12, color: '#64748b' }}>
             最近 MCP 调用审计（{audits.length} 条）
           </summary>
           <div className="dash-table-wrap" style={{ marginTop: 8 }}>

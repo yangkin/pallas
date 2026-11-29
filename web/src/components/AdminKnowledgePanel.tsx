@@ -168,7 +168,7 @@ export function AdminKnowledgePanel() {
       {editing ? (
         <div className="gov-kb-editor">
           <div className="gov-kb-editor-head">
-            <b style={{ fontSize: 14, color: '#1d1830' }}>
+            <b style={{ fontSize: 14, color: '#0f172a' }}>
               {editing.id ? `编辑知识条目：${editing.title}` : '新增知识条目'}
             </b>
             <button type="button" className="subtle-button" onClick={() => setEditing(null)}>
@@ -253,7 +253,7 @@ export function AdminKnowledgePanel() {
                 style={{
                   width: '100%',
                   borderRadius: 10,
-                  border: '1px solid #dfd8ee',
+                  border: '1px solid #cbd5e1',
                   padding: 12,
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                   fontSize: 12.5,
@@ -268,13 +268,13 @@ export function AdminKnowledgePanel() {
               <div
                 className="gov-kb-preview-box"
                 dangerouslySetInnerHTML={{
-                  __html: previewHtml || '<p style="color:#9a92ad">在左侧输入 Markdown 内容后，此处实时渲染预览效果…</p>',
+                  __html: previewHtml || '<p style="color:#94a3b8">在左侧输入 Markdown 内容后，此处实时渲染预览效果…</p>',
                 }}
               />
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-            <div style={{ display: 'flex', gap: 18, fontSize: 13, color: '#39324d' }}>
+            <div style={{ display: 'flex', gap: 18, fontSize: 13, color: '#334155' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input
                   type="checkbox"

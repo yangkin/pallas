@@ -371,7 +371,7 @@ export function DashboardPage() {
         return {
           primaryLabel: '页面浏览量 (PV)',
           secondaryLabel: undefined,
-          primaryColor: '#7953dc',
+          primaryColor: '#2563eb',
           unit: ' 次',
           points: daily.map<SeriesPoint>((d) => ({ date: d.date, primary: d.pv })),
         };
@@ -379,7 +379,7 @@ export function DashboardPage() {
         return {
           primaryLabel: '新建应用数',
           secondaryLabel: '活跃工作空间',
-          primaryColor: '#7953dc',
+          primaryColor: '#2563eb',
           secondaryColor: '#2f9e8f',
           unit: '',
           points: daily.map<SeriesPoint>((d) => ({ date: d.date, primary: d.appsCreated, secondary: d.activeWorkspaces })),
@@ -388,7 +388,7 @@ export function DashboardPage() {
         return {
           primaryLabel: '生成版本数',
           secondaryLabel: '发布部署数',
-          primaryColor: '#7953dc',
+          primaryColor: '#2563eb',
           secondaryColor: '#d9822b',
           unit: ' 次',
           points: daily.map<SeriesPoint>((d) => ({ date: d.date, primary: d.versions, secondary: d.deployments })),
@@ -397,7 +397,7 @@ export function DashboardPage() {
         return {
           primaryLabel: '对话消息数',
           secondaryLabel: undefined,
-          primaryColor: '#9b6fd6',
+          primaryColor: '#0284c7',
           unit: ' 条',
           points: daily.map<SeriesPoint>((d) => ({ date: d.date, primary: d.messages })),
         };
@@ -700,7 +700,7 @@ export function DashboardPage() {
                 title="活跃空间与用户"
                 value={fmtNum(data.overview.workspacesActiveRange)}
                 unit={`活跃 / ${fmtNum(data.overview.workspacesProductive)} 有产出（共 ${fmtNum(data.overview.workspacesTotal)}）`}
-                accent="#5b5fc7"
+                accent="#0f172a"
                 delta={range === 'all' ? null : calcDelta(data.overview.workspacesActiveRange, data.overview.workspacesPrevRange ?? 0)}
                 spark={daily.map((d) => d.activeWorkspaces)}
                 details={[
@@ -726,7 +726,7 @@ export function DashboardPage() {
                 title="任务执行"
                 value={fmtNum(data.overview.tasksTotal)}
                 unit={`成功率 ${data.overview.taskSuccessRate}%`}
-                accent="#6366f1"
+                accent="#2563eb"
                 delta={range === 'all' ? null : calcDelta(data.overview.tasksRange, data.overview.tasksPrevRange)}
                 spark={daily.map((d) => d.tasksTotal)}
                 details={[
@@ -751,7 +751,7 @@ export function DashboardPage() {
                 title="站点访问量 (PV)"
                 value={fmtCompact(data.overview.pvTotal)}
                 unit={`今日 ${fmtNum(data.overview.pvToday)} · 昨日 ${fmtNum(data.overview.pvYesterday)}`}
-                accent="#6d54c7"
+                accent="#1d4ed8"
                 delta={range === 'all' ? null : calcDelta(data.overview.pvRange, data.overview.pvPrevRange)}
                 spark={daily.map((d) => d.pv)}
                 details={[
@@ -844,7 +844,7 @@ export function DashboardPage() {
                       series={[
                         { key: 'tasksSucceeded', label: '成功任务', color: '#2563eb' },
                         { key: 'appsCreated', label: '新建应用', color: '#10b981' },
-                        { key: 'deployments', label: '发布部署', color: '#8b5cf6' },
+                        { key: 'deployments', label: '发布部署', color: '#0284c7' },
                         { key: 'tasksFailed', label: '失败任务', color: '#ef4444' },
                       ]}
                     />
@@ -1627,8 +1627,8 @@ export function DashboardPage() {
                     segments={[
                       { key: 'ok', label: '成功', value: data.overview.tasksSucceeded, color: '#2f9e8f' },
                       { key: 'fail', label: '失败', value: data.overview.tasksFailed, color: '#d0465c' },
-                      { key: 'cancel', label: '已取消', value: data.overview.tasksCancelled, color: '#8f8c9c' },
-                      { key: 'active', label: '执行/排队中', value: data.overview.tasksActive, color: '#7953dc' },
+                      { key: 'cancel', label: '已取消', value: data.overview.tasksCancelled, color: '#94a3b8' },
+                      { key: 'active', label: '执行/排队中', value: data.overview.tasksActive, color: '#2563eb' },
                     ]}
                   />
                   <div className="dash-mini-stats compact-4">
@@ -2193,7 +2193,7 @@ export function DashboardPage() {
                     <h4>会话消息构成</h4>
                     <SegmentedStrip
                       segments={[
-                        { key: 'c-user', label: '用户提问', value: data.interactions.conversations.userMessages, color: '#7953dc' },
+                        { key: 'c-user', label: '用户提问', value: data.interactions.conversations.userMessages, color: '#2563eb' },
                         { key: 'c-ai', label: 'AI 回复', value: data.interactions.conversations.assistantMessages, color: '#2f9e8f' },
                       ]}
                     />
@@ -2205,7 +2205,7 @@ export function DashboardPage() {
                         label="会话 → 应用转化"
                         valueText={`${data.interactions.conversations.convertedToApp} / ${data.interactions.conversations.total}`}
                         pct={data.interactions.conversations.conversionRate}
-                        color="#7953dc"
+                        color="#2563eb"
                       />
                       <RateMetricBar
                         label="AI 深度思考占比"
@@ -2239,8 +2239,8 @@ export function DashboardPage() {
                     <SegmentedStrip
                       segments={[
                         { key: 'w-user', label: '用户指令', value: data.interactions.workbench.userMessages, color: '#4c7be8' },
-                        { key: 'w-ai', label: 'AI 响应', value: data.interactions.workbench.assistantMessages, color: '#7953dc' },
-                        { key: 'w-sys', label: '系统提示', value: data.interactions.workbench.systemMessages, color: '#9c94b3' },
+                        { key: 'w-ai', label: 'AI 响应', value: data.interactions.workbench.assistantMessages, color: '#2563eb' },
+                        { key: 'w-sys', label: '系统提示', value: data.interactions.workbench.systemMessages, color: '#64748b' },
                       ]}
                     />
                   </div>
@@ -2252,7 +2252,7 @@ export function DashboardPage() {
                       items={[
                         { key: 'wb-el', label: '定点元素修改', value: data.interactions.workbench.elementContextMessages, color: '#4c7be8' },
                         { key: 'wb-help', label: 'Pallas 智能问答提问', value: data.interactions.help.userQuestions, color: '#2f9e8f' },
-                        { key: 'wb-skill', label: '消息挂载技能', value: data.interactions.workbench.skillAttachedMessages, color: '#7953dc' },
+                        { key: 'wb-skill', label: '消息挂载技能', value: data.interactions.workbench.skillAttachedMessages, color: '#2563eb' },
                         { key: 'wb-asset', label: '消息挂载素材附件', value: data.interactions.workbench.assetAttachedMessages, color: '#e28743' },
                       ].filter((x) => x.value > 0)}
                     />
@@ -2392,7 +2392,7 @@ export function DashboardPage() {
                           ? Math.round((data.ecosystem.platformCommunity.totalLikes / data.ecosystem.platformCommunity.totalViews) * 1000) / 10
                           : 0
                       }
-                      color="#7953dc"
+                      color="#2563eb"
                     />
                   </div>
                   {data.ecosystem.platformCommunity.topWorks.length === 0 ? (

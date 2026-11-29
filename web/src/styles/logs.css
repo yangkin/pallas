@@ -12,14 +12,14 @@
 
 .logs-filter-bar {
   background: #fff;
-  border: 1px solid #eae6f2;
+  border: 1px solid #e7ecf3;
   border-radius: 12px;
   padding: 10px 12px;
   margin-bottom: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 2px 10px #31235305;
+  box-shadow: 0 2px 10px #28344705;
 }
 
 .logs-filter-row {
@@ -53,8 +53,8 @@
   height: 34px;
   padding: 0 11px;
   border-radius: 8px;
-  border: 1px solid #e4dfee;
-  background: #faf9fc;
+  border: 1px solid #e0e7ef;
+  background: #f7f9fc;
   min-width: 240px;
   flex: 1;
   max-width: 420px;
@@ -62,14 +62,14 @@
 
 .logs-search-box:focus-within {
   background: #fff;
-  border-color: #7953dc;
-  box-shadow: 0 0 0 3px #7953dc18;
+  border-color: #2665ec;
+  box-shadow: 0 0 0 3px #2665ec18;
 }
 
 .logs-search-box .icon {
   width: 14px;
   height: 14px;
-  color: #8c849f;
+  color: #7f8ea4;
   flex: none;
 }
 
@@ -78,14 +78,14 @@
   background: transparent;
   outline: none;
   font-size: 12px;
-  color: #1f1c29;
+  color: #121b2d;
   width: 100%;
   min-width: 0;
 }
 
 .logs-search-clear {
   padding: 2px;
-  color: #938aa8;
+  color: #8796ac;
   display: inline-flex;
   align-items: center;
 }
@@ -99,10 +99,10 @@
   height: 34px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid #e4dfee;
+  border: 1px solid #e0e7ef;
   background: #fff;
   font-size: 12px;
-  color: #3d3650;
+  color: #364458;
 }
 
 .logs-chip-row {
@@ -119,23 +119,23 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid #e7e2f0;
-  background: #faf9fc;
-  color: #4f4863;
+  border: 1px solid #e3e9f1;
+  background: #f7f9fc;
+  color: #445266;
   font-size: 12px;
   font-weight: 500;
   transition: all 0.15s ease;
 }
 
 .logs-chip:hover {
-  border-color: #c8b8eb;
-  color: #5b3db5;
+  border-color: #9fcbfd;
+  color: #1e46c1;
 }
 
 .logs-chip.active {
-  background: #ece4fb;
-  border-color: #b89ef0;
-  color: #5b3db5;
+  background: #e0edfe;
+  border-color: #89bffc;
+  color: #1e46c1;
   font-weight: 600;
 }
 
@@ -187,7 +187,7 @@
 
 .logs-list-pane {
   background: #fff;
-  border: 1px solid #eae6f2;
+  border: 1px solid #e7ecf3;
   border-radius: 12px;
   overflow: hidden;
   display: flex;
@@ -198,13 +198,13 @@
 
 .logs-list-head {
   padding: 10px 12px;
-  border-bottom: 1px solid #f0ecf6;
+  border-bottom: 1px solid #edf1f6;
   display: flex;
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
-  color: #5e586e;
-  background: #fcfbfe;
+  color: #505f74;
+  background: #fafcfd;
 }
 
 .logs-list-scroll {
@@ -221,7 +221,7 @@
   text-align: left;
   padding: 10px 11px;
   border-radius: 10px;
-  border: 1px solid #eeeaf5;
+  border: 1px solid #ebf0f5;
   background: #fff;
   display: flex;
   flex-direction: column;
@@ -230,14 +230,14 @@
 }
 
 .logs-task-card:hover {
-  border-color: #cab9ed;
-  background: #faf8fe;
+  border-color: #a2cdfd;
+  background: #f8fafc;
 }
 
 .logs-task-card.selected {
-  border-color: #7953dc;
-  background: #f5f0fd;
-  box-shadow: 0 2px 10px #7953dc14;
+  border-color: #2665ec;
+  background: #f3f6fa;
+  box-shadow: 0 2px 10px #2665ec14;
 }
 
 .logs-task-card.failed:not(.selected) {
@@ -245,7 +245,7 @@
 }
 
 .logs-task-card.active-run:not(.selected) {
-  border-left: 3px solid #7953dc;
+  border-left: 3px solid #2665ec;
 }
 
 .logs-card-top {
@@ -258,7 +258,7 @@
 .logs-card-title {
   font-size: 13px;
   font-weight: 600;
-  color: #1f1c29;
+  color: #121b2d;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -272,12 +272,12 @@
   gap: 6px;
   flex-wrap: wrap;
   font-size: 11px;
-  color: #6b647d;
+  color: #5d6d83;
 }
 
 .logs-card-prompt {
   font-size: 12px;
-  color: #4a4459;
+  color: #3f4d61;
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -305,19 +305,19 @@
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #7c7491;
+  color: #6f7f95;
   margin-top: 2px;
 }
 
 .logs-pager {
   padding: 8px 12px;
-  border-top: 1px solid #f0ecf6;
+  border-top: 1px solid #edf1f6;
   display: flex;
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
-  color: #5e586e;
-  background: #fcfbfe;
+  color: #505f74;
+  background: #fafcfd;
 }
 
 .logs-pager-btns {
@@ -329,10 +329,10 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 6px;
-  border: 1px solid #e4dfee;
+  border: 1px solid #e0e7ef;
   background: #fff;
   font-size: 12px;
-  color: #3d3650;
+  color: #364458;
 }
 
 .logs-pager-btns button:disabled {
@@ -364,13 +364,13 @@
 }
 
 .logs-status.run {
-  background: #ece4fb;
-  color: #5b3db5;
+  background: #e0edfe;
+  color: #1e46c1;
 }
 
 .logs-status.muted {
-  background: #f1eff6;
-  color: #5c5570;
+  background: #eef3f7;
+  color: #505e73;
 }
 
 .logs-live-dot {
@@ -394,8 +394,8 @@
   border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
-  background: #f3f0fa;
-  color: #5c4b8a;
+  background: #f1f5f9;
+  color: #1e43b8;
 }
 
 .logs-mini-badge.err {
@@ -410,7 +410,7 @@
 /* 右侧排查详情工作区 */
 .logs-detail-pane {
   background: #fff;
-  border: 1px solid #eae6f2;
+  border: 1px solid #e7ecf3;
   border-radius: 12px;
   min-height: 520px;
   display: flex;
@@ -420,8 +420,8 @@
 
 .logs-detail-head {
   padding: 16px 18px 14px;
-  border-bottom: 1px solid #f0ecf6;
-  background: linear-gradient(180deg, #fcfbfe 0%, #fff 100%);
+  border-bottom: 1px solid #edf1f6;
+  background: linear-gradient(180deg, #fafcfd 0%, #fff 100%);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -439,7 +439,7 @@
   margin: 0;
   font-size: 18px;
   font-weight: 600;
-  color: #1f1c29;
+  color: #121b2d;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -460,8 +460,8 @@
 }
 
 .logs-meta-item {
-  background: #f8f7fc;
-  border: 1px solid #ede9f5;
+  background: #f6f9fb;
+  border: 1px solid #eaeff5;
   border-radius: 8px;
   padding: 7px 10px;
   display: flex;
@@ -472,12 +472,12 @@
 
 .logs-meta-item span {
   font-size: 11px;
-  color: #6d6580;
+  color: #5f6f85;
 }
 
 .logs-meta-item b {
   font-size: 12px;
-  color: #1f1c29;
+  color: #121b2d;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -490,7 +490,7 @@
   gap: 4px;
   padding: 0;
   font-size: 12px;
-  color: #5b3db5;
+  color: #1e46c1;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -531,19 +531,19 @@
 }
 
 .logs-prompt-box {
-  background: #faf9fd;
-  border: 1px solid #ebe6f4;
+  background: #f8fafc;
+  border: 1px solid #e8edf3;
   border-radius: 9px;
   padding: 9px 12px;
   font-size: 12px;
-  color: #363046;
+  color: #283447;
   line-height: 1.55;
 }
 
 .logs-prompt-box summary {
   cursor: pointer;
   font-weight: 600;
-  color: #5b3db5;
+  color: #1e46c1;
   user-select: none;
 }
 
@@ -559,15 +559,15 @@
   flex-wrap: wrap;
   gap: 4px;
   padding: 6px 14px 0;
-  border-bottom: 1px solid #eae6f2;
-  background: #fcfbfe;
+  border-bottom: 1px solid #e7ecf3;
+  background: #fafcfd;
 }
 
 .logs-subtabs button {
   padding: 8px 10px 10px;
   font-size: 12px;
   font-weight: 500;
-  color: #655d79;
+  color: #58677d;
   border-bottom: 2px solid transparent;
   white-space: nowrap;
   display: inline-flex;
@@ -576,18 +576,18 @@
 }
 
 .logs-subtabs button:hover {
-  color: #5b3db5;
+  color: #1e46c1;
 }
 
 .logs-subtabs button.active {
-  color: #5b3db5;
+  color: #1e46c1;
   font-weight: 600;
-  border-bottom-color: #7953dc;
+  border-bottom-color: #2665ec;
 }
 
 .logs-subtabs button small {
-  background: #efeaf8;
-  color: #5b3db5;
+  background: #edf1f6;
+  color: #1e46c1;
   border-radius: 999px;
   padding: 1px 6px;
   font-size: 11px;
@@ -619,7 +619,7 @@
 }
 
 .logs-ev-card {
-  border: 1px solid #ece8f3;
+  border: 1px solid #e8eef4;
   border-radius: 9px;
   background: #fff;
   overflow: hidden;
@@ -632,8 +632,8 @@
 }
 
 .logs-ev-card.is-log {
-  border-color: #e2e0ec;
-  background: #fbfafd;
+  border-color: #e0e6ef;
+  background: #f9fafc;
 }
 
 .logs-ev-head {
@@ -656,7 +656,7 @@
 .logs-ev-seq {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
-  color: #847b99;
+  color: #77879d;
   flex: none;
 }
 
@@ -678,11 +678,11 @@
 .logs-ev-type.verify { background: #ecfdf5; color: #047857; }
 .logs-ev-type.thinking { background: #f3f4f6; color: #4b5563; }
 .logs-ev-type.status { background: #f1f5f9; color: #475569; }
-.logs-ev-type.finished { background: #eef2ff; color: #4338ca; }
+.logs-ev-type.finished { background: #eef2ff; color: #1d4cd1; }
 .logs-ev-type.err { background: #fef2f2; color: #b91c1c; }
 
 .logs-ev-summary {
-  color: #1f1c29;
+  color: #121b2d;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -695,21 +695,21 @@
   gap: 8px;
   flex: none;
   font-size: 11px;
-  color: #7c7491;
+  color: #6f7f95;
 }
 
 .logs-ev-toggle {
   font-size: 11px;
-  color: #5b3db5;
+  color: #1e46c1;
   padding: 2px 7px;
   border-radius: 5px;
-  background: #f4f0fc;
+  background: #f2f6fa;
 }
 
 .logs-ev-body {
-  border-top: 1px solid #f0ecf6;
+  border-top: 1px solid #edf1f6;
   padding: 9px 11px;
-  background: #faf9fd;
+  background: #f8fafc;
 }
 
 .logs-pre {
@@ -719,17 +719,17 @@
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
-  color: #242031;
+  color: #172133;
   max-height: 420px;
   overflow: auto;
 }
 
 /* 终端风格日志视图（Runner / 服务端日志 / 命令输出） */
 .logs-terminal {
-  background: #161522;
-  color: #e4e1f2;
+  background: #0d1526;
+  color: #e4e9f1;
   border-radius: 10px;
-  border: 1px solid #2b2840;
+  border: 1px solid #222d3f;
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
@@ -749,7 +749,7 @@
 }
 
 .logs-term-line:hover {
-  background: #211f32;
+  background: #172133;
 }
 
 .logs-term-line.is-err {
@@ -769,7 +769,7 @@
 .logs-term-no {
   width: 44px;
   text-align: right;
-  color: #6b6587;
+  color: #627289;
   user-select: none;
   flex: none;
 }
@@ -782,7 +782,7 @@
 }
 
 .logs-term-inline {
-  background: #161522;
+  background: #0d1526;
   color: #d7f2df;
   border-radius: 8px;
   padding: 8px 12px;
@@ -804,7 +804,7 @@
 
 .logs-verify-item {
   border-radius: 8px;
-  border: 1px solid #e7e3f0;
+  border: 1px solid #e4e9f1;
   background: #fff;
   padding: 7px 10px;
   font-size: 12px;
@@ -834,8 +834,8 @@
 }
 
 .logs-json-block {
-  background: #f8f7fc;
-  border: 1px solid #e8e3f2;
+  background: #f6f9fb;
+  border: 1px solid #e5eaf2;
   border-radius: 9px;
   padding: 10px 12px;
 }
@@ -843,13 +843,13 @@
 .logs-json-block h4 {
   margin: 0 0 8px;
   font-size: 12px;
-  color: #4f4863;
+  color: #445266;
 }
 
 .logs-info-banner {
-  background: #f5f2fd;
-  border: 1px solid #e1d7f7;
-  color: #463280;
+  background: #f4f7fa;
+  border: 1px solid #cde3fe;
+  color: #1e3c97;
   border-radius: 10px;
   padding: 10px 14px;
   font-size: 12px;
@@ -862,9 +862,9 @@
   gap: 4px;
   padding: 5px 10px;
   border-radius: 7px;
-  border: 1px solid #dfd8ee;
-  background: #faf8ff;
-  color: #5d43ad;
+  border: 1px solid #dde4ed;
+  background: #f9fafc;
+  color: #1e45bf;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -910,8 +910,8 @@
 /* Trace 阶段耗时瀑布图 */
 .logs-waterfall-card {
   margin-top: 10px;
-  background: #faf9fd;
-  border: 1px solid #e8e3f3;
+  background: #f8fafc;
+  border: 1px solid #e5ebf2;
   border-radius: 10px;
   padding: 10px 12px;
   display: flex;
@@ -936,12 +936,12 @@
 
 .logs-wf-title b {
   font-size: 12px;
-  color: #252034;
+  color: #192235;
 }
 
 .logs-wf-title span {
   font-size: 11.5px;
-  color: #6b647d;
+  color: #5d6d83;
   font-variant-numeric: tabular-nums;
 }
 
@@ -959,16 +959,16 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid #e4def0;
+  border: 1px solid #e1e7ef;
   background: #ffffff;
   font-size: 11.5px;
-  color: #4b445e;
+  color: #414f63;
   cursor: pointer;
 }
 
 .logs-wf-pill:hover {
-  border-color: #7953dc;
-  color: #4c3399;
+  border-color: #2665ec;
+  color: #1e40af;
 }
 
 .logs-wf-pill em.err {
@@ -982,7 +982,7 @@
   height: 8px;
   border-radius: 999px;
   overflow: hidden;
-  background: #ede9f6;
+  background: #ebf0f5;
   gap: 2px;
 }
 
@@ -995,7 +995,7 @@
 }
 
 .logs-wf-seg.work {
-  background: #7953dc;
+  background: #2665ec;
 }
 
 .logs-wf-seg.work.err {
@@ -1011,7 +1011,7 @@
 
 .logs-sbx-summary > div {
   background: #fff;
-  border: 1px solid #eae6f2;
+  border: 1px solid #e7ecf3;
   border-radius: 10px;
   padding: 10px 12px;
   display: flex;
@@ -1021,12 +1021,12 @@
 
 .logs-sbx-summary > div > span {
   font-size: 11.5px;
-  color: #6b647d;
+  color: #5d6d83;
 }
 
 .logs-sbx-summary > div > b {
   font-size: 18px;
-  color: #1f1c29;
+  color: #121b2d;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1054,7 +1054,7 @@
 
 mark.logs-hl {
   background: #ffd452;
-  color: #1a1426;
+  color: #0e1628;
   padding: 0 2px;
   border-radius: 3px;
   font-weight: 600;
@@ -1089,8 +1089,8 @@ mark.logs-hl {
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
-  background: #f3effa;
-  border: 1px solid #e6def5;
+  background: #f1f5f9;
+  border: 1px solid #d3e6fe;
   align-self: flex-start;
   flex-wrap: wrap;
 }
@@ -1101,7 +1101,7 @@ mark.logs-hl {
   border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
-  color: #5b5370;
+  color: #4f5d72;
   background: transparent;
   display: inline-flex;
   align-items: center;
@@ -1109,14 +1109,14 @@ mark.logs-hl {
 }
 
 .logs-segment-bar button:hover {
-  color: #4f359e;
+  color: #1e42b6;
 }
 
 .logs-segment-bar button.active {
   background: #ffffff;
-  color: #4f359e;
+  color: #1e42b6;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(45, 31, 84, 0.08);
+  box-shadow: 0 1px 3px rgba(39, 51, 70, 0.08);
 }
 
 /* ==========================================================================
@@ -1129,16 +1129,16 @@ mark.logs-hl {
   gap: 0;
   align-items: stretch;
   background: #ffffff;
-  border: 1px solid #e6e1f2;
+  border: 1px solid #e4e9f1;
   border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 2px 14px rgba(45, 31, 84, 0.03);
+  box-shadow: 0 2px 14px rgba(39, 51, 70, 0.03);
 }
 
 .logs-list-pane {
-  background: #fbfafe;
+  background: #fafbfd;
   border: 0;
-  border-right: 1px solid #ebe6f4;
+  border-right: 1px solid #e8edf3;
   border-radius: 0;
   max-height: calc(100vh - 210px);
   min-height: 580px;
@@ -1146,8 +1146,8 @@ mark.logs-hl {
 
 .logs-list-head {
   padding: 10px 14px;
-  border-bottom: 1px solid #ede9f6;
-  background: #f7f5fc;
+  border-bottom: 1px solid #ebf0f5;
+  background: #f5f8fb;
   font-weight: 500;
 }
 
@@ -1158,7 +1158,7 @@ mark.logs-hl {
 
 .logs-task-card {
   border: 0;
-  border-bottom: 1px solid #efecf7;
+  border-bottom: 1px solid #edf2f7;
   border-left: 3px solid transparent;
   border-radius: 0;
   background: transparent;
@@ -1168,15 +1168,15 @@ mark.logs-hl {
 }
 
 .logs-task-card:hover {
-  border-color: #efecf7;
-  border-left-color: #cbbaf0;
-  background: #f5f2fc;
+  border-color: #edf2f7;
+  border-left-color: #a6cffd;
+  background: #f3f7fa;
 }
 
 .logs-task-card.selected {
-  border-color: #efecf7;
-  border-left-color: #724cd6;
-  background: #f0ebfc;
+  border-color: #edf2f7;
+  border-left-color: #235de5;
+  background: #e7f1ff;
   box-shadow: none;
 }
 
@@ -1185,7 +1185,7 @@ mark.logs-hl {
 }
 
 .logs-task-card.active-run:not(.selected) {
-  border-left-color: #724cd6;
+  border-left-color: #235de5;
 }
 
 .logs-card-err {
@@ -1209,7 +1209,7 @@ mark.logs-hl {
 .logs-detail-head {
   padding: 16px 20px 12px;
   gap: 10px;
-  border-bottom: 1px solid #f0ecf7;
+  border-bottom: 1px solid #edf2f7;
 }
 
 .logs-meta-strip {
@@ -1222,7 +1222,7 @@ mark.logs-hl {
   background: transparent;
   border: none;
   font-size: 12px;
-  color: #5b546e;
+  color: #4e5d72;
 }
 
 .logs-error-banner {
@@ -1234,10 +1234,10 @@ mark.logs-hl {
 }
 
 .logs-waterfall-card {
-  background: #faf9fd;
+  background: #f8fafc;
   border: 0;
-  border-top: 1px solid #f0ecf7;
-  border-bottom: 1px solid #f0ecf7;
+  border-top: 1px solid #edf2f7;
+  border-bottom: 1px solid #edf2f7;
   border-radius: 8px;
   padding: 9px 12px;
 }
@@ -1245,7 +1245,7 @@ mark.logs-hl {
 .logs-prompt-box {
   background: transparent;
   border: none;
-  border-top: 1px solid #f0ecf7;
+  border-top: 1px solid #edf2f7;
   border-radius: 0;
   padding: 7px 2px 0;
 }
@@ -1255,7 +1255,7 @@ mark.logs-hl {
   display: flex;
   flex-direction: column;
   gap: 0;
-  border: 1px solid #ebe6f4;
+  border: 1px solid #e8edf3;
   border-radius: 10px;
   overflow: hidden;
   background: #ffffff;
@@ -1263,7 +1263,7 @@ mark.logs-hl {
 
 .logs-ev-card {
   border: 0;
-  border-bottom: 1px solid #f1eef8;
+  border-bottom: 1px solid #eff3f8;
   border-left: 3px solid transparent;
   border-radius: 0;
   background: #ffffff;
@@ -1275,8 +1275,8 @@ mark.logs-hl {
 }
 
 .logs-ev-card:hover {
-  border-color: #f1eef8;
-  background: #fbfafe;
+  border-color: #eff3f8;
+  background: #fafbfd;
 }
 
 .logs-ev-card.is-err {
@@ -1287,8 +1287,8 @@ mark.logs-hl {
 .logs-event-list > .ui-pager {
   padding: 10px 14px;
   margin-top: 0;
-  border-top: 1px solid #ece8f5;
-  background: #fcfbfe;
+  border-top: 1px solid #eaeff5;
+  background: #fafcfd;
 }
 
 @media (max-width: 1040px) {
@@ -1297,19 +1297,19 @@ mark.logs-hl {
   }
   .logs-list-pane {
     border-right: 0;
-    border-bottom: 1px solid #ebe6f4;
+    border-bottom: 1px solid #e8edf3;
     max-height: 360px;
     min-height: 0;
   }
 }
 
 .logs-meta-strip b {
-  color: #1f1c29;
+  color: #121b2d;
   font-weight: 600;
 }
 
 .logs-meta-sep {
-  color: #c2bad3;
+  color: #bec9d7;
 }
 
 .logs-error-banner pre {
@@ -1331,7 +1331,7 @@ mark.logs-hl {
   gap: 8px;
   margin-top: 6px;
   font-size: 12px;
-  color: #5e586e;
+  color: #505f74;
 }
 
 .logs-offline-list {
