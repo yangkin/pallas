@@ -110,7 +110,7 @@ export function Pet({ onClick, size = 120, bubble = '嗨～有问题就点我', 
         if (pose === 'greet') return;
         greet();
       }}
-      aria-label={sleeping ? '小织在睡觉' : '小织：点我了解怎么使用 Pallas（可以拖动）'}
+      aria-label={sleeping ? 'Pallas 在睡觉' : 'Pallas：点我了解怎么使用 Pallas（可以拖动）'}
       title="点我聊聊怎么用，也可以拖到别处"
     >
       <span className="pet-bubble" aria-hidden="true">{bubble}</span>

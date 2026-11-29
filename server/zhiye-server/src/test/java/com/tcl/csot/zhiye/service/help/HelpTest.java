@@ -87,7 +87,7 @@ class HelpTest extends IntegrationTest {
         Sse s = send(c, id, Map.of("content", "怎么开始创造一个应用？我想做一个良率看板给同事用"));
         assertThat(s.status()).isEqualTo(200);
         assertThat(s.of("user")).hasSize(1);
-        assertThat(s.text()).isEqualTo("你好，我是小织"); // 推理内容不输出
+        assertThat(s.text()).isEqualTo("你好，我是 Pallas"); // 推理内容不输出
         assertThat(s.of("error")).isEmpty();
         JsonNode done = s.of("done").get(0);
         assertThat(done.path("status").asText()).isEqualTo("done");
@@ -100,7 +100,9 @@ class HelpTest extends IntegrationTest {
         assertThat(up.path("stream").asBoolean()).isTrue();
         assertThat(up.path("max_tokens").asInt()).isEqualTo(1500);
         assertThat(up.path("messages").get(0).path("role").asText()).isEqualTo("system");
-        assertThat(up.path("messages").get(0).path("content").asText()).contains("小织").contains("开发skill").contains("50 MB");
+        assertThat(up.path("messages").get(0).path("content").asText())
+                .contains("Pallas").contains("开发skill").contains("50 MB")
+                .doesNotContain("小织").doesNotContain("织页");
 
         // 标题 = 第一条消息前 20 个字
         JsonNode list = c.ok(c.get("/api/help/conversations"));
@@ -112,7 +114,7 @@ class HelpTest extends IntegrationTest {
         assertThat(msgs.get(0).path("role").asText()).isEqualTo("user");
         assertThat(msgs.get(1).path("role").asText()).isEqualTo("assistant");
         assertThat(msgs.get(1).path("id").asText()).isEqualTo(msgId);
-        assertThat(msgs.get(1).path("content").asText()).isEqualTo("你好，我是小织");
+        assertThat(msgs.get(1).path("content").asText()).isEqualTo("你好，我是 Pallas");
         assertThat(msgs.get(1).path("status").asText()).isEqualTo("done");
 
         // 第二轮带上下文 + 图片
@@ -152,7 +154,7 @@ class HelpTest extends IntegrationTest {
         Sse s = send(c, id, Map.of("content", "[fail] 你好"));
         assertThat(s.status()).isEqualTo(200);
         assertThat(s.of("done")).isEmpty();
-        assertThat(s.of("error").get(0).path("message").asText()).isEqualTo("小织暂时没连上，请稍后再试");
+        assertThat(s.of("error").get(0).path("message").asText()).isEqualTo("Pallas 暂时没连上，请稍后再试");
         // 用户消息保留，失败的回答不保存
         JsonNode msgs = c.ok(c.get("/api/help/conversations/" + id + "/messages"));
         assertThat(msgs.size()).isEqualTo(1);

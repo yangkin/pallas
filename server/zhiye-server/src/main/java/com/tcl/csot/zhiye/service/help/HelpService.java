@@ -44,7 +44,7 @@ public class HelpService {
     public static final int TITLE_CHARS = 20;
     /** 最近几条消息里的图片会带给模型（更早的只保留文字说明） */
     static final int IMAGE_WINDOW = 4;
-    public static final String UPSTREAM_ERROR = "小织暂时没连上，请稍后再试";
+    public static final String UPSTREAM_ERROR = "Pallas 暂时没连上，请稍后再试";
 
     private final HelpRepository repo;
     private final JdbcClient jdbc;
@@ -185,7 +185,7 @@ public class HelpService {
     private void checkRate(String ws) {
         Instant dayStart = LocalDate.now(ZONE).atStartOfDay(ZONE).toInstant();
         if (repo.userMessagesSince(ws, dayStart) >= DAILY_LIMIT)
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "今天已经问了 " + DAILY_LIMIT + " 个问题啦，小织要休息一下，明天再来吧");
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "今天已经问了 " + DAILY_LIMIT + " 个问题啦，Pallas 要休息一下，明天再来吧");
     }
 
     // ---------- 发送消息 ----------
@@ -195,7 +195,7 @@ public class HelpService {
         String c = content(rawContent, true);
         List<String> ids = assetIds(ws, rawAssetIds);
         if (c.isEmpty() && ids.isEmpty()) throw ApiException.validation("请输入内容");
-        if (!upstream.hasKey()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "HELP_UNAVAILABLE", "小织暂时离线");
+        if (!upstream.hasKey()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "HELP_UNAVAILABLE", "Pallas 暂时离线");
         checkRate(ws);
         // 五星模式下用这个人的模型路由（用量计入个人额度）；取不到（未登录等）在请求线程里直接报错
         com.tcl.csot.zhiye.service.llm.LlmRoute route = router.forWorkspace(ws, com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO);
@@ -382,7 +382,7 @@ public class HelpService {
         String id = repo.addFeedback(ws, conversationId, c, ids);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", id);
-        String reply = "已记录你的反馈，编号 **" + id + "**。谢谢你帮织页变得更好～";
+        String reply = "已记录你的反馈，编号 **" + id + "**。谢谢你帮 Pallas 变得更好～";
         out.put("reply", reply);
         if (conversationId != null) {
             var u = repo.addMessage(conversationId, "user", "【问题上报】" + c, ids, "feedback");

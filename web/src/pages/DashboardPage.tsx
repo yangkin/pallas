@@ -2225,13 +2225,13 @@ export function DashboardPage() {
                   <DashPanelHead
                     icon="agent"
                     tone="indigo"
-                    title="工作台协作 & 小织帮助"
-                    sub={`共 ${fmtNum(data.interactions.workbench.totalMessages)} 条工作台消息 · 小织咨询 ${fmtNum(data.interactions.help.conversations)} 次`}
+                    title="工作台协作 & Pallas 帮助"
+                    sub={`共 ${fmtNum(data.interactions.workbench.totalMessages)} 条工作台消息 · Pallas 咨询 ${fmtNum(data.interactions.help.conversations)} 次`}
                   />
                   <div className="dash-mini-stats compact-2" style={{ marginBottom: 12 }}>
                     <div><span>工作台消息总量</span><b>{fmtNum(data.interactions.workbench.totalMessages)}</b></div>
                     <div><span>定点元素修改</span><b>{fmtNum(data.interactions.workbench.elementContextMessages)}</b></div>
-                    <div><span>小织会话 / 提问</span><b>{fmtNum(data.interactions.help.conversations)} / {fmtNum(data.interactions.help.userQuestions)}</b></div>
+                    <div><span>Pallas 会话 / 提问</span><b>{fmtNum(data.interactions.help.conversations)} / {fmtNum(data.interactions.help.userQuestions)}</b></div>
                     <div><span>问题上报反馈</span><b>{fmtNum(data.interactions.help.feedbackCount)}</b></div>
                   </div>
                   <div className="dash-sub-block" style={{ marginTop: 0, paddingTop: 0, borderTop: 'none' }}>
@@ -2251,7 +2251,7 @@ export function DashboardPage() {
                       emptyText="暂无高阶协作交互记录"
                       items={[
                         { key: 'wb-el', label: '定点元素修改', value: data.interactions.workbench.elementContextMessages, color: '#4c7be8' },
-                        { key: 'wb-help', label: '小织智能问答提问', value: data.interactions.help.userQuestions, color: '#2f9e8f' },
+                        { key: 'wb-help', label: 'Pallas 智能问答提问', value: data.interactions.help.userQuestions, color: '#2f9e8f' },
                         { key: 'wb-skill', label: '消息挂载技能', value: data.interactions.workbench.skillAttachedMessages, color: '#7953dc' },
                         { key: 'wb-asset', label: '消息挂载素材附件', value: data.interactions.workbench.assetAttachedMessages, color: '#e28743' },
                       ].filter((x) => x.value > 0)}
@@ -2306,7 +2306,7 @@ export function DashboardPage() {
                     icon="help"
                     tone="amber"
                     title="用户问题上报反馈（最新 10 条）"
-                    sub={`小织咨询 ${fmtNum(data.interactions.help.conversations)} 次 · 提问 ${fmtNum(data.interactions.help.userQuestions)} 条 · 上报 ${fmtNum(data.interactions.help.feedbackCount)} 条`}
+                    sub={`Pallas 咨询 ${fmtNum(data.interactions.help.conversations)} 次 · 提问 ${fmtNum(data.interactions.help.userQuestions)} 条 · 上报 ${fmtNum(data.interactions.help.feedbackCount)} 条`}
                     right={
                       isAdmin ? (
                         <button type="button" className="dash-link" onClick={() => setSection('admin')}>
@@ -2316,7 +2316,7 @@ export function DashboardPage() {
                     }
                   />
                   <div className="dash-mini-stats compact-3" style={{ marginBottom: 12 }}>
-                    <div><span>小织咨询会话</span><b>{fmtNum(data.interactions.help.conversations)}</b></div>
+                    <div><span>Pallas 咨询会话</span><b>{fmtNum(data.interactions.help.conversations)}</b></div>
                     <div><span>员工有效提问</span><b>{fmtNum(data.interactions.help.userQuestions)}</b></div>
                     <div>
                       <span>待跟进 / 累计上报</span>
@@ -2327,7 +2327,7 @@ export function DashboardPage() {
                     </div>
                   </div>
                   {data.interactions.help.recentFeedbacks.length === 0 ? (
-                    <DashEmptyBox icon="help" title="暂无问题上报反馈" hint="来自小织助手「问题上报」的员工反馈会实时汇总于此" />
+                    <DashEmptyBox icon="help" title="暂无问题上报反馈" hint="来自 Pallas 助手「问题上报」的员工反馈会实时汇总于此" />
                   ) : (
                     <ul className="dash-feedback-list">
                       {data.interactions.help.recentFeedbacks.map((fb) => {

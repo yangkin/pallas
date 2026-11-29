@@ -8,7 +8,7 @@ test.beforeAll(async ({ browser }) => {
   await page.goto('/create')
 })
 
-const pet = (p: Page) => p.getByRole('button', { name: /小织/ }).first()
+const pet = (p: Page) => p.getByRole('button', { name: /Pallas：点我|Pallas 在睡觉/ }).first()
 const transform = (p: Page) => pet(p).evaluate((el) => getComputedStyle(el).transform)
 
 async function dragBy(p: Page, dx: number, dy: number) {
@@ -41,9 +41,9 @@ test('小织可以拖动；落在中间创造卡片区域会吸附回原位', as
   expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(snapped)
 })
 
-test('点击小织打开帮助，点面板以外区域关闭', async () => {
+test('点击 Pallas 打开帮助，点面板以外区域关闭', async () => {
   await pet(page).click()
-  const panel = page.getByRole('dialog', { name: /小织/ })
+  const panel = page.getByRole('dialog', { name: /Pallas/ })
   await expect(panel).toBeVisible()
 
   // 面板内部点击不关闭

@@ -79,6 +79,9 @@ const enc = encodeURIComponent;
 
 const rebrandText = (s: string) =>
   s
+    .replace(/问小织/g, '问 Pallas')
+    .replace(/小织帮助助手/g, 'Pallas 帮助助手')
+    .replace(/小织/g, 'Pallas')
     .replace(/织页\s*AI/g, 'Pallas')
     .replace(/织页/g, 'Pallas')
     .replace(/([\u4e00-\u9fff])Pallas/g, '$1 Pallas')
@@ -94,6 +97,7 @@ export const helpApi = {
         title: rebrandText(it.title ?? ''),
         summary: rebrandText(it.summary ?? ''),
         contentMd: rebrandText(it.contentMd ?? ''),
+        askPrompt: rebrandText(it.askPrompt ?? ''),
       })),
     };
   },
@@ -168,7 +172,7 @@ export async function streamHelp(
       handlers.onDone(payload as { messageId: string | null; status: 'done' | 'stopped'; title?: string });
     } else if (event === 'error') {
       finished = true;
-      handlers.onError(String(payload.message ?? '小织暂时没连上，请稍后再试'));
+      handlers.onError(String(payload.message ?? 'Pallas 暂时没连上，请稍后再试'));
     }
   };
   try {
@@ -185,8 +189,8 @@ export async function streamHelp(
     if (buf.trim()) dispatch(buf);
   } catch (e) {
     if ((e as Error)?.name === 'AbortError' || signal?.aborted) return;
-    if (!finished) handlers.onError('小织暂时没连上，请稍后再试');
+    if (!finished) handlers.onError('Pallas 暂时没连上，请稍后再试');
     return;
   }
-  if (!finished && !signal?.aborted) handlers.onError('小织暂时没连上，请稍后再试');
+  if (!finished && !signal?.aborted) handlers.onError('Pallas 暂时没连上，请稍后再试');
 }

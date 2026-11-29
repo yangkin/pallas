@@ -44,7 +44,7 @@ public class FakeHelpUpstreamController {
             }
         } else {
             send(out, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好，\"}}]}");
-            send(out, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"我是小织\"}}]}");
+            send(out, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"我是 Pallas\"}}]}");
         }
         send(out, "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}");
         send(out, "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}");

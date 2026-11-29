@@ -782,7 +782,7 @@ export function AdminGovernancePanel({
       icon: 'book',
       label: '知识库维护',
       value: `${kbTotalCount} 篇`,
-      sub: `启用 ${kbListQ.data ? kbEnabledCount : kbTotalCount} 篇 · 文档与小织同步`,
+      sub: `启用 ${kbListQ.data ? kbEnabledCount : kbTotalCount} 篇 · 文档与 Pallas 同步`,
       tone: 'violet',
     },
     {
@@ -1772,7 +1772,7 @@ export function AdminGovernancePanel({
                 icon="check"
                 tone="ok"
                 title="当前筛选状态下无待跟进反馈"
-                desc="所有用户通过小织提交的问题工单会在此处实时同步"
+                desc="所有用户通过 Pallas 助手提交的问题工单会在此处实时同步"
               />
             ) : (
               <>

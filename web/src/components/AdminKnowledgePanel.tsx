@@ -102,10 +102,10 @@ export function AdminKnowledgePanel() {
     try {
       if (editing.id) {
         await api.adminHelpKnowledgeUpdate(editing.id, editing);
-        toast('知识库条目已更新，帮助文档与小织机器人已实时生效。');
+        toast('知识库条目已更新，帮助文档与 Pallas 助手已实时生效。');
       } else {
         await api.adminHelpKnowledgeCreate(editing);
-        toast('已新增知识库条目，帮助文档与小织机器人已实时生效。');
+        toast('已新增知识库条目，帮助文档与 Pallas 助手已实时生效。');
       }
       setEditing(null);
       await refetch();
@@ -129,7 +129,7 @@ export function AdminKnowledgePanel() {
   };
 
   const remove = async (a: HelpKnowledgeArticle) => {
-    if (!window.confirm(`确定删除知识条目「${a.title}」吗？删除后帮助文档与小织都将不再展示。`)) return;
+    if (!window.confirm(`确定删除知识条目「${a.title}」吗？删除后帮助文档与 Pallas 助手都将不再展示。`)) return;
     try {
       await api.adminHelpKnowledgeDelete(a.id);
       await refetch();
@@ -150,11 +150,11 @@ export function AdminKnowledgePanel() {
           </span>
           <div>
             <h3 className="gov-kb-head-title">
-              帮助文档与小织知识库
+              帮助文档与 Pallas 知识库
               <span className="gov-kb-live-pill">免发版实时生效</span>
             </h3>
             <p className="gov-kb-head-sub">
-              单一事实来源：修改并保存后，左侧「帮助文档」抽屉与「小织」机器人回答上下文同步更新。
+              单一事实来源：修改并保存后，左侧「帮助文档」抽屉与 Pallas 助手回答上下文同步更新。
             </p>
           </div>
         </div>
@@ -289,7 +289,7 @@ export function AdminKnowledgePanel() {
                   checked={editing.forBot !== false}
                   onChange={(e) => setEditing({ ...editing, forBot: e.target.checked })}
                 />
-                注入「小织」机器人知识库
+                注入 Pallas 助手知识库
               </label>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input
@@ -358,7 +358,7 @@ export function AdminKnowledgePanel() {
           <DashEmptyBox
             icon="book"
             title={items.length === 0 ? '暂无知识条目' : '没有匹配的知识条目'}
-            hint={items.length === 0 ? '点击右上角「新增知识条目」开始维护平台文档与小织知识库。' : '试试切换分类或清空搜索关键词。'}
+            hint={items.length === 0 ? '点击右上角「新增知识条目」开始维护平台文档与 Pallas 知识库。' : '试试切换分类或清空搜索关键词。'}
           />
         </div>
       ) : (
@@ -405,10 +405,10 @@ export function AdminKnowledgePanel() {
                   <button
                     type="button"
                     className={`gov-kb-chip is-bot ${a.forBot ? 'on' : ''}`}
-                    title="点击切换是否注入「小织」机器人知识库"
+                    title="点击切换是否注入 Pallas 助手知识库"
                     onClick={() => void toggleFlag(a, 'forBot')}
                   >
-                    小织知识
+                    Pallas 知识
                   </button>
                   <button
                     type="button"
@@ -450,7 +450,7 @@ export function AdminKnowledgePanel() {
           className="kb-preview-modal"
           footer={
             <>
-              <span className="kb-preview-foot-hint">编辑保存后实时同步「帮助文档」抽屉与「小织」知识上下文</span>
+              <span className="kb-preview-foot-hint">编辑保存后实时同步「帮助文档」抽屉与 Pallas 知识上下文</span>
               <button type="button" className="subtle-button" onClick={() => setPreviewing(null)}>
                 关闭
               </button>
@@ -481,7 +481,7 @@ export function AdminKnowledgePanel() {
             </div>
             <div className="kb-preview-meta-right">
               {previewing.forDocs ? <span className="gov-kb-chip is-doc on">帮助文档</span> : null}
-              {previewing.forBot ? <span className="gov-kb-chip is-bot on">小织知识</span> : null}
+              {previewing.forBot ? <span className="gov-kb-chip is-bot on">Pallas 知识</span> : null}
               <span className={`gov-kb-chip is-live ${previewing.enabled ? 'on' : ''}`}>
                 {previewing.enabled ? '已启用' : '已停用'}
               </span>

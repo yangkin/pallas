@@ -315,7 +315,7 @@ export function HelpPanel() {
       setHistory(await helpApi.conversations());
     } catch (e) {
       setHistory([]);
-      setHistoryError(e instanceof HelpError && e.status === 503 ? '小织暂时离线，历史对话稍后再看' : e instanceof Error ? e.message : '加载失败');
+      setHistoryError(e instanceof HelpError && e.status === 503 ? 'Pallas 暂时离线，历史对话稍后再看' : e instanceof Error ? e.message : '加载失败');
     }
   }, []);
 
@@ -600,7 +600,7 @@ export function HelpPanel() {
       ref={panelRef}
       className={`xz-panel ${helpTab === 'docs' ? 'is-docs' : ''}`}
       role="dialog"
-      aria-label={helpTab === 'docs' ? 'Pallas 帮助文档与资源限制' : '小织 · 使用帮助'}
+      aria-label={helpTab === 'docs' ? 'Pallas 帮助文档与资源限制' : 'Pallas · 使用帮助'}
       onClick={(e) => e.stopPropagation()}
     >
       <header className="xz-head">
@@ -622,8 +622,8 @@ export function HelpPanel() {
             className={`xz-tab ${helpTab === 'chat' ? 'on' : ''}`}
             onClick={() => setHelpTab('chat')}
           >
-            {streaming ? <i className="xz-live" title="小织正在回答" /> : <Icon name="spark" />}
-            <span>问小织</span>
+            {streaming ? <i className="xz-live" title="Pallas 正在回答" /> : <Icon name="spark" />}
+            <span>问 Pallas</span>
           </button>
         </div>
         <div className="xz-actions">
@@ -690,11 +690,11 @@ export function HelpPanel() {
                     <p>关键词「{docQuery.trim()}」匹配到的知识库文档与常见问题</p>
                   </div>
                   <button type="button" className="xz-ask-btn" onClick={() => askBotFromDoc(docQuery.trim())}>
-                    <Icon name="spark" /> 直接问小织
+                    <Icon name="spark" /> 直接问 Pallas
                   </button>
                 </div>
                 {filteredDocs.length === 0 && filteredFaq.length === 0 ? (
-                  <p className="xz-muted">文档里没找到完全匹配的条目，点右上角「直接问小织」让我帮你解答～</p>
+                  <p className="xz-muted">文档里没找到完全匹配的条目，点右上角「直接问 Pallas」让我帮你解答～</p>
                 ) : (
                   <div className="xz-faq-list">
                     {filteredDocs.map((ch) => (
@@ -744,7 +744,7 @@ export function HelpPanel() {
                     <p>{activeChapter.summary}</p>
                   </div>
                   <button type="button" className="xz-ask-btn" onClick={() => setHelpTab('chat')}>
-                    <Icon name="spark" /> 问小织
+                    <Icon name="spark" /> 问 Pallas
                   </button>
                 </div>
                 <div className="xz-faq-list">
@@ -784,7 +784,7 @@ export function HelpPanel() {
                     <p>{activeChapter.summary}</p>
                   </div>
                   <button type="button" className="xz-ask-btn" onClick={() => askBotFromDoc(activeChapter.askPrompt)}>
-                    <Icon name="spark" /> 问小织细节
+                    <Icon name="spark" /> 问 Pallas 细节
                   </button>
                 </div>
                 <div
@@ -819,7 +819,7 @@ export function HelpPanel() {
             <div className="xz-hello">
               <Pet size={104} bubble="嗨～" />
               <p>
-                Hi～我是<span>小织</span>，有什么可以帮你？
+                Hi～我是<span>Pallas</span>，有什么可以帮你？
               </p>
               <div className="xz-chips">
                 {HELP_CHIPS.map((chip) => (
@@ -892,7 +892,7 @@ export function HelpPanel() {
         {notice ? <p className="xz-notice">{notice}</p> : null}
         <textarea
           ref={inputRef}
-          aria-label="向小织提问"
+          aria-label="向 Pallas 提问"
           placeholder={placeholder}
           rows={1}
           value={draft}

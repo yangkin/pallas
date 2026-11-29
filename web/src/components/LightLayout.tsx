@@ -130,7 +130,7 @@ function Sidebar({ page, onHelp, onWorkspace }: { page: string; onHelp: () => vo
         ) : null}
       </nav>
       <div className="sidebar-bottom rail-bottom">
-        <button className="rail-item" onClick={onHelp} aria-label="帮助与反馈" title="小织 · 使用帮助">
+        <button className="rail-item" onClick={onHelp} aria-label="帮助与反馈" title="Pallas · 使用帮助">
           <Icon name="help" />
           <span>帮助</span>
         </button>
@@ -300,7 +300,7 @@ function WorkspaceModal({ onClose }: { onClose: () => void }) {
               </span>
             </div>
             <p className="muted-note" style={{ margin: '3px 0 0', fontSize: 12 }}>
-              开启后，日常创造对话、工作台修改或问小织时提到的岗位背景、偏好风格与常用规范会自动提炼并保存（绝不记录密码或一次性任务）。
+              开启后，日常创造对话、工作台修改或问 Pallas 时提到的岗位背景、偏好风格与常用规范会自动提炼并保存（绝不记录密码或一次性任务）。
             </p>
           </div>
           <button

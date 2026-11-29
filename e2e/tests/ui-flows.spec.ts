@@ -83,7 +83,7 @@ test('创造页：悬停切换标题、每种类型 10 个华星模板、领域�
   await title.hover()
   await expect(title).not.toHaveText(nextLine)
   // 小机器人
-  await expect(page.getByRole('button', { name: /小织/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Pallas：点我/ })).toBeVisible()
   for (const t of ['日常开发', '开发网站', '开发skill', '技术文档']) {
     await page.getByRole('combobox', { name: '应用类型（可选）' }).click()
     await page.getByRole('option', { name: t, exact: true }).click()
@@ -102,11 +102,11 @@ test('创造页：悬停切换标题、每种类型 10 个华星模板、领域�
   await page.locator('.inspiration-card').first().click()
   await expect(page.getByLabel('应用需求')).toHaveValue(/虚构的示例数据/)
   await page.getByLabel('应用需求').fill('')
-  // 小织
-  await page.getByRole('button', { name: /小织/ }).first().click()
-  const help = page.getByRole('dialog', { name: /小织/ })
+  // Pallas 帮助助手
+  await page.getByRole('button', { name: /Pallas：点我/ }).first().click()
+  const help = page.getByRole('dialog', { name: /Pallas/ })
   await expect(help).toBeVisible()
-  await help.getByLabel('向小织提问').fill('怎么恢复旧版本？')
+  await help.getByLabel('向 Pallas 提问').fill('怎么恢复旧版本？')
   await help.getByRole('button', { name: '发送问题' }).click()
   // 真实模型首字可能较慢（尤其思考型模型），给足等待时间
   await expect(help.locator('.help-msg.pet').last()).toContainText('恢复', { timeout: 90_000 })
