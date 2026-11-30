@@ -242,6 +242,43 @@ class TaskLifecycleTest extends IntegrationTest {
         assertThat(a2.path("id").asText()).isEqualTo(a1.path("id").asText());
     }
 
+    @Test
+    void handoffModifyDoesNotInsertFakeUserMessageAndUsesSummaryTitle() {
+        Client c = client();
+        JsonNode app = c.createApp("做一个极简待办清单");
+        String id = app.path("id").asText();
+        assertThat(c.waitTask(c.ok(c.post("/api/apps/" + id + "/generate", Map.of())).path("id").asText())
+                .path("status").asText()).isEqualTo("SUCCEEDED");
+
+        int userMsgsBefore = 0;
+        for (JsonNode m : c.ok(c.get("/api/apps/" + id + "/messages"))) {
+            if ("user".equals(m.path("role").asText())) userMsgsBefore++;
+        }
+
+        String internalInstruction = "将 src/components/Workspace.tsx 重构为左侧深色导航栏布局（方案 B），不要动业务接口。";
+        JsonNode res = c.ok(c.post("/api/apps/" + id + "/messages", Map.of(
+                "content", internalInstruction,
+                "handoff", true,
+                "summary", "改版为左侧导航企业系统布局（方案 B）"
+        )));
+        assertThat(res.path("message").isNull()).as("handoff 修改绝不伪造用户消息气泡").isTrue();
+        String taskId = res.path("task").path("id").asText();
+        assertThat(c.waitTask(taskId).path("status").asText()).isEqualTo("SUCCEEDED");
+
+        JsonNode msgsAfter = c.ok(c.get("/api/apps/" + id + "/messages"));
+        int userMsgsAfter = 0;
+        for (JsonNode m : msgsAfter) {
+            if ("user".equals(m.path("role").asText())) {
+                userMsgsAfter++;
+                assertThat(m.path("content").asText()).doesNotContain("src/components/Workspace.tsx");
+            }
+        }
+        assertThat(userMsgsAfter).isEqualTo(userMsgsBefore);
+
+        JsonNode curVer = c.ok(c.get("/api/apps/" + id)).path("currentVersion");
+        assertThat(curVer.path("title").asText()).isEqualTo("改版为左侧导航企业系统布局（方案 B）");
+    }
+
     private static <T> T last(java.util.List<T> list) {
         return list.get(list.size() - 1);
     }

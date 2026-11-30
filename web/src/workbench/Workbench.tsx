@@ -537,8 +537,8 @@ function Workbench({ id }: { id: string }) {
     const n = draftCount;
     if (!(await beforeTask())) return false;
     const res = await api.sendMessage(app.id, { content, ...(elementContext ? { elementContext } : {}) });
-    qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message]);
-    if (n > 0) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
+    if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
+    if (n > 0 && res.message) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
     onTaskStarted(res.task);
     setPreviewCollapsed(false);
     return true;
@@ -789,7 +789,7 @@ function Workbench({ id }: { id: string }) {
               onSendPrompt={async (prompt) => {
                 if (!(await beforeTask())) return;
                 const res = await api.sendMessage(app.id, { content: prompt });
-                qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message]);
+                if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
                 onTaskStarted(res.task);
                 toast('已交给 AI 替换连接器配置。');
               }}

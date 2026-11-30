@@ -768,7 +768,10 @@ public class TaskExecutor {
             }
         }
 
-        String title = modify ? modifyTitle(input.path("content").asText()) : "页面与交互生成完成";
+        String displayTitle = input.path("displayTitle").asText("").trim();
+        String title = modify
+                ? modifyTitle(!displayTitle.isEmpty() ? displayTitle : input.path("content").asText())
+                : "页面与交互生成完成";
         if (!modify && !app.nameLocked()) {
             maybeAutoNameFromWorkspace(ctx.workspace, app);
         }

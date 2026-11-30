@@ -693,15 +693,26 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       }
       if (handoffReq && !otherBusy) {
         const picked = handoffReq as { summary?: string; instruction: string };
-        toast(picked.summary || '已定位根因，自动转入代码修改。');
+        toast(picked.summary || '已确认方案，自动转入代码修改。');
+        setSending(true);
         try {
           if (!beforeSend || (await beforeSend())) {
-            const res = await api.sendMessage(app.id, { content: picked.instruction });
-            qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message]);
+            const selectedModel = app.model ?? 'auto';
+            const billing = billingOf(modelList, selectedModel);
+            const res = await api.sendMessage(app.id, {
+              content: picked.instruction,
+              handoff: true,
+              ...(picked.summary ? { summary: picked.summary } : {}),
+              model: selectedModel,
+              ...(billing ? { billingType: billing } : {}),
+            });
+            if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
             onTaskStarted(res.task);
           }
         } catch (err) {
           setError(errorMessage(err));
+        } finally {
+          setSending(false);
         }
       }
       return;
@@ -735,9 +746,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setCtx(null);
       useChat.getState().setAssets([]);
       useChat.getState().setSkills([]);
-      qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message]);
+      if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
       void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
-      if (n > 0) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
+      if (n > 0 && res.message) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
       onTaskStarted(res.task);
     } catch (err) {
       // 失败时保留输入与元素上下文

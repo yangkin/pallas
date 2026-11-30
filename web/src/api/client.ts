@@ -494,10 +494,19 @@ export const api = {
   messages: (id: string) => request<Message[]>(`/api/apps/${enc(id)}/messages`),
   sendMessage: (
     id: string,
-    input: { content: string; elementContext?: ElementContext; assetIds?: string[]; skillAppIds?: string[] },
+    input: {
+      content: string;
+      elementContext?: ElementContext;
+      assetIds?: string[];
+      skillAppIds?: string[];
+      handoff?: boolean;
+      summary?: string;
+      model?: string;
+      billingType?: string;
+    },
     idempotencyKey?: string,
   ) =>
-    request<{ message: Message; task: Task }>(`/api/apps/${enc(id)}/messages`, {
+    request<{ message: Message | null; task: Task }>(`/api/apps/${enc(id)}/messages`, {
       method: 'POST',
       body: input,
       idempotencyKey,

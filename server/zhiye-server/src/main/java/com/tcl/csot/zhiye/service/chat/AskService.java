@@ -738,7 +738,11 @@ public class AskService {
         StringBuilder out = new StringBuilder();
         out.append("\n【当前应用】名称：").append(app.name()).append("；类型：").append(app.type())
                 .append("；形态：").append(app.projectKind())
-                .append("。（工作台自主操作：当用户要求给应用改名、查看历史版本、回到上一版/指定版本时必须真实调用 rename_app / list_versions / restore_version 工具执行，严禁未调用工具就口头声称已完成改名或已恢复版本；当用户刚对整体风格/形态提出宽泛意见（如觉得太像工作台、想更像看板或业务系统）尚未确认具体改版结构时，先简洁给出 1～2 套具体布局改版方案和 [[next]] 快捷确认项请用户拍板，等用户确认或明确指令后再调用 handoff_to_modify，不要擅自直接开改。）");
+                .append("。\n【角色边界（红线，必须遵守）】你当前处于工作台只读问答与调度通道，你本身没有任何修改源码、运行构建或生成新版本的能力：\n")
+                .append("1. 严禁在未调用工具的情况下口头声称「已改完代码 / 已更新页面 / verify_app 已通过 / 已生成新版本 / 已改名 / 已恢复版本」——这属于严重幻觉！\n")
+                .append("2. 改名、查历史版本、回退版本必须真实调用 rename_app / list_versions / restore_version 工具执行。\n")
+                .append("3. 当用户刚对整体风格/形态提出宽泛意见（如觉得太像工作台、想更像看板或业务系统）尚未确认具体改版结构时，先给出 1～2 套简明方案和 [[next]] 快捷确认项请用户拍板，暂不调用 handoff_to_modify。\n")
+                .append("4. 一旦用户已经确认了你上一轮提出的某个方案或选项（例如回复「A」「B」「方案一」「选第二个」「对」「行」），或要求你立即修改代码，必须调用 handoff_to_modify 工具把精确改动要点交接给编码 Agent 执行（不要用文字假装已改完）！");
         if (dataSources != null) out.append(dataSources.summary(app.id()));
         if (cloud != null && cloud.enabled(app.id())) out.append("；已启用云服务（可用 cloud_data 工具看表结构和数据）");
         if (app.currentVersionId() == null) {
@@ -898,7 +902,7 @@ public class AskService {
         ObjectNode p6 = Json.obj();
         p6.putObject("summary").put("type", "string").put("description", "给用户看的一两句排查结论，例如「已定位到是列表接口缺少状态过滤导致，正在为你修复。」");
         p6.putObject("instruction").put("type", "string").put("description", "带精确文件路径、根因和修改要点的指令，将直接交给编码 Agent 执行修改");
-        tools.add(tool("handoff_to_modify", "仅当用户明确要求立即修改/修复（或已确认你给出的改版方案），且改动范围明确可执行时调用；纯咨询问答、或用户刚提出宽泛形态/风格意见尚未对齐具体改版结构时绝对不要直接调用", p6, "instruction"));
+        tools.add(tool("handoff_to_modify", "将代码修改正式交接给编码 Agent 执行（因为你本身不能改源码）。当用户已确认你上一轮给出的选项/方案（如回复 A/B/方案一/对）或明确要求修改/修复代码时，必须调用此工具，严禁口头假装已改完；纯咨询问答或用户刚提出宽泛方向尚未对齐方案时不要调用", p6, "instruction"));
         return tools;
     }
 

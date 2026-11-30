@@ -484,8 +484,14 @@ public class AppService {
             String file = ctx.path("loc").asText().replaceFirst(":\\d+:\\d+$", "");
             if (!git.fileExists(app.id(), base.gitCommit(), file)) throw ApiException.validation("选中元素所在的文件在当前版本中不存在，请刷新后重新选择");
         }
+        boolean handoff = body.path("handoff").asBoolean(false);
+        String summary = body.path("summary").asText("").trim();
         ObjectNode input = Json.obj();
         input.put("content", content);
+        if (handoff) {
+            input.put("handoff", true);
+            if (!summary.isEmpty()) input.put("displayTitle", summary);
+        }
         if (ctx != null) input.set("elementContext", ctx);
         drafts.find(app.id()).ifPresent(d -> input.set("draftPatches", d.patches()));
         List<String> msgAssets = validAssets(ws, body.has("assetIds") && !body.get("assetIds").isNull()
@@ -504,12 +510,17 @@ public class AppService {
         // 用户发起全新修改时，收口上一轮已停止/失败的遗留检查点，始终从当前稳定版本干净开始（想接着做请点「继续」）
         taskService.discardPendingStoppedCheckpoints(app.id());
         TaskRow t = taskService.create(ws, app.id(), "modify", base.id(), input, idemKey, 1, null);
-        var msg = messages.insert(app.id(), "user", content, ctx, t.id(), "pending", msgAssets.isEmpty() ? null : msgAssets,
-                msgSkills.isEmpty() ? null : msgSkills);
-        if (memories != null) memories.learnFromPrompt(ws, content);
-        apps.touch(app.id());
+        // 助手 handoff 自动转入代码修改：用户的确认话语与助手说明均已落库，绝不把模型内部技术指令伪造成「用户消息」
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("message", views.message(msg));
+        if (handoff) {
+            r.put("message", null);
+        } else {
+            var msg = messages.insert(app.id(), "user", content, ctx, t.id(), "pending", msgAssets.isEmpty() ? null : msgAssets,
+                    msgSkills.isEmpty() ? null : msgSkills);
+            if (memories != null) memories.learnFromPrompt(ws, content);
+            r.put("message", views.message(msg));
+        }
+        apps.touch(app.id());
         r.put("task", views.task(t));
         return r;
     }
