@@ -60,15 +60,15 @@ button.tl-step:hover{background:var(--st-raised)}
 .tl-thinking>p{margin:2px 0 6px;padding:0 8px 0 22px;font-size:11px;line-height:1.8;color:var(--st-muted);white-space:pre-wrap;max-height:220px;overflow:auto}
 
 /* 进行中的底部实时脉搏条（静默思考 / 等待下一轮模型输出 / 工具执行） */
-.tl-live-bar{display:inline-flex;align-items:center;gap:7px;margin-top:8px;padding:6px 11px;border-radius:999px;background:var(--st-accent-softer,#f8f7f2);border:1px solid var(--st-accent-line,#f5d8ad);color:var(--st-accent-ink,#883c0e);font-size:11.5px;font-weight:500;max-width:100%;align-self:flex-start}
+.tl-live-bar{display:inline-flex;align-items:center;gap:7px;margin-top:8px;padding:6px 11px;border-radius:999px;background:var(--st-accent-softer,#f7f8fa);border:1px solid var(--st-accent-line,#b7cfff);color:var(--st-accent-ink,#1047da);font-size:11.5px;font-weight:500;max-width:100%;align-self:flex-start}
 .tl-live-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tl-live-sec{flex:none;font-size:11px;font-weight:600;opacity:.72;font-variant-numeric:tabular-nums;margin-left:2px}
-.tl-live-orb{flex:none;width:7px;height:7px;border-radius:50%;background:var(--st-accent,#ae500a);box-shadow:0 0 0 0 rgba(174, 80, 10,.45);animation:tl-orb-pulse 1.5s ease-out infinite}
+.tl-live-orb{flex:none;width:7px;height:7px;border-radius:50%;background:var(--st-accent,#1558f7);box-shadow:0 0 0 0 rgba(21, 88, 247,.45);animation:tl-orb-pulse 1.5s ease-out infinite}
 .tl-live-dots{flex:none;display:inline-flex;align-items:center;gap:3px;height:10px}
 .tl-live-dots i{display:block;width:3.5px;height:3.5px;border-radius:50%;background:currentColor;opacity:.35;animation:tl-dot-bounce 1.2s ease-in-out infinite}
 .tl-live-dots i:nth-child(2){animation-delay:.18s}
 .tl-live-dots i:nth-child(3){animation-delay:.36s}
-@keyframes tl-orb-pulse{0%{box-shadow:0 0 0 0 rgba(174, 80, 10,.48)}70%{box-shadow:0 0 0 6px rgba(174, 80, 10,0)}100%{box-shadow:0 0 0 0 rgba(174, 80, 10,0)}}
+@keyframes tl-orb-pulse{0%{box-shadow:0 0 0 0 rgba(21, 88, 247,.48)}70%{box-shadow:0 0 0 6px rgba(21, 88, 247,0)}100%{box-shadow:0 0 0 0 rgba(21, 88, 247,0)}}
 @keyframes tl-dot-bounce{0%,80%,100%{opacity:.28;transform:translateY(0)}40%{opacity:1;transform:translateY(-2.5px)}}
 @media (prefers-reduced-motion:reduce){.tl-live-orb,.tl-live-dots i{animation:none}}
 
@@ -179,8 +179,8 @@ button.tl-step:hover{background:var(--st-raised)}
 .cs-scene{position:relative;width:240px;height:160px;margin-bottom:6px}
 /* 小机器人敲代码：动图本身带眨眼和屏幕进度，外面只加两点闪光 */
 .cs-pet{display:block;position:absolute;left:50%;top:0;transform:translateX(-50%)}
-.cs-pet img{display:block;width:200px;height:156px;user-select:none;filter:drop-shadow(0 6px 10px #833a0f1f)}
-.cs-pet-spark{position:absolute;color:#e2a04c;animation:cs-twinkle 2.2s ease-in-out infinite}
+.cs-pet img{display:block;width:200px;height:156px;user-select:none;filter:drop-shadow(0 6px 10px #0f44d51f)}
+.cs-pet-spark{position:absolute;color:#4080ff;animation:cs-twinkle 2.2s ease-in-out infinite}
 .cs-s1{left:86%;top:46px;font-size:12px}
 .cs-s2{left:10%;top:22px;font-size:12px;animation-delay:.7s}
 @keyframes cs-twinkle{0%,100%{opacity:.25}50%{opacity:1}}
@@ -231,7 +231,7 @@ body.studio-mode .studio-main.main-workspace{margin-left:var(--sidebar);width:ca
 .studio-header-actions>.studio-square:disabled{opacity:.45;cursor:not-allowed}
 
 /* 预览全屏时手动微调：元素编辑面板浮在预览左侧（对照 meoo），不挤占预览 */
-body.studio-mode .studio-body.is-maximized .ze-edit-panel{position:fixed;left:18px;top:18px;bottom:18px;width:min(340px,32vw);z-index:200;background:var(--st-bg);border:1px solid var(--st-line);border-radius:14px;box-shadow:0 18px 48px #2e2a2926;overflow:auto;min-height:0}
+body.studio-mode .studio-body.is-maximized .ze-edit-panel{position:fixed;left:18px;top:18px;bottom:18px;width:min(340px,32vw);z-index:200;background:var(--st-bg);border:1px solid var(--st-line);border-radius:14px;box-shadow:0 18px 48px #212d3f26;overflow:auto;min-height:0}
 body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 
 /* 顶栏去掉硬分隔线，用半透明 + 模糊过渡到内容（对照 meoo） */
@@ -275,7 +275,7 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .next-chips>button span{opacity:.6}
 
 /* 待办收起时是一颗居中的胶囊（对齐 meoo） */
-.todo-panel:not(.open){width:fit-content;max-width:100%;margin:0 auto 8px;border-radius:999px;background:var(--st-surface,#fff);box-shadow:0 2px 10px rgba(36, 32, 31,.08)}
+.todo-panel:not(.open){width:fit-content;max-width:100%;margin:0 auto 8px;border-radius:999px;background:var(--st-surface,#fff);box-shadow:0 2px 10px rgba(23, 32, 51,.08)}
 .todo-panel:not(.open) .todo-head{padding:6px 14px;gap:7px}
 
 /* 停止后的标注：「Pallas 的回复被用户取消。」 */
@@ -289,7 +289,7 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .markdown-body.tl-text p,.markdown-body.tl-text ul,.markdown-body.tl-text ol{margin:0 0 8px}
 
 /* 确认卡（agent 请求启用云服务等）：贴在输入框上方，和 meoo 的「是否要启用 Meoo Cloud 云服务？」一致 */
-.confirm-card{border:1px solid var(--st-line);border-radius:12px;background:#fff;box-shadow:0 6px 24px rgba(33, 30, 28,.08);padding:14px 14px 12px;margin-bottom:8px}
+.confirm-card{border:1px solid var(--st-line);border-radius:12px;background:#fff;box-shadow:0 6px 24px rgba(20, 29, 48,.08);padding:14px 14px 12px;margin-bottom:8px}
 .confirm-card h3{margin:0 0 8px;font-size:14px;font-weight:600;color:var(--st-ink)}
 .confirm-card .confirm-reason{margin:0 0 8px;font-size:12.5px;color:var(--st-ink-2);line-height:1.5}
 .confirm-card ul{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:7px}
@@ -299,27 +299,27 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .confirm-actions button{height:32px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer}
 .confirm-decline{border:1px solid var(--st-line-strong);background:#fff;color:var(--st-ink)}
 .confirm-decline:hover:not(:disabled){background:var(--st-raised)}
-.confirm-accept{border:1px solid #1e1b19;background:#1e1b19;color:#fff}
+.confirm-accept{border:1px solid #11192c;background:#11192c;color:#fff}
 .confirm-accept:hover:not(:disabled){background:#000}
 .confirm-actions button:disabled{opacity:.6;cursor:default}
 .confirm-options{display:grid;gap:7px;margin:0 0 10px}
 .confirm-option{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--st-line-strong);background:#fff;color:var(--st-ink);font-size:12.5px;text-align:left;cursor:pointer;transition:border-color .14s,background .14s}
-.confirm-option:hover:not(:disabled){border-color:var(--st-accent,#b5550a);background:#fbfaf6}
-.confirm-option.recommended{border-color:#f6dcb4;background:#fbfaf6}
-.confirm-option-idx{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:6px;background:#fef4e5;color:#863b0e;font-size:11px;font-weight:600;flex:none}
+.confirm-option:hover:not(:disabled){border-color:var(--st-accent,#165dff);background:#f9fafb}
+.confirm-option.recommended{border-color:#c1d6ff;background:#f9fafb}
+.confirm-option-idx{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:6px;background:#e8effd;color:#0f46d9;font-size:11px;font-weight:600;flex:none}
 .confirm-option-label{flex:1;min-width:0;line-height:1.4}
-.confirm-option-tag{font-style:normal;font-size:11px;padding:1px 6px;border-radius:999px;background:#fdf2df;color:#a0480c;flex:none}
+.confirm-option-tag{font-style:normal;font-size:11px;padding:1px 6px;border-radius:999px;background:#e3ebfc;color:#0e42d1;flex:none}
 .confirm-choice-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--st-muted)}
 
 /* 输入框（对齐 meoo）：圆角更大；确认卡 / 待办 / 待发送消息悬浮在输入框上方；消息滚到输入框处渐隐 */
-.studio-main .chat-composer{position:relative;border-radius:20px;box-shadow:0 6px 24px rgba(51, 47, 45,.07)}
+.studio-main .chat-composer{position:relative;border-radius:20px;box-shadow:0 6px 24px rgba(36, 48, 67,.07)}
 .studio-main .chat-composer .send-button{border-radius:12px}
 .composer-float{position:absolute;left:0;right:0;bottom:calc(100% + 10px);z-index:6;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .composer-float:empty{display:none}
 .composer-float>*{pointer-events:auto;margin:0!important}
 .composer-float>.confirm-card,.composer-float>.queued-card,.composer-float>.todo-panel.open{width:100%}
-.composer-float>.todo-panel.open{max-height:min(320px,45vh);overflow:auto;background:var(--st-raised);box-shadow:0 8px 28px rgba(51, 47, 45,.12)}
-.composer-float>.queued-card{background:var(--st-surface,#fff);border:1px solid var(--st-line);border-radius:14px;box-shadow:0 6px 22px rgba(51, 47, 45,.08);overflow:hidden}
+.composer-float>.todo-panel.open{max-height:min(320px,45vh);overflow:auto;background:var(--st-raised);box-shadow:0 8px 28px rgba(36, 48, 67,.12)}
+.composer-float>.queued-card{background:var(--st-surface,#fff);border:1px solid var(--st-line);border-radius:14px;box-shadow:0 6px 22px rgba(36, 48, 67,.08);overflow:hidden}
 .queued-card .queued-head{padding:9px 13px;text-align:left;background:none;border:0;font:inherit;font-size:11.5px;cursor:pointer}
 .queued-card .queued-head:hover{background:var(--st-raised)}
 .queued-card .queued-head>.icon{width:14px;height:14px;flex:none;color:var(--st-accent-ink)}
@@ -333,7 +333,7 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .queued-card .queued-remove{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px}
 .queued-card .queued-remove:hover{background:var(--st-raised)}
 .queued-card .queued-remove .icon{width:12px;height:12px}
-.queued-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;line-height:1;padding:3px 6px;border-radius:999px;background:#fef4e4;color:#99440d}
+.queued-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;line-height:1;padding:3px 6px;border-radius:999px;background:#e6eefd;color:#104ae0}
 .queued-tag .icon{width:11px;height:11px}
 .studio-main .chat-scroll{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent)}
 /* 悬浮层盖住的高度留给最后一条消息：留白在 ChatPanel 里按悬浮层实际高度算（ResizeObserver） */

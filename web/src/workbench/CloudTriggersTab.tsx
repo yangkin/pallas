@@ -160,14 +160,14 @@ export function CloudTriggersTab({
       </div>
 
       {/* 新建触发器表单 */}
-      <div style={{ padding: 16, borderRadius: 14, border: '1px solid #e7e2d8', background: '#faf9f5', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ padding: 16, borderRadius: 14, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 10 }}>
           <input
             type="text"
             placeholder="规则名称（如：异常工单飞书告警）"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #d6cfc2', background: '#fff', fontSize: 13, color: '#1c1917', boxSizing: 'border-box' }}
+            style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #cbd5e1', background: '#fff', fontSize: 13, color: '#0f172a', boxSizing: 'border-box' }}
           />
           <Select
             ariaLabel="触发方式"
@@ -197,14 +197,14 @@ export function CloudTriggersTab({
                   value={customCron}
                   onChange={(e) => setCustomCron(e.target.value)}
                   placeholder="0 9 * * *"
-                  style={{ width: 104, flexShrink: 0, height: 38, borderRadius: 10, padding: '0 10px', border: '1px solid #d6cfc2', background: '#fff', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, boxSizing: 'border-box' }}
+                  style={{ width: 104, flexShrink: 0, height: 38, borderRadius: 10, padding: '0 10px', border: '1px solid #cbd5e1', background: '#fff', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, boxSizing: 'border-box' }}
                 />
               ) : null}
             </div>
           ) : kind === 'db_insert' || kind === 'db_update' ? (
-            <input type="text" value={tableName} onChange={(e) => setTableName(e.target.value)} placeholder={tableNames[0] || '监听表名'} style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #d6cfc2', background: '#fff', fontSize: 13, color: '#1c1917', boxSizing: 'border-box' }} />
+            <input type="text" value={tableName} onChange={(e) => setTableName(e.target.value)} placeholder={tableNames[0] || '监听表名'} style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #cbd5e1', background: '#fff', fontSize: 13, color: '#0f172a', boxSizing: 'border-box' }} />
           ) : (
-            <span style={{ fontSize: 12, color: '#78716c', alignSelf: 'center', minWidth: 0 }}>自动签发 HMAC 签名密钥</span>
+            <span style={{ fontSize: 12, color: '#64748b', alignSelf: 'center', minWidth: 0 }}>自动签发 HMAC 签名密钥</span>
           )}
           {!isService ? (
             <Select
@@ -234,12 +234,12 @@ export function CloudTriggersTab({
                   : connectors.map((c) => ({ value: String(c.id), label: String(c.name) }))
               }
             />
-            <input type="text" value={cardTitle} onChange={(e) => setCardTitle(e.target.value)} placeholder="飞书卡片标题" style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #d6cfc2', background: '#fff', fontSize: 13, color: '#1c1917', boxSizing: 'border-box' }} />
-            <input type="text" value={cardContent} onChange={(e) => setCardContent(e.target.value)} placeholder="正文支持 {{event}} / {{table}} / {{payload}}" style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #d6cfc2', background: '#fff', fontSize: 13, color: '#1c1917', boxSizing: 'border-box' }} />
+            <input type="text" value={cardTitle} onChange={(e) => setCardTitle(e.target.value)} placeholder="飞书卡片标题" style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #cbd5e1', background: '#fff', fontSize: 13, color: '#0f172a', boxSizing: 'border-box' }} />
+            <input type="text" value={cardContent} onChange={(e) => setCardContent(e.target.value)} placeholder="正文支持 {{event}} / {{table}} / {{payload}}" style={{ width: '100%', minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #cbd5e1', background: '#fff', fontSize: 13, color: '#0f172a', boxSizing: 'border-box' }} />
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 8 }}>
-            <input type="text" value={functionName} onChange={(e) => setFunctionName(e.target.value)} placeholder="云函数名（不含 .ts，如 notify_feishu）" style={{ flex: 1, minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #d6cfc2', background: '#fff', fontSize: 13, color: '#1c1917', boxSizing: 'border-box' }} />
+            <input type="text" value={functionName} onChange={(e) => setFunctionName(e.target.value)} placeholder="云函数名（不含 .ts，如 notify_feishu）" style={{ flex: 1, minWidth: 0, height: 38, borderRadius: 10, padding: '0 12px', border: '1px solid #cbd5e1', background: '#fff', fontSize: 13, color: '#0f172a', boxSizing: 'border-box' }} />
           </div>
         )}
 
@@ -312,7 +312,7 @@ export function CloudTriggersTab({
           <h4 style={{ margin: '4px 0 8px', fontSize: 13 }}>最近执行记录 ({runs.length})</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {runs.slice(0, 8).map((r) => (
-              <div key={String(r.id)} style={{ fontSize: 12, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--line, #e7e2d8)', display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+              <div key={String(r.id)} style={{ fontSize: 12, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--line, #e2e8f0)', display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <span>
                   <b style={{ color: r.ok ? '#059669' : '#dc2626' }}>{r.ok ? '✓ 成功' : '✗ 失败'}</b>
                   {' · '}{String(r.event ?? '')} · {String(r.durationMs ?? 0)}ms

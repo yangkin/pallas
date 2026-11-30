@@ -120,9 +120,9 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
         )}
 
         {activeTableMeta ? (
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #e7e2d8' }}>
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #e2e8f0' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 10 }}>
-              <div style={{ fontSize: 12.5, color: '#44403c' }}>
+              <div style={{ fontSize: 12.5, color: '#334155' }}>
                 <b>{activeTableMeta.name}</b> 表结构（{activeTableMeta.columns.length} 列）与只读数据预览（前 50 行）
               </div>
               <button type="button" className="subtle-button" style={{ height: 28, fontSize: 12, padding: '0 10px' }} disabled={previewBusy} onClick={() => void loadPreview(activeTableMeta.name)}>
@@ -131,7 +131,7 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
               {activeTableMeta.columns.map((col) => (
-                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#fef3e2', color: '#b45309', border: '1px solid #f3d19e', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                <span key={col.name} style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 6, background: '#eef4ff', color: '#0e42d2', border: '1px solid #c7daff', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                   {col.name} <em style={{ fontStyle: 'normal', opacity: 0.7 }}>{col.type}{col.nullable ? '' : ' NOT NULL'}</em>
                 </span>
               ))}
@@ -197,9 +197,9 @@ export function ServiceDbTab({ appId, pgEnabled }: { appId: string; pgEnabled: b
               fontSize: 12.5,
               padding: 12,
               borderRadius: 10,
-              border: '1px solid #d6cfc2',
+              border: '1px solid #cbd5e1',
               background: '#ffffff',
-              color: '#1c1917',
+              color: '#0f172a',
               resize: 'vertical',
               outline: 'none',
             }}
@@ -422,7 +422,7 @@ export function ServiceCicdTopologyTab({ appId }: { appId: string }) {
           </label>
         </div>
 
-        <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'var(--bg-subtle, #f8fafc)', border: '1px solid var(--line, #e7e2d8)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'var(--bg-subtle, #f8fafc)', border: '1px solid var(--line, #e2e8f0)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             Webhook 地址：<code>{webhookFullUrl}</code>
             {cicdQ.data?.lastSyncAt ? ` · 最近触发 ${fmtTime(cicdQ.data.lastSyncAt)} (${cicdQ.data.lastStatus || 'ok'} · ${cicdQ.data.lastCommitSha || ''})` : ''}
@@ -480,9 +480,9 @@ export function ServiceCicdTopologyTab({ appId }: { appId: string }) {
             lineHeight: 1.5,
             padding: 10,
             borderRadius: 8,
-            border: '1px solid var(--line, #e7e2d8)',
-            background: '#1c1917',
-            color: '#e7e2d8',
+            border: '1px solid var(--line, #e2e8f0)',
+            background: '#0f172a',
+            color: '#e2e8f0',
             resize: 'vertical',
           }}
         />

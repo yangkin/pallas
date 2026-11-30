@@ -113,7 +113,7 @@ export function DeltaBadge({
 /** 表格内嵌近 7 日迷你柱状图 */
 export function MicroSparkBar({
   values,
-  color = '#2563eb',
+  color = '#165dff',
   width = 58,
   height = 18,
 }: {
@@ -207,7 +207,7 @@ export interface TrapezoidStep {
   medianSec?: number | null;
 }
 
-const FUNNEL_SHADES = ['#451a03', '#78350f', '#92400e', '#b45309', '#c9761e', '#d98a2b'];
+const FUNNEL_SHADES = ['#0f172a', '#0a2f9e', '#0e42d2', '#165dff', '#3b7bff', '#6da1ff'];
 const FUNNEL_CHAIN_PARENT: Record<string, string> = {
   ready: 'apps',
   published: 'ready',
@@ -633,10 +633,10 @@ export function CalendarHeatmap({
   const levelColor = (v: number) => {
     if (v <= 0 || maxVal <= 0) return '#eef2f7';
     const r = v / maxVal;
-    if (r < 0.2) return '#dbeafe';
-    if (r < 0.45) return '#93c5fd';
-    if (r < 0.72) return '#3b82f6';
-    return '#1d4ed8';
+    if (r < 0.2) return '#dde7fa';
+    if (r < 0.45) return '#94b8ff';
+    if (r < 0.72) return '#3b7bff';
+    return '#165dff';
   };
 
   const numWeeks = Math.max(1, weeks.length);
@@ -745,7 +745,7 @@ export function CalendarHeatmap({
         </div>
         <div className="xa-cal-legend">
           <span>低</span>
-          {['#eef2f7', '#dbeafe', '#93c5fd', '#3b82f6', '#1d4ed8'].map((c) => (
+          {['#eef2f7', '#dde7fa', '#94b8ff', '#3b7bff', '#165dff'].map((c) => (
             <i key={c} style={{ background: c }} />
           ))}
           <span>高</span>
@@ -780,7 +780,7 @@ export function PolarRoseChart({
   const maxR = 96;
 
   const shiftColor = (h: number) => {
-    if (h >= 8 && h < 16) return '#b45309'; // 早班 08-16
+    if (h >= 8 && h < 16) return '#165dff'; // 早班 08-16
     if (h >= 16 && h < 24) return '#0ea5e9'; // 中班 16-24
     return '#334155'; // 夜班 00-08
   };
@@ -861,7 +861,7 @@ export function PolarRoseChart({
         </svg>
       </div>
       <div className="xa-polar-legend">
-        <span><i style={{ background: '#2563eb' }} />早班 08–16</span>
+        <span><i style={{ background: '#165dff' }} />早班 08–16</span>
         <span><i style={{ background: '#0ea5e9' }} />中班 16–24</span>
         <span><i style={{ background: '#334155' }} />夜班 00–08</span>
       </div>
@@ -889,7 +889,7 @@ export function CohortRetentionMatrix({
     if (rate === 0) return { background: '#f8fafc', color: '#94a3b8' };
     const alpha = Math.min(0.92, 0.14 + (rate / 100) * 0.78);
     return {
-      background: `rgba(37, 99, 235, ${alpha.toFixed(2)})`,
+      background: `rgba(22, 93, 255, ${alpha.toFixed(2)})`,
       color: rate >= 45 ? '#ffffff' : '#1e3a8a',
     };
   };
@@ -1003,10 +1003,10 @@ export function SankeyFlowChart({
         if (label.includes('模型') || label.includes('网关')) return '#f59e0b';
         if (label.includes('失败')) return '#ef4444';
         if (label.includes('取消')) return '#94a3b8';
-        return '#b45309';
+        return '#165dff';
       }
-      const p0 = ['#b45309', '#1c1917', '#0d9488', '#d98a2b', '#78716c'];
-      const p1 = ['#b45309', '#0d9488', '#1c1917', '#c81e3a', '#d98a2b'];
+      const p0 = ['#0f172a', '#165dff', '#0ea5e9', '#0d9488', '#64748b'];
+      const p1 = ['#165dff', '#06b6d4', '#0f172a', '#e11d48', '#f59e0b'];
       return (col === 0 ? p0 : p1)[idx % 5];
     };
 

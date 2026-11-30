@@ -14,7 +14,7 @@
   border-radius: 0;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid #f0ece3;
+  border-bottom: 1px solid #edeff3;
   box-shadow: none;
 }
 
@@ -33,21 +33,21 @@
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
-  color: #5a5651;
+  color: #4d5c70;
   text-decoration: none;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
 .xa-anchor-pill:hover {
-  background: #f4f1ea;
-  color: #1f1c1a;
+  background: #f4f6f9;
+  color: #121b2d;
 }
 
 .xa-anchor-pill i {
   font-style: normal;
   font-size: 11px;
   font-weight: 600;
-  color: #928b87;
+  color: #7e8da3;
   background: transparent;
   padding: 0;
   border-radius: 0;
@@ -56,7 +56,7 @@
 
 .xa-anchor-meta {
   font-size: 12px;
-  color: #827b76;
+  color: #6e7e94;
   font-variant-numeric: tabular-nums;
 }
 
@@ -87,7 +87,7 @@
   padding: 0;
   border-radius: 0;
   background: transparent;
-  color: #948d89;
+  color: #808fa5;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.2px;
@@ -99,13 +99,13 @@
   margin: 0;
   font-size: 15.5px;
   font-weight: 600;
-  color: #191614;
+  color: #0d1324;
   letter-spacing: -0.2px;
 }
 
 .xa-section-sub {
   font-size: 12px;
-  color: #6f6964;
+  color: #5d6d83;
 }
 
 .xa-section-right {
@@ -137,8 +137,8 @@
 }
 
 .xa-delta.flat {
-  background: #f4f1ea;
-  color: #78716c;
+  background: #f4f6f9;
+  color: #64748b;
 }
 
 .xa-micro-bars {
@@ -154,9 +154,9 @@
   margin-top: 12px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #faf9f5;
-  border: 1px solid #ece7de;
-  color: #45413d;
+  background: #f8f9fb;
+  border: 1px solid #e6e8ec;
+  color: #334155;
   font-size: 12px;
   line-height: 1.6;
 }
@@ -167,25 +167,25 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 5px;
-  background: #ece7de;
-  color: #45413d;
+  background: #e6e8ec;
+  color: #334155;
   font-size: 11px;
   font-weight: 600;
   margin-top: 1px;
 }
 
 .xa-insight-text b {
-  color: #1c1917;
+  color: #0f172a;
 }
 
 .xa-empty-inline {
   padding: 28px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: #78716c;
-  background: #faf9f5;
+  color: #64748b;
+  background: #f8f9fb;
   border-radius: 10px;
-  border: 1px dashed #ece7de;
+  border: 1px dashed #e6e8ec;
 }
 
 /* 02. 梯形漏斗 + 右侧步骤明细表 */
@@ -274,12 +274,12 @@
 }
 
 .xa-step-name {
-  color: #2a2625;
+  color: #1e293b;
   font-weight: 500;
 }
 
 .xa-row-hover td {
-  background: #faf9f5;
+  background: #f8f9fb;
 }
 
 .xa-drop-alert {
@@ -325,13 +325,13 @@
   gap: 12px;
   flex-wrap: wrap;
   padding-top: 8px;
-  border-top: 1px solid #f4f1ea;
+  border-top: 1px solid #f4f6f9;
   font-size: 12px;
-  color: #54504b;
+  color: #475569;
 }
 
 .xa-cal-hover-info b {
-  color: #1c1917;
+  color: #0f172a;
 }
 
 .xa-cal-legend {
@@ -339,7 +339,7 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-cal-legend i {
@@ -363,14 +363,14 @@
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
-  color: #54504b;
+  color: #475569;
   padding: 6px 10px;
   border-radius: 8px;
-  background: #faf9f5;
+  background: #f8f9fb;
 }
 
 .xa-polar-meta b {
-  color: #1c1917;
+  color: #0f172a;
 }
 
 .xa-polar-body {
@@ -396,7 +396,7 @@
   justify-content: center;
   gap: 14px;
   font-size: 11.5px;
-  color: #54504b;
+  color: #475569;
 }
 
 .xa-polar-legend span {
@@ -440,8 +440,8 @@
   gap: 10px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: #faf9f5;
-  border: 1px solid #f0ece3;
+  background: #f8f9fb;
+  border: 1px solid #edeff3;
 }
 
 .xa-sankey-side-head {
@@ -449,12 +449,12 @@
   justify-content: space-between;
   align-items: center;
   font-size: 12.5px;
-  color: #1c1917;
+  color: #0f172a;
 }
 
 .xa-sankey-side-head span {
   font-size: 11.5px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-path-list {
@@ -473,7 +473,7 @@
   padding: 7px 9px;
   border-radius: 8px;
   background: #ffffff;
-  border: 1px solid #f2efe7;
+  border: 1px solid #f2f4f8;
 }
 
 .xa-rank-dot {
@@ -481,8 +481,8 @@
   width: 20px;
   height: 20px;
   border-radius: 6px;
-  background: #ece7de;
-  color: #54504b;
+  background: #e6e8ec;
+  color: #475569;
   font-size: 11px;
   font-weight: 700;
   display: inline-flex;
@@ -491,7 +491,7 @@
 }
 
 .xa-rank-dot.top {
-  background: #b35309;
+  background: #155bfc;
   color: #ffffff;
 }
 
@@ -502,13 +502,13 @@
 
 .xa-path-crumbs {
   font-size: 12px;
-  color: #2a2625;
+  color: #1e293b;
   line-height: 1.45;
 }
 
 .xa-path-crumbs i {
   font-style: normal;
-  color: #a8a29e;
+  color: #94a3b8;
   margin: 0 3px;
 }
 
@@ -520,7 +520,7 @@
   display: block;
   margin-top: 2px;
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
   font-variant-numeric: tabular-nums;
 }
 
@@ -542,10 +542,10 @@
 .xa-cohort-table th {
   padding: 6px 8px;
   font-weight: 600;
-  color: #54504b;
+  color: #475569;
   font-size: 11.5px;
   text-align: left;
-  border-bottom: 1px solid #f0ece3;
+  border-bottom: 1px solid #edeff3;
 }
 
 .xa-cohort-table th.num,
@@ -556,12 +556,12 @@
 .xa-cohort-table td {
   padding: 6px 8px;
   border-radius: 5px;
-  color: #2a2625;
+  color: #1e293b;
 }
 
 .xa-cohort-avg td:first-child,
 .xa-cohort-avg td:nth-child(2) {
-  background: #f4f1ea;
+  background: #f4f6f9;
 }
 
 .xa-health-strip {
@@ -574,8 +574,8 @@
 .xa-health-kpi {
   padding: 9px 11px;
   border-radius: 8px;
-  background: #faf9f5;
-  border: 1px solid #f0ece3;
+  background: #f8f9fb;
+  border: 1px solid #edeff3;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -583,13 +583,13 @@
 
 .xa-health-kpi span {
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-health-kpi b {
   font-size: 17px;
   font-weight: 700;
-  color: #1c1917;
+  color: #0f172a;
   font-variant-numeric: tabular-nums;
 }
 
@@ -639,7 +639,7 @@
   position: fixed;
   inset: 0;
   z-index: 1050;
-  background: rgba(28, 25, 23, 0.36);
+  background: rgba(15, 23, 42, 0.36);
   backdrop-filter: blur(2px);
   display: flex;
   justify-content: flex-end;
@@ -659,8 +659,8 @@
 .xa-drawer {
   height: 100dvh;
   background: #ffffff;
-  border-left: 1px solid #ece7de;
-  box-shadow: -16px 0 42px rgba(28, 25, 23, 0.14);
+  border-left: 1px solid #e6e8ec;
+  box-shadow: -16px 0 42px rgba(15, 23, 42, 0.14);
   display: flex;
   flex-direction: column;
   animation: xa-slide-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -672,8 +672,8 @@
   justify-content: space-between;
   gap: 14px;
   padding: 18px 22px 14px;
-  border-bottom: 1px solid #f0ece3;
-  background: #fcfbf8;
+  border-bottom: 1px solid #edeff3;
+  background: #fafbfc;
 }
 
 .xa-drawer-head-copy {
@@ -692,7 +692,7 @@
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-  color: #1c1917;
+  color: #0f172a;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -701,7 +701,7 @@
 .xa-drawer-sub {
   margin: 5px 0 0;
   font-size: 12px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-drawer-body {
@@ -716,13 +716,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 22px;
-  border-top: 1px solid #f0ece3;
-  background: #fcfbf8;
+  border-top: 1px solid #edeff3;
+  background: #fafbfc;
 }
 
 .xa-drawer-foot-hint {
   font-size: 11.5px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-drawer-foot-actions {
@@ -735,9 +735,9 @@
 .xa-drawer-target-card {
   padding: 11px 14px;
   border-radius: 9px;
-  background: #faf9f5;
-  border: 1px solid #ece7de;
-  color: #2a2625;
+  background: #f8f9fb;
+  border: 1px solid #e6e8ec;
+  color: #1e293b;
 }
 
 .xa-drawer-loading,
@@ -745,7 +745,7 @@
   padding: 40px 20px;
   text-align: center;
   font-size: 13px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-drawer-error {
@@ -762,8 +762,8 @@
 .xa-drawer-hero {
   padding: 14px 16px;
   border-radius: 10px;
-  background: linear-gradient(180deg, #fcfbf8 0%, #ffffff 100%);
-  border: 1px solid #fcedd6;
+  background: linear-gradient(180deg, #fafbfc 0%, #ffffff 100%);
+  border: 1px solid #dce6fa;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -783,13 +783,13 @@
 
 .xa-drawer-kpis span {
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-drawer-kpis b {
   font-size: 15px;
   font-weight: 700;
-  color: #1c1917;
+  color: #0f172a;
   font-variant-numeric: tabular-nums;
 }
 
@@ -798,11 +798,11 @@
   justify-content: space-between;
   align-items: center;
   font-size: 11.5px;
-  color: #54504b;
+  color: #475569;
 }
 
 .xa-drawer-bars-head small {
-  color: #a8a29e;
+  color: #94a3b8;
 }
 
 .xa-drawer-bars {
@@ -823,11 +823,11 @@
   display: block;
   width: 100%;
   border-radius: 2px 2px 0 0;
-  background: #ece7de;
+  background: #e6e8ec;
 }
 
 .xa-drawer-bar-col i.on {
-  background: #b35309;
+  background: #155bfc;
 }
 
 .xa-profile-split {
@@ -840,7 +840,7 @@
   padding: 14px;
   border-radius: 10px;
   background: #ffffff;
-  border: 1px solid #f0ece3;
+  border: 1px solid #edeff3;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -852,12 +852,12 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
-  color: #1c1917;
+  color: #0f172a;
 }
 
 .xa-profile-card-head small {
   font-size: 11.5px;
-  color: #78716c;
+  color: #64748b;
 }
 
 .xa-profile-app-list {
@@ -876,8 +876,8 @@
   gap: 8px;
   padding: 7px 9px;
   border-radius: 8px;
-  background: #faf9f5;
-  border: 1px solid #f3efe7;
+  background: #f8f9fb;
+  border: 1px solid #f2f4f8;
   font-size: 12px;
 }
 
@@ -894,7 +894,7 @@
   align-items: center;
   gap: 7px;
   flex: none;
-  color: #54504b;
+  color: #475569;
   font-variant-numeric: tabular-nums;
 }
 
@@ -914,12 +914,12 @@
   padding: 7px 9px;
   border-radius: 7px;
   font-size: 12px;
-  color: #45413d;
+  color: #334155;
   border: 1px solid transparent;
 }
 
 .xa-timeline li:hover {
-  background: #faf9f5;
+  background: #f8f9fb;
 }
 
 .xa-timeline li.is-err {
@@ -931,7 +931,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #a8a29e;
+  background: #94a3b8;
   flex: none;
 }
 
@@ -945,7 +945,7 @@
 
 .xa-tl-time {
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -955,8 +955,8 @@
   border-radius: 4px;
   font-size: 10.5px;
   font-weight: 600;
-  background: #fdf6e9;
-  color: #96420d;
+  background: #edf3ff;
+  color: #0d3fc7;
   white-space: nowrap;
 }
 
@@ -982,7 +982,7 @@
 }
 
 .xa-tl-desc b {
-  color: #1c1917;
+  color: #0f172a;
   flex-shrink: 0;
   max-width: 56%;
   overflow: hidden;
@@ -1006,7 +1006,7 @@
 
 .xa-tl-dur {
   font-size: 11px;
-  color: #78716c;
+  color: #64748b;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -1018,7 +1018,7 @@
 /* 1. 控制台页面灰底白卡对比层级（Dashboard / Admin / Logs） */
 .main:has(.dash-page),
 .main:has(.logs-page) {
-  background: #f7f4ef;
+  background: #f6f7fa;
 }
 
 .dash-page .dash-panel,
@@ -1029,8 +1029,8 @@
 .logs-page .logs-filter-bar,
 .logs-page .logs-split {
   background: #ffffff;
-  border-color: #ede9e0;
-  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.04), 0 4px 14px rgba(28, 25, 23, 0.025);
+  border-color: #e9ebef;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.025);
 }
 
 .dash-page .dash-kpi-card {
@@ -1040,8 +1040,8 @@
 
 .dash-page .dash-kpi-card:hover {
   transform: translateY(-1px);
-  border-color: #dcd6ca;
-  box-shadow: 0 6px 20px rgba(28, 25, 23, 0.06);
+  border-color: #d3d7dd;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
 }
 
 /* 2. 吸顶章节锚点条（克制中性导航条） */
@@ -1053,19 +1053,19 @@
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
-  border: 1px solid #ede9df;
-  box-shadow: 0 2px 10px rgba(28, 25, 23, 0.04);
+  border: 1px solid #e8eaee;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
 }
 
 .xa-anchor-pill.active {
-  background: #f3f0e9;
-  color: #96420d;
+  background: #f3f5f8;
+  color: #0d3fc7;
   font-weight: 600;
 }
 
 .xa-anchor-pill.active i {
   background: transparent;
-  color: #a0480c;
+  color: #0e42d1;
 }
 
 .xa-anchor-right {
@@ -1075,9 +1075,9 @@
 }
 
 .xa-top-btn {
-  border: 1px solid #ece7de;
+  border: 1px solid #e6e8ec;
   background: #ffffff;
-  color: #54504b;
+  color: #475569;
   font-size: 11.5px;
   font-weight: 500;
   padding: 4px 9px;
@@ -1089,9 +1089,9 @@
 }
 
 .xa-top-btn:hover {
-  border-color: #f4d6a8;
-  background: #f6f4ee;
-  color: #96420d;
+  border-color: #aecaff;
+  background: #f5f7fa;
+  color: #0d3fc7;
 }
 
 /* 3. 日历热力图 & 桑基图实时浮层 Tooltip */
@@ -1106,12 +1106,12 @@
   z-index: 500;
   padding: 7px 10px;
   border-radius: 8px;
-  background: rgba(28, 25, 23, 0.94);
-  color: #faf9f5;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8f9fb;
   font-size: 11.5px;
   line-height: 1.45;
   white-space: nowrap;
-  box-shadow: 0 10px 26px rgba(28, 25, 23, 0.24);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.24);
 }
 
 .xa-float-tip.is-below {
@@ -1120,7 +1120,7 @@
 
 .xa-float-tip small {
   display: block;
-  color: #a8a29e;
+  color: #94a3b8;
   font-size: 10.5px;
   margin-bottom: 2px;
 }
@@ -1137,13 +1137,13 @@
   margin-top: 6px;
   padding: 7px 11px;
   border-radius: 8px;
-  background: #1c1917;
-  color: #ece7de;
+  background: #0f172a;
+  color: #e6e8ec;
   font-size: 12px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.12);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
 }
 
 .xa-sankey-tip b {
@@ -1151,9 +1151,9 @@
 }
 
 .xa-sankey-tip.is-idle {
-  background: #faf9f5;
-  color: #78716c;
-  border: 1px solid #ece7de;
+  background: #f8f9fb;
+  color: #64748b;
+  border: 1px solid #e6e8ec;
   box-shadow: none;
 }
 
@@ -1167,14 +1167,14 @@
   padding: 12px 16px;
   border-radius: 12px;
   background: #ffffff;
-  border: 1px solid #ede9e0;
-  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.03);
+  border: 1px solid #e9ebef;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
 }
 
 .xa-footer-dock-label {
   font-size: 12.5px;
   font-weight: 600;
-  color: #54504b;
+  color: #475569;
 }
 
 .xa-footer-dock-btns {
@@ -1190,9 +1190,9 @@
   gap: 6px;
   padding: 7px 13px;
   border-radius: 8px;
-  border: 1px solid #ece7de;
-  background: #faf9f5;
-  color: #2a2625;
+  border: 1px solid #e6e8ec;
+  background: #f8f9fb;
+  color: #1e293b;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1200,25 +1200,26 @@
 }
 
 .xa-dock-btn:hover {
-  border-color: #edbe7d;
-  background: #fdf6ea;
-  color: #9e470c;
+  border-color: #76a5ff;
+  background: #edf4ff;
+  color: #114de4;
 }
 
 .xa-dock-btn b {
   font-variant-numeric: tabular-nums;
-  color: #b35309;
+  color: #155bfc;
 }
 
 .xa-dock-btn.primary {
-  border-color: #1c1917;
-  background: linear-gradient(180deg, #2a2625 0%, #1c1917 100%);
+  border-color: #165dff;
+  background: linear-gradient(180deg, #165dff 0%, #0e42d2 100%);
   color: #ffffff;
+  box-shadow: 0 2px 8px rgba(22, 93, 255, 0.22);
 }
 
 .xa-dock-btn.primary:hover {
-  background: linear-gradient(180deg, #45413d 0%, #2a2625 100%);
-  border-color: #2a2625;
+  background: linear-gradient(180deg, #2b6bff 0%, #165dff 100%);
+  border-color: #2b6bff;
   color: #ffffff;
 }
 

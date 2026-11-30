@@ -21,7 +21,7 @@
   gap: 14px;
   padding: 16px 18px;
   background: #fff;
-  border: 1px solid #f1ede4;
+  border: 1px solid #eef0f4;
   border-radius: 16px;
   cursor: pointer;
   text-align: left;
@@ -29,21 +29,21 @@
 }
 
 .eco-stat-card:hover {
-  border-color: #f5dab0;
-  box-shadow: 0 8px 24px rgba(181, 85, 10, 0.08);
+  border-color: #bcd3ff;
+  box-shadow: 0 8px 24px rgba(22, 93, 255, 0.08);
   transform: translateY(-1px);
 }
 
 .eco-stat-card:focus-visible {
   outline: none;
-  border-color: #b5550a;
-  box-shadow: 0 0 0 3px rgba(181, 85, 10, 0.16);
+  border-color: #165dff;
+  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.16);
 }
 
 .eco-stat-card.active {
-  border-color: #b85a0d;
-  background: linear-gradient(135deg, #ffffff 0%, #fdf7eb 100%);
-  box-shadow: 0 8px 24px rgba(184, 90, 13, 0.11);
+  border-color: #165dff;
+  background: linear-gradient(135deg, #ffffff 0%, #eef4ff 100%);
+  box-shadow: 0 8px 24px rgba(22, 93, 255, 0.11);
 }
 
 .eco-list-toolbar {
@@ -54,7 +54,7 @@
   flex-wrap: wrap;
   padding-top: 2px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--line, #f1ede5);
+  border-bottom: 1px solid var(--line, #eff1f5);
 }
 
 .eco-stat-orb {
@@ -64,8 +64,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  background: #fdf6ea;
-  color: #9e470c;
+  background: #eef4ff;
+  color: #165dff;
 }
 
 .eco-stat-orb.is-green {
@@ -74,8 +74,8 @@
 }
 
 .eco-stat-orb.is-indigo {
-  background: #f4f1ea;
-  color: #1c1917;
+  background: #f4f6f9;
+  color: #0f172a;
 }
 
 .eco-stat-orb .icon {
@@ -92,20 +92,20 @@
   display: block;
   font-size: 14px;
   font-weight: 600;
-  color: #211d1c;
+  color: #141d2f;
 }
 
 .eco-stat-meta small {
   display: block;
   margin-top: 2px;
   font-size: 12px;
-  color: #837c77;
+  color: #6f7e95;
 }
 
 .eco-stat-num {
   font-size: 24px;
   font-weight: 700;
-  color: #2e2a28;
+  color: #212c3e;
   font-variant-numeric: tabular-nums;
 }
 
@@ -124,7 +124,7 @@
 
 .eco-card {
   background: #fff;
-  border: 1px solid #f1ede4;
+  border: 1px solid #eef0f4;
   border-radius: 16px;
   padding: 18px 20px;
   display: flex;
@@ -134,8 +134,8 @@
 }
 
 .eco-card:hover {
-  border-color: #f5dab0;
-  box-shadow: 0 10px 28px rgba(46, 42, 41, 0.06);
+  border-color: #bcd3ff;
+  box-shadow: 0 10px 28px rgba(33, 45, 63, 0.06);
 }
 
 .eco-card-head {
@@ -151,8 +151,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  background: #f7f4ef;
-  color: #a94d0b;
+  background: #f6f7fa;
+  color: #1354f1;
 }
 
 .eco-card-icon.is-green {
@@ -174,7 +174,7 @@
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: #211d1c;
+  color: #141d2f;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -184,7 +184,7 @@
 .eco-card-sub {
   margin: 4px 0 0;
   font-size: 12.5px;
-  color: #7b746f;
+  color: #67778e;
   line-height: 1.5;
   word-break: break-all;
 }
@@ -205,8 +205,8 @@
   font-weight: 500;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #f5f3ed;
-  color: #635e59;
+  background: #f5f6f9;
+  color: #546278;
 }
 
 .eco-pill.is-live {
@@ -215,13 +215,13 @@
 }
 
 .eco-pill.is-sandbox {
-  background: #f7f5f0;
+  background: #f6f7fa;
   color: #0369a1;
 }
 
 .eco-pill.is-owned {
-  background: #fef4e4;
-  color: #9a440d;
+  background: #e7eefd;
+  color: #0e40cb;
 }
 
 .eco-test-banner {
@@ -252,15 +252,15 @@
   font-size: 11.5px;
   padding: 3px 8px;
   border-radius: 7px;
-  background: #f8f6f1;
-  color: #8b3d0e;
-  border: 1px solid #fbebd1;
+  background: #f7f8fa;
+  color: #0c3ab8;
+  border: 1px solid #d9e5fb;
 }
 
 .eco-card-foot {
   margin-top: auto;
   padding-top: 10px;
-  border-top: 1px solid #f3f0e9;
+  border-top: 1px solid #f3f5f9;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -270,7 +270,7 @@
 .eco-card-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
-  color: #938d88;
+  color: #7f8fa5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -297,9 +297,9 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 9px;
-  border: 1px solid #f8e2c1;
-  background: #fbfaf6;
-  color: #a2490c;
+  border: 1px solid #d0dffd;
+  background: #f9fafb;
+  color: #1250e9;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -307,21 +307,21 @@
 }
 
 .eco-use-btn:hover {
-  background: #fef5e7;
-  border-color: #efc385;
-  color: #833a0f;
+  background: #e9f0fe;
+  border-color: #7fabff;
+  color: #0e43d4;
 }
 
 .eco-use-btn.is-primary {
-  background: linear-gradient(180deg, #2a2625 0%, #1c1917 100%);
-  border-color: #1c1917;
+  background: linear-gradient(180deg, #165dff 0%, #0e42d2 100%);
+  border-color: #165dff;
   color: #fff;
-  box-shadow: 0 2px 8px rgba(28, 25, 23, 0.16);
+  box-shadow: 0 2px 10px rgba(22, 93, 255, 0.24);
 }
 
 .eco-use-btn.is-primary:hover {
-  background: linear-gradient(180deg, #45413d 0%, #2a2625 100%);
-  border-color: #2a2625;
+  background: linear-gradient(180deg, #2b6bff 0%, #165dff 100%);
+  border-color: #2b6bff;
   color: #fff;
 }
 
@@ -346,9 +346,9 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid #f9e6c9;
-  background: #fbfaf6;
-  color: #a2490c;
+  border: 1px solid #d5e2fc;
+  background: #f9fafb;
+  color: #1250e9;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -356,8 +356,8 @@
 }
 
 .eco-quick-pill:hover {
-  background: #fef5e6;
-  border-color: #f0c88d;
+  background: #e8f0fd;
+  border-color: #8bb3ff;
 }
 
 .eco-quick-pill .icon {
@@ -367,7 +367,7 @@
 
 .eco-empty-card {
   background: #fff;
-  border: 1px dashed #e8e3d9;
+  border: 1px dashed #e1e3e8;
   border-radius: 16px;
   padding: 44px 24px;
   text-align: center;
@@ -380,19 +380,19 @@
 .eco-empty-card .icon {
   width: 28px;
   height: 28px;
-  color: #de953b;
+  color: #3777ff;
 }
 
 .eco-empty-card h3 {
   margin: 0;
   font-size: 15px;
-  color: #252220;
+  color: #192335;
 }
 
 .eco-empty-card p {
   margin: 0;
   font-size: 13px;
-  color: #837c77;
+  color: #6f7e95;
   max-width: 460px;
 }
 
@@ -414,8 +414,8 @@
   gap: 4px;
   padding: 4px;
   border-radius: 12px;
-  background: #f4f1ea;
-  border: 1px solid #fbead0;
+  background: #f4f6f9;
+  border: 1px solid #d8e4fb;
 }
 .eco-seg button {
   border: none;
@@ -425,7 +425,7 @@
   border-radius: 9px;
   font-size: 13px;
   font-weight: 500;
-  color: #6b6560;
+  color: #5a697f;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -433,13 +433,13 @@
   transition: background 0.16s, color 0.16s, box-shadow 0.16s;
 }
 .eco-seg button:hover:not(.active) {
-  color: #332f2d;
+  color: #243043;
 }
 .eco-seg button.active {
   background: #fff;
-  color: #1f1c1a;
+  color: #121b2d;
   font-weight: 600;
-  box-shadow: 0 2px 6px rgba(36, 33, 31, 0.08);
+  box-shadow: 0 2px 6px rgba(24, 33, 52, 0.08);
 }
 .eco-fieldset {
   display: flex;
@@ -447,13 +447,13 @@
   gap: 14px;
   padding: 16px;
   border-radius: 14px;
-  background: #faf9f5;
-  border: 1px solid #f2eee6;
+  background: #f8f9fb;
+  border: 1px solid #f1f3f7;
 }
 .eco-fieldset-title {
   font-size: 12px;
   font-weight: 600;
-  color: #706a65;
+  color: #5e6e84;
   letter-spacing: 0.3px;
   margin: -2px 0 -4px;
 }
@@ -473,7 +473,7 @@
 .eco-field label {
   font-size: 13px;
   font-weight: 600;
-  color: #272322;
+  color: #1a2537;
   line-height: 1.35;
 }
 .eco-label-badge {
@@ -483,16 +483,16 @@
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
-  color: #95410e;
-  background: #f4f1ea;
+  color: #1048db;
+  background: #f4f6f9;
   padding: 0 8px;
   border-radius: 999px;
   white-space: nowrap;
   flex: none;
 }
 .eco-label-badge.is-muted {
-  color: #89827e;
-  background: #f4f1ea;
+  color: #75859b;
+  background: #f4f6f9;
 }
 .eco-grid-2 {
   display: grid;
@@ -511,11 +511,11 @@
   min-width: 0;
   height: 40px;
   border-radius: 10px;
-  border: 1px solid #e9e4da;
+  border: 1px solid #e2e5e9;
   padding: 0 13px;
   font-size: 13px;
   background: #fff;
-  color: #211d1c;
+  color: #141d2f;
   outline: none;
   box-sizing: border-box;
   transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
@@ -525,29 +525,29 @@
   font-size: 12.5px;
 }
 .eco-field input:disabled {
-  background: #f6f4ee;
-  color: #8e8883;
+  background: #f5f7fa;
+  color: #7a8aa0;
   cursor: not-allowed;
 }
 .eco-field input:not([type='checkbox']):not([type='radio']):hover:not(:disabled),
 .eco-field textarea:hover:not(:disabled) {
-  border-color: #f0c88d;
+  border-color: #8bb3ff;
 }
 .eco-field input:not([type='checkbox']):not([type='radio']):focus,
 .eco-field textarea:focus {
-  border-color: #b5550a;
-  box-shadow: 0 0 0 3px rgba(181, 85, 10, 0.12);
+  border-color: #165dff;
+  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.12);
 }
 .eco-field textarea {
   width: 100%;
   min-width: 0;
   border-radius: 10px;
-  border: 1px solid #e9e4da;
+  border: 1px solid #e2e5e9;
   padding: 11px 13px;
   font-size: 13px;
   line-height: 1.65;
   background: #fff;
-  color: #211d1c;
+  color: #141d2f;
   outline: none;
   resize: vertical;
   box-sizing: border-box;
@@ -574,7 +574,7 @@
 .eco-field > small,
 .eco-hint {
   font-size: 12px;
-  color: #837c77;
+  color: #6f7e95;
   line-height: 1.55;
 }
 .eco-form-foot {
@@ -582,21 +582,21 @@
   justify-content: flex-end;
   gap: 10px;
   padding-top: 8px;
-  border-top: 1px solid #f3efe7;
+  border-top: 1px solid #f2f4f8;
 }
 
 /* 飞书机器人场景引导与自定义试发卡片预览 */
 .eco-guide-box {
   padding: 11px 14px;
   border-radius: 12px;
-  background: linear-gradient(135deg, #f8f7f2 0%, #f0fdf4 100%);
-  border: 1px solid #f9e6c9;
+  background: linear-gradient(135deg, #f7f8fa 0%, #f0fdf4 100%);
+  border: 1px solid #d5e2fc;
   font-size: 12.5px;
   line-height: 1.65;
-  color: #4b4743;
+  color: #3b495d;
 }
 .eco-guide-box b {
-  color: #211d1c;
+  color: #141d2f;
 }
 .eco-color-pills {
   display: flex;
@@ -610,10 +610,10 @@
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid #ece8de;
+  border: 1px solid #e7e9ed;
   background: #fff;
   font-size: 12.5px;
-  color: #4d4945;
+  color: #3e4c60;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
@@ -623,15 +623,15 @@
   border-radius: 999px;
 }
 .eco-color-pill.active {
-  border-color: #b35309;
-  background: #f8f6f1;
-  color: #9f470c;
+  border-color: #155bfc;
+  background: #f7f8fa;
+  color: #0e41d0;
   font-weight: 600;
-  box-shadow: 0 0 0 2px rgba(179, 83, 9, 0.12);
+  box-shadow: 0 0 0 2px rgba(21, 91, 252, 0.12);
 }
 .eco-feishu-preview {
   border-radius: 12px;
-  border: 1px solid #ece7de;
+  border: 1px solid #e6e8ec;
   overflow: hidden;
   background: #fff;
 }
@@ -649,15 +649,15 @@
   padding: 12px 14px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: #2e2a29;
+  color: #212d3f;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 /* 单体服务托管：平台自动注入环境变量只读说明条 */
 .svc-sys-env-card {
-  background: linear-gradient(180deg, #fbfaf6 0%, #ffffff 100%);
-  border-color: #fae7ca;
+  background: linear-gradient(180deg, #f9fafb 0%, #ffffff 100%);
+  border-color: #d6e3fc;
 }
 .svc-sys-env-grid {
   display: grid;
@@ -670,17 +670,17 @@
   gap: 3px;
   padding: 9px 11px;
   border-radius: 10px;
-  border: 1px solid #f1ede4;
+  border: 1px solid #eef0f4;
   background: #fff;
 }
 .svc-sys-env-item code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   font-weight: 600;
-  color: #883c0e;
+  color: #1047da;
 }
 .svc-sys-env-item span {
   font-size: 11.5px;
-  color: #78716c;
+  color: #64748b;
   line-height: 1.45;
 }

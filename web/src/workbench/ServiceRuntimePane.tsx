@@ -542,7 +542,7 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                   {portErr ? (
                     <small style={{ color: '#dc2626', fontSize: 11.5 }}>{portErr}</small>
                   ) : (
-                    <small style={{ color: '#78716c', fontSize: 11.5 }}>容器内独立端口，应用间隔离不冲突；本地托管自动分配空闲端口注入 PORT</small>
+                    <small style={{ color: '#64748b', fontSize: 11.5 }}>容器内独立端口，应用间隔离不冲突；本地托管自动分配空闲端口注入 PORT</small>
                   )}
                 </label>
                 <label className="svc-field">

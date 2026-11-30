@@ -572,7 +572,7 @@ export function ClusterSandboxPanel({ compact = false, onOpenClusterTab }: { com
               kind="bar"
               primaryLabel={hourlyMetric === 'tasks' ? '任务数' : 'LLM 请求数'}
               secondaryLabel={hourlyMetric === 'tasks' ? '失败数' : '额度报错'}
-              primaryColor={hourlyMetric === 'tasks' ? '#b45309' : '#1c1917'}
+              primaryColor={hourlyMetric === 'tasks' ? '#165dff' : '#4a7bd0'}
               secondaryColor="#d0465c"
               unit=" 次"
             />
@@ -925,7 +925,7 @@ function NodeTopologyCard({
             </b>
           </div>
           <div className="dash-gauge-track">
-            <div className="dash-gauge-fill" style={{ width: `${slotPct}%`, background: slotPct >= 90 ? '#d0465c' : '#b45309' }} />
+            <div className="dash-gauge-fill" style={{ width: `${slotPct}%`, background: slotPct >= 90 ? '#d0465c' : '#165dff' }} />
           </div>
         </div>
         <div className="dash-gauge-row">

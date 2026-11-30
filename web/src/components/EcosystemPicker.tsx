@@ -104,7 +104,7 @@ export function EcosystemChips({
           style={{
             background: it.category === 'mcp' ? '#eef2ff' : '#ecfdf5',
             borderColor: it.category === 'mcp' ? '#c7d2fe' : '#a7f3d0',
-            color: it.category === 'mcp' ? '#b45309' : '#047857',
+            color: it.category === 'mcp' ? '#0e42d2' : '#047857',
           }}
         >
           <Icon name={it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe'} />
@@ -197,7 +197,7 @@ export function EcosystemPickerModal({
   const groupHeadStyle = {
     fontSize: 11,
     fontWeight: 600,
-    color: 'var(--st-faint, #a8a29e)',
+    color: 'var(--st-faint, #94a3b8)',
     padding: '6px 8px 3px',
     cursor: 'default',
     background: 'transparent',
