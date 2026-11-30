@@ -148,11 +148,14 @@ public class TaskExecutor {
         } catch (TaskContext.Cancelled c) {
             onCancelled(ctx);
         } catch (TaskContext.Fail f) {
-            onFailed(ctx, f.code, f.getMessage());
+            if (isCancelPending(ctx)) onCancelled(ctx);
+            else onFailed(ctx, f.code, f.getMessage());
         } catch (Throwable e) {
-            log.error("任务 {} 执行出错", task.id(), e);
-            if (ctx.cancelRequested) onCancelled(ctx);
-            else onFailed(ctx, "INTERNAL", "执行出错：" + Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
+            if (isCancelPending(ctx)) onCancelled(ctx);
+            else {
+                log.error("任务 {} 执行出错", task.id(), e);
+                onFailed(ctx, "INTERNAL", "执行出错：" + Objects.toString(e.getMessage(), e.getClass().getSimpleName()));
+            }
         } finally {
             flushText(ctx, true);
             endThinking(ctx, null);
@@ -246,6 +249,17 @@ public class TaskExecutor {
         return true;
     }
 
+    /** 判断任务是否已被用户请求停止（兼顾内存标记与数据库 CANCELLING 状态，避免停止时网关 401 误报为模型不可用）。 */
+    boolean isCancelPending(TaskContext ctx) {
+        if (ctx.cancelRequested) return true;
+        String status = tasks.status(ctx.id());
+        if ("CANCELLING".equals(status) || "CANCELLED".equals(status)) {
+            ctx.cancelRequested = true;
+            return true;
+        }
+        return false;
+    }
+
     private void requestCancel(TaskContext ctx) {
         if (ctx.cancelRequested) return;
         ctx.cancelRequested = true;
@@ -328,6 +342,10 @@ public class TaskExecutor {
     }
 
     private void onFailed(TaskContext ctx, String code, String message) {
+        if (isCancelPending(ctx)) {
+            onCancelled(ctx);
+            return;
+        }
         TaskRow t = ctx.task;
         if (ctx.manualVersionNumber > 0 && !message.startsWith("你的手动修改"))
             message = "你的手动修改已保存为 V" + ctx.manualVersionNumber + "；AI 修改没有完成：" + message;
@@ -1555,10 +1573,10 @@ public class TaskExecutor {
         try {
             return ctx.runner.call(cmd, args, timeout);
         } catch (RunnerException.CommandFailed e) {
-            if (ctx.cancelRequested) throw new TaskContext.Cancelled();
+            if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
             throw new TaskContext.Fail(e.code(), e.getMessage());
         } catch (RunnerException e) {
-            if (ctx.cancelRequested) throw new TaskContext.Cancelled();
+            if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
             if (Instant.now().isAfter(ctx.deadline)) throw timeout();
             throw new TaskContext.Fail("RUNNER_ERROR", "执行环境出错：" + e.getMessage());
         } finally {
@@ -1573,16 +1591,19 @@ public class TaskExecutor {
         try {
             r = call(ctx, "prompt", Json.obj().put("text", text));
         } catch (TaskContext.Fail f) {
+            if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
             if ("MODEL_ERROR".equals(f.code) || "BUDGET_EXCEEDED".equals(f.code) || "PROVIDER_QUOTA".equals(f.code)) throw modelFailure(ctx, f.code, f.getMessage());
             throw f;
         }
         ctx.turns += r.path("turns").asInt(0);
+        if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
         if (r.path("aborted").asBoolean(false)) {
-            if (ctx.cancelRequested) throw new TaskContext.Cancelled();
+            if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
             throw new TaskContext.Fail("MODEL_ERROR", "agent 被中断");
         }
         JsonNode err = r.get("error");
         if (err != null && !err.isNull()) {
+            if (isCancelPending(ctx)) throw new TaskContext.Cancelled();
             String msg = err.isTextual() ? err.asText() : err.path("message").asText("模型调用失败");
             String code = err.isObject() ? err.path("code").asText("MODEL_ERROR") : "MODEL_ERROR";
             if ("TURN_LIMIT".equals(code) || msg.startsWith("超过最大轮数")) {

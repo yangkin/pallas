@@ -15,4 +15,12 @@ class AskIntentTest {
         assertThat(AskService.parseIntent("new 或 modify")).isEqualTo("modify");
         assertThat(AskService.parseIntent("")).isEqualTo("modify");
     }
+
+    @Test
+    void intentSystemGuidesBroadRedesignFeedbackToAskFirst() {
+        assertThat(AskService.INTENT_SYSTEM)
+                .contains("宽泛评价")
+                .contains("看起来像是工作台")
+                .contains("轻量工作台管理操作");
+    }
 }

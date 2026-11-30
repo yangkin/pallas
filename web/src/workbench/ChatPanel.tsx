@@ -807,6 +807,36 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     list.some((m) => (m.role === 'user' || m.role === 'assistant') && m.taskId !== stream.taskId && m.createdAt > taskTime);
   const inlineWriteTaskIdx = rawShowWriteTask && streamTerminal && writeTaskAnchorIdx >= 0 ? writeTaskAnchorIdx : -1;
   const showBottomWriteTask = rawShowWriteTask && inlineWriteTaskIdx < 0 && !(streamTerminal && hasNewerChatAfterTask);
+  // 若最近一轮写任务被停止/失败（含刷新后落在消息末尾），或最后一条是纯问答而非版本交付，不把旧版本的「已完成页面与交互」强行钉在最底部误导用户
+  const lastListMsg = list[list.length - 1];
+  const latestWriteInterrupted =
+    ((inlineWriteTaskIdx >= 0 || showBottomWriteTask) &&
+      !hasNewerChatAfterTask &&
+      (streamStatus === 'FAILED' || streamStatus === 'CANCELLED')) ||
+    (!!lastListMsg &&
+      ((lastListMsg.role === 'user' && lastListMsg.status === 'failed') ||
+        (lastListMsg.role === 'system' &&
+          (lastListMsg.content.startsWith('Pallas 的回复被用户取消') ||
+            lastListMsg.content.startsWith('织页的回复被用户取消') ||
+            lastListMsg.content.startsWith('修改失败：') ||
+            lastListMsg.content.startsWith('生成失败：') ||
+            lastListMsg.content.startsWith('已停止，')))));
+  const lastVersionTime = currentVersion?.createdAt ? Date.parse(currentVersion.createdAt) : NaN;
+  const lastMsgTime = lastListMsg?.createdAt ? Date.parse(lastListMsg.createdAt) : NaN;
+  const latestMsgIsVersionResult =
+    !lastListMsg ||
+    (lastListMsg.role === 'system' && lastListMsg.content.startsWith('已回到 V')) ||
+    (lastListMsg.role === 'assistant' &&
+      (!!lastListMsg.versionId ||
+        (streamSucceeded && !!stream.taskId && lastListMsg.taskId === stream.taskId) ||
+        (currentVersion?.source === 'restore' &&
+          !Number.isNaN(lastVersionTime) &&
+          !Number.isNaN(lastMsgTime) &&
+          Math.abs(lastMsgTime - lastVersionTime) < 30_000)));
+  const showCompletionCard =
+    phase === 'ready' && !runningTaskId && !asking && !latestWriteInterrupted && latestMsgIsVersionResult;
+  const topGenerateTimeline =
+    (!task || task.type === 'generate') && (stream.timeline.length > 0 || stream.tools.length > 0);
   const assistantText =
     phase === 'planning'
       ? '收到你的想法，正在为你整理一份实现计划。'
@@ -882,7 +912,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           }
         />
         )}
-        {(convMessages.length === 0 || phase !== 'ready' || stream.timeline.length > 0 || stream.tools.length > 0) ? (
+        {(convMessages.length === 0 || phase !== 'ready' || topGenerateTimeline) ? (
         <div className="assistant-message">
           <span className="assistant-avatar">
             <img src="/brand.svg" alt="" />
@@ -922,8 +952,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               </div>
             ) : (
               <>
-                {/* 刚结束的任务保留一行文件改动汇总（可展开回看每一步） */}
-                {(stream.timeline.length > 0 || stream.tools.length > 0) && <Timeline stream={stream} finished summaryOnly />}
+                {/* 刚结束的首次生成任务保留一行文件改动汇总（可展开回看每一步）；后续修改任务不覆盖首轮汇总 */}
+                {topGenerateTimeline && <Timeline stream={stream} finished summaryOnly />}
               </>
             )}
           </div>
@@ -1025,7 +1055,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             </div>
           </div>
         ) : null}
-        {phase === 'ready' && !runningTaskId && !asking ? (
+        {showCompletionCard ? (
           <div className="assistant-message">
             <span className="assistant-avatar">
               <img src="/brand.svg" alt="" />
@@ -2081,7 +2111,7 @@ function CompletionCard({
           )}
         </div>
       </div>
-      <small className="completion-time">{fmtTime(app.updatedAt)} · 已保存到你的应用</small>
+      <small className="completion-time">{fmtTime(v?.createdAt ?? app.updatedAt)} · 已保存到你的应用</small>
     </div>
   );
 }
