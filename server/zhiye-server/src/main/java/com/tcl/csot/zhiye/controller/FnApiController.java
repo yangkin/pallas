@@ -90,7 +90,10 @@ public class FnApiController {
     @PostMapping("/source")
     public Map<String, Object> source(@RequestBody JsonNode b, HttpServletRequest req) {
         var t = token(req);
-        return sources.query(t.appId(), b.path("name").asText(""), b.get("params"), "fn");
+        var who = t.who();
+        boolean isTrigger = who != null && who.userId() != null && who.userId().startsWith("trigger:");
+        String callerLogin = (isTrigger || who == null || who.anonymous()) ? null : who.loginName();
+        return sources.query(t.appId(), b.path("name").asText(""), b.get("params"), isTrigger ? "fn_trigger" : "fn", callerLogin);
     }
 
     @PostMapping("/ai")

@@ -438,7 +438,7 @@ public class SiteFilter extends OncePerRequestFilter {
                 byte[] body = req.getInputStream().readNBytes(64 * 1024 + 1);
                 if (body.length > 64 * 1024) throw com.tcl.csot.zhiye.exception.ApiException.validation("参数太大");
                 var json = body.length == 0 ? null : Json.M.readTree(body);
-                var out = sources.query(appId, m.group(1), json == null ? null : json.get("params"), "site");
+                var out = sources.query(appId, m.group(1), json == null ? null : json.get("params"), "site", user == null ? null : user.loginName());
                 res.setStatus(200);
                 res.setContentType("application/json; charset=utf-8");
                 res.getOutputStream().write(Json.write(out).getBytes(StandardCharsets.UTF_8));

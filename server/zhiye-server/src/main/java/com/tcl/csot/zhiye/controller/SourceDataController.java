@@ -30,6 +30,8 @@ public class SourceDataController {
                                      @RequestHeader(value = "Authorization", required = false) String h) {
         String token = h != null && h.startsWith("Bearer ") ? h.substring(7) : h;
         if (!cloud.verifyToken(token).equals(appId)) throw ApiException.notFound("应用");
-        return sources.query(appId, key, body == null ? null : body.get("params"), "preview");
+        String role = cloud.tokenRole(token);
+        String origin = "anon".equals(role) ? "preview_anon" : "preview";
+        return sources.query(appId, key, body == null ? null : body.get("params"), origin, null);
     }
 }

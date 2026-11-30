@@ -151,6 +151,16 @@ public class AccessService {
                 .list().stream().filter(Objects::nonNull).toList();
     }
 
+    /** 绑定的 agw_user 数据源按当前登录访问者工号鉴权，访问级别却是内网公开：发布前拦下 */
+    public List<String> sourcesNeedingLogin(String appId) {
+        return jdbc.sql("""
+                select coalesce(nullif(s.name, ''), s.key)
+                from app_data_source b join data_source s on s.id = b.source_id
+                where b.app_id = ? and s.deleted_at is null and s.auth_type = 'agw_user'
+                order by b.created_at, s.key
+                """).param(appId).query(String.class).list();
+    }
+
     // ---------- 站点会话 ----------
 
     public static final String SITE_COOKIE = "zhiye_site";
@@ -231,6 +241,7 @@ public class AccessService {
         m.put("ssoAvailable", auth.ssoEnabled());
         m.put("author", author(app.id()).map(SsoUser::view).orElse(null));
         m.put("tablesNeedingLogin", tablesNeedingLogin(app.id()));
+        m.put("sourcesNeedingLogin", sourcesNeedingLogin(app.id()));
         m.put("presets", CloudPolicy.presetViews());
         return m;
     }

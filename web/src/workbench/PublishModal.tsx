@@ -252,8 +252,8 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
     setError('');
   };
 
-  const [blocked, setBlocked] = useState<{ tables: string[]; sso: boolean }>({ tables: [], sso: false });
-  const onBlocked = useCallback((tables: string[], sso: boolean) => setBlocked({ tables, sso }), []);
+  const [blocked, setBlocked] = useState<{ tables: string[]; sources: string[]; sso: boolean }>({ tables: [], sources: [], sso: false });
+  const onBlocked = useCallback((tables: string[], sso: boolean, sources: string[] = []) => setBlocked({ tables, sources, sso }), []);
   const accessStateRef = useRef<AccessFormState | null>(null);
   const [accessReady, setAccessReady] = useState(false);
   const [accessErr, setAccessErr] = useState(false);
@@ -525,7 +525,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           )}
           <button
             className="primary-button"
-            disabled={step === 'working' || !v || blocked.tables.length > 0 || !accessReady || accessErr}
+            disabled={step === 'working' || !v || blocked.tables.length > 0 || blocked.sources.length > 0 || !accessReady || accessErr}
             onClick={() => void handleSubmit()}
           >
             {step === 'working'
@@ -821,12 +821,20 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
         </div>
       ) : null}
 
-      {blocked.tables.length ? (
+      {blocked.tables.length || blocked.sources.length ? (
         <p className="cc-warn" role="alert">
           <Icon name="alert" />
-          {blocked.sso
-            ? `表 ${blocked.tables.join('、')} 需要登录身份，请改成「员工登录」后再提交。`
-            : `表 ${blocked.tables.join('、')} 需要登录身份，暂时不能公开发布。请在左侧对话让 Pallas 调整表的数据权限，或接入统一登录后改为「员工登录」。`}
+          {blocked.tables.length > 0
+            ? blocked.sso
+              ? `表 ${blocked.tables.join('、')} 需要登录身份，请改成「员工登录」或「指定人员」后再提交。`
+              : `表 ${blocked.tables.join('、')} 需要登录身份，暂时不能公开发布。请在左侧对话让 Pallas 调整表的数据权限，或接入统一登录后改为「员工登录」。`
+            : ''}
+          {blocked.tables.length > 0 && blocked.sources.length > 0 ? ' ' : ''}
+          {blocked.sources.length > 0
+            ? blocked.sso
+              ? `数据源 ${blocked.sources.join('、')} 按当前登录员工身份鉴权，请改成「员工登录」或「指定人员」后再提交。`
+              : `数据源 ${blocked.sources.join('、')} 按当前登录员工身份鉴权，暂时不能公开发布，请先接入公司统一登录并改为「员工登录」或「指定人员」。`
+            : ''}
         </p>
       ) : needsSave ? (
         <p className="notice-box">有未保存的编辑，提交审核前会先存成新版本。</p>
@@ -834,7 +842,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
         <p className="notice-box">预览和线上共用一份数据，测试数据可先在「云服务」里清空。</p>
       ) : null}
 
-      {error && !blocked.tables.length ? (
+      {error && !blocked.tables.length && !blocked.sources.length ? (
         <p className="inline-error" role="alert">
           {error}
         </p>

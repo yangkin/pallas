@@ -295,7 +295,7 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
         </label>
       ) : null}
       {f.authType === 'agw_client' ? <small className="muted-note">系统身份调用，权限由 AGW 客户端授权决定，无需填写密钥。</small> : null}
-      {f.authType === 'agw_user' ? <small className="muted-note">按工作空间所有者的统一认证工号换取用户令牌，由 AGW 校验该用户的权限。</small> : null}
+      {f.authType === 'agw_user' ? <small className="muted-note">发布站点按当前登录访问者的统一认证工号换取用户令牌（预览与试调按当前作者工号），由 AGW 与下游接口按实际调用人校验权限。</small> : null}
       <label>
         <span className="field-label">返回示例（JSON，AI 据此写解析代码）</span>
         <textarea className="field mono" rows={5} value={f.sample} placeholder='{"rows":[{"hour":8,"input":130,"output":120,"yield":0.92}]}' onChange={(e) => set({ sample: e.target.value })} />

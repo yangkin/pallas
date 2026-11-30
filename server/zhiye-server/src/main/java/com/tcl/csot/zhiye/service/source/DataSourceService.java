@@ -277,23 +277,36 @@ public class DataSourceService {
 
     /** 应用调用：只能调用这个应用绑定的数据源 */
     public Map<String, Object> query(String appId, String key, JsonNode params, String origin) {
+        return query(appId, key, params, origin, null);
+    }
+
+    /**
+     * 应用调用：只能调用这个应用绑定的数据源。
+     * callerLoginName 为当前实际访问员工的统一认证工号：发布站点 / 云函数 / 全栈服务调用 agw_user 数据源时强制按该访问者本人身份鉴权，
+     * 绝不借用应用创建人（workspace owner）的 AGW 令牌。
+     */
+    public Map<String, Object> query(String appId, String key, JsonNode params, String origin, String callerLoginName) {
         Source s = boundSources(appId).stream().filter(x -> x.key().equals(key)).findFirst()
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "SOURCE_NOT_BOUND", "这个应用没有绑定数据源「" + key + "」"));
-        return call(s, params, appId, origin);
+        return call(s, params, appId, origin, callerLoginName);
     }
 
     public Map<String, Object> call(Source s, JsonNode params, String appId, String origin) {
+        return call(s, params, appId, origin, null);
+    }
+
+    public Map<String, Object> call(Source s, JsonNode params, String appId, String origin, String callerLoginName) {
         long start = System.nanoTime();
         Integer status = null;
         try {
             boolean isAgwUser = "agw_user".equals(s.authType());
-            String loginName = isAgwUser ? workspaceLoginName(s, appId) : null;
+            String loginName = isAgwUser ? resolveAgwLoginName(s, appId, origin, callerLoginName) : null;
             boolean hasProjectId = s.authHeader() != null && !s.authHeader().isBlank();
             String cacheKey = isAgwUser ? agwAuthCacheKey(s.url(), hasProjectId) : null;
             List<AgwUserAuthMode> modes = isAgwUser ? resolveAgwUserModes(cacheKey, hasProjectId) : List.of();
             AgwUserAuthMode currentMode = modes.isEmpty() ? null : modes.get(0);
 
-            HttpResponse<InputStream> res = sendChecked(buildRequest(s, params, appId, currentMode));
+            HttpResponse<InputStream> res = sendChecked(buildRequest(s, params, appId, currentMode, loginName));
             status = res.statusCode();
             String text = readBodyText(res);
 
@@ -304,7 +317,7 @@ public class DataSourceService {
                 List<String> tried = new ArrayList<>();
                 tried.add(String.valueOf(currentMode));
                 // 1) 先用刷新后的新令牌复试首选模式（解决 Metis/AGW 令牌提前失效）
-                HttpResponse<InputStream> retryRes = sendChecked(buildRequest(s, params, appId, currentMode));
+                HttpResponse<InputStream> retryRes = sendChecked(buildRequest(s, params, appId, currentMode, loginName));
                 status = retryRes.statusCode();
                 text = readBodyText(retryRes);
                 res = retryRes;
@@ -313,7 +326,7 @@ public class DataSourceService {
                     for (int i = 1; i < modes.size(); i++) {
                         AgwUserAuthMode alt = modes.get(i);
                         tried.add(alt.name());
-                        HttpResponse<InputStream> altRes = sendChecked(buildRequest(s, params, appId, alt));
+                        HttpResponse<InputStream> altRes = sendChecked(buildRequest(s, params, appId, alt, loginName));
                         int altStatus = altRes.statusCode();
                         String altText = readBodyText(altRes);
                         if (altStatus != 401) {
@@ -432,10 +445,14 @@ public class DataSourceService {
 
     HttpRequest buildRequest(Source s, JsonNode params, String appId) throws Exception {
         boolean hasProjectId = s.authHeader() != null && !s.authHeader().isBlank();
-        return buildRequest(s, params, appId, hasProjectId ? AgwUserAuthMode.METIS_AUTHENTICATION : AgwUserAuthMode.AGW_JWT_RAW);
+        return buildRequest(s, params, appId, hasProjectId ? AgwUserAuthMode.METIS_AUTHENTICATION : AgwUserAuthMode.AGW_JWT_RAW, null);
     }
 
     HttpRequest buildRequest(Source s, JsonNode params, String appId, AgwUserAuthMode agwUserMode) throws Exception {
+        return buildRequest(s, params, appId, agwUserMode, null);
+    }
+
+    HttpRequest buildRequest(Source s, JsonNode params, String appId, AgwUserAuthMode agwUserMode, String agwLoginName) throws Exception {
         Map<String, String> values = checkParams(s, params);
         Map<String, Param> defs = new HashMap<>();
         for (Param p : s.params()) defs.put(p.name(), p);
@@ -479,7 +496,7 @@ public class DataSourceService {
             case "bearer" -> b.header("Authorization", "Bearer " + secret);
             case "agw_client" -> b.header("Authorization", agwClient.authorization());
             case "agw_user" -> {
-                String loginName = workspaceLoginName(s, appId);
+                String loginName = (agwLoginName != null && !agwLoginName.isBlank()) ? agwLoginName.trim() : workspaceLoginName(s, appId);
                 boolean hasProjectId = s.authHeader() != null && !s.authHeader().isBlank();
                 AgwUserAuthMode mode = agwUserMode != null ? agwUserMode
                         : (hasProjectId ? AgwUserAuthMode.METIS_AUTHENTICATION : AgwUserAuthMode.AGW_JWT_RAW);
@@ -653,7 +670,7 @@ public class DataSourceService {
         if (list.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("\n\n## 已绑定的数据源（只读，真实数据）\n");
         if (isService) {
-            sb.append("本应用为全栈后端服务：**服务端**直接用已注入的环境变量调用 `POST ${ZHIYE_CONNECTOR_API}/source/query`（Header `Authorization: Bearer ${ZHIYE_CONNECTOR_TOKEN}`，Body `{ \"key\": \"调用名\", \"params\": { ... } }`，返回 `{ \"data\": <上游原始JSON>, \"status\": 200 }`），由平台代发请求并注入凭证与审计；")
+            sb.append("本应用为全栈后端服务：**服务端**直接用已注入的环境变量调用 `POST ${ZHIYE_CONNECTOR_API}/source/query`（Header `Authorization: Bearer ${ZHIYE_CONNECTOR_TOKEN}`，若绑定了 AGW 用户态数据源请同时透传当前登录用户的 `X-Zhiye-User-Login` 请求头，Body `{ \"key\": \"调用名\", \"params\": { ... } }`，返回 `{ \"data\": <上游原始JSON>, \"status\": 200 }`），由平台代发请求并注入凭证与审计；")
               .append("严禁在代码里写死上游地址或凭证，也不要绕过代理直连。后端封装成自己的 `/api/...` 接口给前端消费，并处理加载中、错误（返回可读 message）和空数据状态。\n");
         } else {
             sb.append("用 `await window.zhiye.source.query('调用名', { 参数 })` 取数，返回接口原始 JSON；平台代理请求并注入凭证，")
@@ -975,6 +992,29 @@ public class DataSourceService {
     }
 
     // ---------------- 凭证加解密 ----------------
+
+    /**
+     * 解析 agw_user 数据源的调用工号：
+     * - 发布站点（site）、云函数（fn）、全栈后端（service）与匿名预览（preview_anon）：严格要求当前访问者本人的登录工号，绝不回退借用创建人身份；
+     * - 工作台预览（preview）、试调用（test）、对话探查（ask_chat）、自动化定时触发（fn_trigger）：使用传入工号或工作空间所有者工号。
+     */
+    private String resolveAgwLoginName(Source s, String appId, String origin, String callerLoginName) {
+        String caller = callerLoginName == null ? "" : callerLoginName.trim();
+        if ("preview_anon".equals(origin)) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "当前预览为未登录视角，该数据源按员工本人身份鉴权，需要登录后才能调用");
+        }
+        if ("site".equals(origin) || "fn".equals(origin) || "service".equals(origin)) {
+            if (caller.isEmpty()) {
+                String msg = "service".equals(origin)
+                        ? "该数据源按当前登录员工身份鉴权，请使用公司统一账号登录并在服务端调用时透传 X-Zhiye-User-Login 请求头"
+                        : "该数据源按当前登录员工身份鉴权，请先使用公司统一账号登录（并在发布设置中选择「员工登录」或「指定人员」）";
+                throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", msg);
+            }
+            return caller;
+        }
+        if (!caller.isEmpty()) return caller;
+        return workspaceLoginName(s, appId);
+    }
 
     private String workspaceLoginName(Source s, String appId) {
         String ws = s.workspaceId();

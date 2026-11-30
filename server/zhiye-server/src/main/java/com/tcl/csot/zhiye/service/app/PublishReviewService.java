@@ -147,9 +147,14 @@ public class PublishReviewService {
         VersionRow ver = versions.find(vid).filter(v -> v.appId().equals(app.id()))
                 .orElseThrow(() -> ApiException.notFound("版本"));
 
-        // 静态/云应用前置校验构建产物与表权限，避免无效单流入管理员队列
+        // 静态/云应用与 AGW 用户态数据源前置校验，避免无效单流入管理员队列
         AccessService.Access acc = accessService.get(app.id());
         String accessLevel = acc.level();
+        List<String> sourcesNeedLogin = acc.needsLogin() ? List.of() : accessService.sourcesNeedingLogin(app.id());
+        if (!sourcesNeedLogin.isEmpty()) {
+            throw ApiException.conflict("ACCESS_MISMATCH", "数据源 " + String.join("、", sourcesNeedLogin)
+                    + " 按当前登录员工身份鉴权，请先在访问范围中改为「员工登录」或「指定人员」后再提交发布审核");
+        }
         if (!app.isService()) {
             if (versions.build(ver.buildId()).isEmpty()) {
                 throw ApiException.conflict("BUILD_MISSING", "当前版本缺少构建产物，无法提交发布申请");

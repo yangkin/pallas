@@ -651,6 +651,11 @@ public class AppService {
         String vid = versionId == null || versionId.isBlank() ? app.currentVersionId() : versionId;
         if (vid == null) throw ApiException.conflict("INVALID_PHASE", "请先完成生成再发布");
         VersionRow v = versions.find(vid).filter(x -> x.appId().equals(app.id())).orElseThrow(() -> ApiException.notFound("版本"));
+        var acc = accessService.get(app.id());
+        List<String> sourcesNeedLogin = acc.needsLogin() ? List.of() : accessService.sourcesNeedingLogin(app.id());
+        if (!sourcesNeedLogin.isEmpty())
+            throw ApiException.conflict("ACCESS_MISMATCH", "数据源 " + String.join("、", sourcesNeedLogin)
+                    + " 按当前登录员工身份鉴权，但应用现在是「内网公开」。请在发布设置里改成「员工登录」或「指定人员」");
         if (app.isService()) {
             if (monolithService == null) throw ApiException.conflict("SERVICE_DISABLED", "当前环境未启用单体后端托管服务");
             try {
@@ -663,7 +668,6 @@ public class AppService {
         }
         if (versions.build(v.buildId()).isEmpty()) throw ApiException.conflict("BUILD_MISSING", "这个版本没有可用的构建产物");
         // 20.4.3：表的权限需要知道「是谁」，但应用是内网公开（谁都能打开、没人登录）——发布出去就会全部报错，先拦下
-        var acc = accessService.get(app.id());
         List<String> needLogin = acc.needsLogin() ? List.of() : accessService.tablesNeedingLogin(app.id());
         if (!needLogin.isEmpty())
             throw ApiException.conflict("ACCESS_MISMATCH", "数据表 " + String.join("、", needLogin)

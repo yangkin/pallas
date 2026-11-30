@@ -69,10 +69,14 @@ public class InternalAppConnectorController {
 
     @PostMapping("/internal/app-connectors/source/query")
     public Map<String, Object> internalSourceQuery(@RequestHeader(value = "Authorization", required = false) String auth,
+                                                   @RequestHeader(value = "X-Zhiye-User-Login", required = false) String userLoginHeader,
                                                    @RequestBody(required = false) JsonNode b) {
         String appId = connectors.verifyAppConnectorToken(auth);
         String key = b == null ? "" : b.path("key").asText(b.path("name").asText("")).trim();
         JsonNode params = b == null ? null : b.get("params");
-        return sources.query(appId, key, params, "service");
+        String callerLogin = (userLoginHeader != null && !userLoginHeader.isBlank())
+                ? userLoginHeader.trim()
+                : (b == null ? "" : b.path("userLogin").asText(b.path("loginName").asText("")).trim());
+        return sources.query(appId, key, params, "service", callerLogin.isEmpty() ? null : callerLogin);
     }
 }

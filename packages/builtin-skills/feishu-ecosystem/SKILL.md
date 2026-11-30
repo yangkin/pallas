@@ -73,7 +73,7 @@ export default async function (args, ctx) {
 平台在预览槽位、活体开发环境与线上托管容器运行时均会自动注入环境变量 `ZHIYE_CONNECTOR_API`、`ZHIYE_CONNECTOR_TOKEN` 以及默认 `ZHIYE_FEISHU_BOT_ID`（严禁在前端直连 `open.feishu.cn` 或硬编码密钥，也无需用户到「环境变量」面板手动填写）：
 - **推送飞书卡片**：`POST ${ZHIYE_CONNECTOR_API}/feishu/send-card`，Header `Authorization: Bearer ${ZHIYE_CONNECTOR_TOKEN}`，JSON `{ connectorId: body.connectorId || process.env.ZHIYE_FEISHU_BOT_ID || '', title, content, templateColor, fields }`（**不需要 `groupId` / `FEISHU_GROUP_ID`**）
 - **多维表格 CRUD**：`POST ${ZHIYE_CONNECTOR_API}/bitable/list`（返回 `{ ok, total, items, data }`）、`.../bitable/create`（返回 `{ ok, record_id, recordId, fields, data }`）、`.../bitable/update`（返回 `{ ok, record_id, recordId, fields, data }`）
-- **绑定数据源查询**：`POST ${ZHIYE_CONNECTOR_API}/source/query`，JSON `{ key, params }`，返回 `{ data, status }`
+- **绑定数据源查询**：`POST ${ZHIYE_CONNECTOR_API}/source/query`，JSON `{ key, params }`，返回 `{ data, status }`（若调用 AGW 用户态数据源，请同时转发前端请求带来的 `X-Zhiye-User-Login` 头，由 AGW 按当前访问员工身份校验权限）
 - **员工目录查询**：`POST ${ZHIYE_CONNECTOR_API}/org/employees`，JSON `{ q }`
 - 注意：离线构建沙箱的 `test_endpoint` 不注入连接器地址（无外网隔离），预览部署与线上运行态都会自动注入。
 

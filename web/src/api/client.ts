@@ -189,6 +189,7 @@ export interface SiteAccess {
   ssoAvailable: boolean;
   author: { id: string; loginName: string; realName: string; email?: string } | null;
   tablesNeedingLogin: string[];
+  sourcesNeedingLogin?: string[];
   presets: CloudPreset[];
 }
 export interface CloudTableInfo { name: string; description?: string; columns: Record<string, string>; policy: { preset?: string; fields?: Record<string, unknown> } | null }

@@ -53,7 +53,7 @@ export function AccessForm({
 }: {
   appId: string;
   compact?: boolean;
-  onBlocked?: (tables: string[], ssoAvailable: boolean) => void;
+  onBlocked?: (tables: string[], ssoAvailable: boolean, sources: string[]) => void;
   onStateChange?: (state: AccessFormState) => void;
 }) {
   const qc = useQueryClient();
@@ -106,10 +106,18 @@ export function AccessForm({
 
   if (q.isLoading) return <LoadingState label="正在读取访问设置…" />;
   if (q.error || !a) return <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
-  const mismatch = level === 'public' && a.tablesNeedingLogin.length > 0;
+  const sourcesNeedingLogin = a.sourcesNeedingLogin ?? [];
+  const mismatchTables = level === 'public' && a.tablesNeedingLogin.length > 0;
+  const mismatchSources = level === 'public' && sourcesNeedingLogin.length > 0;
+  const mismatch = mismatchTables || mismatchSources;
   return (
     <>
-    <BlockedReport tables={mismatch ? a.tablesNeedingLogin : []} sso={a.ssoAvailable} onBlocked={onBlocked} />
+    <BlockedReport
+      tables={mismatchTables ? a.tablesNeedingLogin : []}
+      sources={mismatchSources ? sourcesNeedingLogin : []}
+      sso={a.ssoAvailable}
+      onBlocked={onBlocked}
+    />
     <div className={`cc-access ${compact ? 'is-compact' : ''}`}>
       <div className="cc-access-options" role="radiogroup" aria-label="谁能打开这个应用">
         {ACCESS_OPTIONS.map((o) => {
@@ -147,7 +155,13 @@ export function AccessForm({
       {mismatch && !compact ? (
         <p className="cc-warn" role="alert">
           <Icon name="alert" />
-          数据表 {a.tablesNeedingLogin.join('、')} 需要知道是谁在用，「内网公开」时无法发布。请改成「员工登录」，或在数据控制台调整这些表的权限。
+          {mismatchTables
+            ? `数据表 ${a.tablesNeedingLogin.join('、')} 需要知道是谁在用，「内网公开」时无法发布。请改成「员工登录」，或在数据控制台调整这些表的权限。`
+            : ''}
+          {mismatchTables && mismatchSources ? ' ' : ''}
+          {mismatchSources
+            ? `数据源 ${sourcesNeedingLogin.join('、')} 按当前登录员工身份鉴权，「内网公开」时无法发布。请改成「员工登录」或「指定人员」。`
+            : ''}
         </p>
       ) : null}
       {err ? (
@@ -172,9 +186,23 @@ export function AccessForm({
   );
 }
 
-function BlockedReport({ tables, sso, onBlocked }: { tables: string[]; sso: boolean; onBlocked?: (tables: string[], sso: boolean) => void }) {
-  const key = tables.join(',');
-  useEffect(() => onBlocked?.(key ? key.split(',') : [], sso), [key, sso, onBlocked]);
+function BlockedReport({
+  tables,
+  sources,
+  sso,
+  onBlocked,
+}: {
+  tables: string[];
+  sources: string[];
+  sso: boolean;
+  onBlocked?: (tables: string[], sso: boolean, sources: string[]) => void;
+}) {
+  const tKey = tables.join(',');
+  const sKey = sources.join(',');
+  useEffect(
+    () => onBlocked?.(tKey ? tKey.split(',') : [], sso, sKey ? sKey.split(',') : []),
+    [tKey, sKey, sso, onBlocked],
+  );
   return null;
 }
 
