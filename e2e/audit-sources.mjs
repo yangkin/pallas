@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 
-const base = (process.env.ZHIYE_BASE_URL || 'https://zhiye.csot.tcl.com').replace(/\/$/, '')
+const base = (process.env.ZHIYE_BASE_URL || 'https://pallas.csot.tcl.com').replace(/\/$/, '')
 const account = process.env.ZHIYE_TEST_ACCOUNT || 'yangkai37'
 const password = process.env.ZHIYE_TEST_PASSWORD
 if (!password) throw new Error('需要 ZHIYE_TEST_PASSWORD')

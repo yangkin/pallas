@@ -224,7 +224,7 @@ export const OPS_AND_REFERENCE_ARTICLES: HelpArticle[] = [
 
 1. **PostgreSQL 16**：账号具备 \`CREATE SCHEMA\` 权限，启动日志显示 Flyway 迁移至最新 \`vNN\`。
 2. **核心 Secret**：\`ZHIYE_CLOUD_SECRET\`（≥ 32 位随机串）、数据库密码、对象存储凭据、OpenSandbox 与五星 AI 岛服务令牌均已入 Secret。
-3. **三域名一致**：\`ZHIYE_PUBLIC_BASE_URL\`、\`ZHIYE_PREVIEW_BASE\`、\`ZHIYE_SITE_HOST_SUFFIX\` 与泛域名 TLS 证书匹配。
+3. **三域名一致**：主站 \`pallas.csot.tcl.com\`、预览 \`preview.pallas.csot.tcl.com\` 与发布站点泛域名 \`*.pallas.csot.tcl.com\` 与 \`ZHIYE_PUBLIC_BASE_URL\`、\`ZHIYE_PREVIEW_BASE\`、\`ZHIYE_SITE_HOST_SUFFIX\`、\`ZHIYE_SSO_REDIRECT_URL\` 保持一致。
 4. **Ingress 参数**：SSE 不断流、上传 50 MB ZIP 无 413 拦截。
 5. **沙箱联通与出网隔离**：OpenSandbox 可正常拉起并访问 \`ZHIYE_GATEWAY_URL\`，默认拒绝直连外网。
 6. **SSO 回调与白名单**：\`https://主站域名/access_token\` 已在统一认证网关登记，白名单开关按环境确认。

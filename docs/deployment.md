@@ -98,7 +98,7 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 | `KIMI_API_KEY`* / `DEEPSEEK_API_KEY`* + `ZHIYE_LLM_*` | — | 本地统一上游（不开五星AI岛时） |
 | `ZHIYE_AUTH_MODE` | `anonymous` | `sso` 开启统一登录 |
 | `ZHIYE_AUTH_LOGIN_ALLOWLIST_ENABLED` | `true`（base 配置） | 人员管理：sso 下开启登录白名单，仅「管理 → 人员管理」中启用的人员与管理员可登录，其他账号登录返回 403 `PLATFORM_ACCESS_DENIED`；本地开发/测试默认关闭 |
-| `ZHIYE_SSO_GATEWAY_URL`、`ZHIYE_SSO_CLIENT_ID`、`ZHIYE_SSO_REDIRECT_URL`、`ZHIYE_SSO_SECURE_COOKIE` | 测试网关 / `SSO-METIS` / — / `true` | 统一认证；回调地址要在网关登记，形如 `https://织页域名/access_token` |
+| `ZHIYE_SSO_GATEWAY_URL`、`ZHIYE_SSO_CLIENT_ID`、`ZHIYE_SSO_REDIRECT_URL`、`ZHIYE_SSO_SECURE_COOKIE` | 测试网关 / `SSO-METIS` / — / `true` | 统一认证；回调地址要在网关登记，形如 `https://pallas.csot.tcl.com/access_token` |
 | `ZHIYE_FIVESTAR_ENABLED`、`ZHIYE_FIVESTAR_ORG`、`ZHIYE_OPENCLAW_BASE_URL`、`ZHIYE_LLM_GATEWAY_URL` | `false` / 31 / — / — | 五星AI岛模型、额度、llm-gateway 路由（需要 sso） |
 | `ZHIYE_FIVESTAR_PROJECT_ID` | `zhiye` | 发往 llm-gateway 的来源项目标识 |
 | `ZHIYE_OPENCLAW_INTERNAL_TOKEN`* | — | 调 openclaw 内部接口的服务令牌（api 和 site 都要） |
@@ -118,7 +118,7 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 
 1. 数据库：RDS PostgreSQL 16 可达，账号有建 schema 权限（每个应用的云数据库是一个 schema）；首次启动 Flyway 自动迁移到最新版本（日志里 `now at version vNN`）。
 2. 密钥：`ZHIYE_CLOUD_SECRET`、数据库密码、对象存储、OpenSandbox、（开五星时）`ZHIYE_OPENCLAW_INTERNAL_TOKEN` 和 `ZHIYE_FIVESTAR_PUBLIC_KEY` 都在 Secret 里；模型密钥只给 api。
-3. 域名：工作台、预览、发布站点三个域名（站点用通配符证书）；`ZHIYE_PUBLIC_BASE_URL`、`ZHIYE_PREVIEW_BASE`、`ZHIYE_SITE_HOST_SUFFIX` 一致。证书 SAN 必须覆盖工作台、预览及 `*.zhiye.csot.tcl.com` 这类发布站点泛域名；只有 `*.csot.tcl.com` 时不能覆盖多级子域名，浏览器会报 `ERR_CERT_COMMON_NAME_INVALID`。
+3. 域名：工作台、预览、发布站点三个域名（`pallas.csot.tcl.com`、`preview.pallas.csot.tcl.com`、`*.pallas.csot.tcl.com`）；`ZHIYE_PUBLIC_BASE_URL`、`ZHIYE_PREVIEW_BASE`、`ZHIYE_SITE_HOST_SUFFIX` 一致。若全站含二级子域均走 HTTPS，证书 SAN 必须覆盖主站、预览及 `*.pallas.csot.tcl.com` 泛域名；只有 `*.csot.tcl.com` 时仅覆盖一级子域 `pallas.csot.tcl.com`，二级子域须走 HTTP 或申请独立二级泛域名证书（否则浏览器报 `ERR_CERT_COMMON_NAME_INVALID`）。
 4. Ingress：SSE 不缓冲、读超时 ≥ 10 分钟、请求体 ≥ 61 MB（导入）。
 5. 沙箱：OpenSandbox 能创建沙箱、PVC 能挂进去、沙箱能访问 `ZHIYE_GATEWAY_URL`、出网默认拒绝（`deploy/k8s/README.md` 第 9 节逐项验证）。
 6. 登录：开 sso 时回调地址已登记；登录 → 回到原页面；会话过期后被引导重新登录（草稿保留）。

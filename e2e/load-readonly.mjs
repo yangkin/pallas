@@ -4,7 +4,7 @@ const args = Object.fromEntries(process.argv.slice(2).map((x) => {
   const i = x.indexOf('=')
   return [i < 0 ? x.slice(2) : x.slice(2, i), i < 0 ? 'true' : x.slice(i + 1)]
 }))
-const base = (args.base || 'https://zhiye.csot.tcl.com').replace(/\/$/, '')
+const base = (args.base || 'https://pallas.csot.tcl.com').replace(/\/$/, '')
 const publicUrl = args.public || ''
 const levels = (args.levels || '5,20,50,100').split(',').map(Number)
 const durationSec = Number(args.duration || 15)

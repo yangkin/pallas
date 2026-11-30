@@ -5,14 +5,14 @@ metadata:
   namespace: zhiye
 spec:
   ingressClassName: traefik
-  # 仅一级子域 zhiye.csot.tcl.com 命中公司 *.csot.tcl.com 通配符证书；
-  # 二级子域 preview.zhiye.csot.tcl.com 与 *.zhiye.csot.tcl.com 走 HTTP 80（避免通配符证书层级不匹配告警）
+  # 仅一级子域 pallas.csot.tcl.com 命中公司 *.csot.tcl.com 通配符证书；
+  # 二级子域 preview.pallas.csot.tcl.com 与 *.pallas.csot.tcl.com 走 HTTP 80（避免通配符证书层级不匹配告警）
   tls:
     - hosts:
-        - zhiye.csot.tcl.com
+        - pallas.csot.tcl.com
       secretName: zhiye-tls
   rules:
-    - host: zhiye.csot.tcl.com
+    - host: pallas.csot.tcl.com
       http:
         paths:
           - path: /t/
@@ -27,13 +27,13 @@ spec:
           - path: /
             pathType: Prefix
             backend: { service: { name: zhiye-api, port: { number: 8080 } } }
-    - host: preview.zhiye.csot.tcl.com
+    - host: preview.pallas.csot.tcl.com
       http:
         paths:
           - path: /
             pathType: Prefix
             backend: { service: { name: zhiye-site, port: { number: 8083 } } }
-    - host: "*.zhiye.csot.tcl.com"
+    - host: "*.pallas.csot.tcl.com"
       http:
         paths:
           - path: /

@@ -100,7 +100,7 @@ public class SiteFilter extends OncePerRequestFilter {
         String host = Optional.ofNullable(req.getHeader("Host")).orElse("");
         String uri = URLDecoder.decode(req.getRequestURI(), StandardCharsets.UTF_8);
         Matcher h = hostPattern.matcher(host);
-        // 预览域名（preview.zhiye…）也落在发布站点泛域名 *.zhiye… 里：不能当成 slug=preview 的应用站点
+        // 预览域名（preview.pallas…）也落在发布站点泛域名 *.pallas… 里：不能当成 slug=preview 的应用站点
         boolean previewDomain = !previewHost.isEmpty() && host.replaceFirst(":\\d+$", "").equalsIgnoreCase(previewHost);
         if (h.matches() && !previewDomain) {
             String slug = h.group(1).toLowerCase();

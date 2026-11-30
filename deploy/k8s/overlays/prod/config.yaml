@@ -14,13 +14,13 @@ data:
   ZHIYE_FIVESTAR_MOCK: "false"
   ZHIYE_SKILLHUB_ENABLED: "true"
   ZHIYE_SKILLHUB_MOCK: "false"
-  ZHIYE_PUBLIC_BASE_URL: https://zhiye.csot.tcl.com
-  ZHIYE_PREVIEW_BASE: http://preview.zhiye.csot.tcl.com
-  ZHIYE_SITE_BUILD_PREVIEW_BASE: https://zhiye.csot.tcl.com
-  ZHIYE_SITE_TEMPLATE_PREVIEW_BASE: https://zhiye.csot.tcl.com
+  ZHIYE_PUBLIC_BASE_URL: https://pallas.csot.tcl.com
+  ZHIYE_PREVIEW_BASE: http://preview.pallas.csot.tcl.com
+  ZHIYE_SITE_BUILD_PREVIEW_BASE: https://pallas.csot.tcl.com
+  ZHIYE_SITE_TEMPLATE_PREVIEW_BASE: https://pallas.csot.tcl.com
   ZHIYE_SITE_SCHEME: http
-  ZHIYE_SITE_HOST_SUFFIX: zhiye.csot.tcl.com
-  ZHIYE_SSO_REDIRECT_URL: https://zhiye.csot.tcl.com/access_token
+  ZHIYE_SITE_HOST_SUFFIX: pallas.csot.tcl.com
+  ZHIYE_SSO_REDIRECT_URL: https://pallas.csot.tcl.com/access_token
   # 正式统一认证走 metis 网关，由它跳转到 sso.csot.tcl.com 授权页
   ZHIYE_SSO_GATEWAY_URL: http://metis.csot.tcl.com
   # 五星AI岛 / SkillHub / AGW 正式地址

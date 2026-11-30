@@ -89,21 +89,21 @@ class DocxExtractorAndHttpSiteTest {
     @Test
     void siteCookieRespectsHttpSiteSchemeEvenWhenMainSsoIsSecure() {
         AuthProperties.Sso ssoHttps = new AuthProperties.Sso(
-                "https://sso.example.com", "/oauth/csot/login", "SSO-METIS", "https://zhiye.csot.tcl.com/access_token",
+                "https://sso.example.com", "/oauth/csot/login", "SSO-METIS", "https://pallas.csot.tcl.com/access_token",
                 null, 10, "zhiye_session", 7, true);
         AuthProperties authProps = new AuthProperties("sso", false, ssoHttps);
 
         ZhiyeProperties httpSites = new ZhiyeProperties(
-                null, null, "https://zhiye.csot.tcl.com",
-                new ZhiyeProperties.Site("http://preview.zhiye.csot.tcl.com", "http", "zhiye.csot.tcl.com", null, null),
+                null, null, "https://pallas.csot.tcl.com",
+                new ZhiyeProperties.Site("http://preview.pallas.csot.tcl.com", "http", "pallas.csot.tcl.com", null, null),
                 null, null, null, null, null, null, null, null, null, null, null);
         AccessService httpAccess = new AccessService(null, null, authProps, httpSites);
         String httpCookie = httpAccess.siteCookie("tok123", Duration.ofDays(7));
         assertThat(httpCookie).contains("zhiye_site=tok123").contains("HttpOnly").doesNotContain("Secure");
 
         ZhiyeProperties httpsSites = new ZhiyeProperties(
-                null, null, "https://zhiye.csot.tcl.com",
-                new ZhiyeProperties.Site("https://preview.zhiye.csot.tcl.com", "https", "zhiye.csot.tcl.com", null, null),
+                null, null, "https://pallas.csot.tcl.com",
+                new ZhiyeProperties.Site("https://preview.pallas.csot.tcl.com", "https", "pallas.csot.tcl.com", null, null),
                 null, null, null, null, null, null, null, null, null, null, null);
         AccessService httpsAccess = new AccessService(null, null, authProps, httpsSites);
         String httpsCookie = httpsAccess.siteCookie("tok123", Duration.ofDays(7));

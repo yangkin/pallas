@@ -11,10 +11,10 @@ spec:
   ingressClassName: traefik
   tls:
     - hosts:
-        - zhiye.csot.tcl.com
+        - pallas.csot.tcl.com
       secretName: zhiye-tls
   rules:
-    - host: zhiye.csot.tcl.com
+    - host: pallas.csot.tcl.com
       http:
         paths:
           - path: /api/imports/upload
