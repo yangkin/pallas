@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -78,7 +78,7 @@ function PetFace() {
   );
 }
 
-function AssistantBody({ msg }: { msg: UiMsg }) {
+function AssistantBody({ msg, onOpenHelpLink }: { msg: UiMsg; onOpenHelpLink: (href: string) => void }) {
   const html = useMemo(() => (msg.content ? renderMarkdown(msg.content) : ''), [msg.content]);
   const [copied, setCopied] = useState(false);
   if (msg.status === 'pending' || (msg.status === 'streaming' && !msg.content)) {
@@ -102,9 +102,17 @@ function AssistantBody({ msg }: { msg: UiMsg }) {
       toast('复制未成功，请直接选中文字按 Ctrl/⌘+C 复制', 'error');
     }
   };
+  const onMdClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const a = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
+    const href = a?.getAttribute('href') || '';
+    if (href.startsWith('/help')) {
+      e.preventDefault();
+      onOpenHelpLink(href);
+    }
+  };
   return (
     <>
-      <div className="xz-md" dangerouslySetInnerHTML={{ __html: html }} />
+      <div className="xz-md" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
       {msg.status === 'streaming' ? <span className="xz-caret" aria-hidden="true" /> : null}
       {msg.status === 'stopped' ? <small className="xz-note">已停止回答</small> : null}
       {msg.status === 'error' ? <small className="xz-note err">回答中断了</small> : null}
@@ -122,6 +130,7 @@ function AssistantBody({ msg }: { msg: UiMsg }) {
 
 /** 小织的使用帮助面板（右侧抽屉）：模型对话 + 历史 + 截图 + 问题上报；服务不可用时退回内置常见问题。 */
 export function HelpPanel() {
+  const navigate = useNavigate();
   const panelRef = useRef<HTMLElement | null>(null);
   const open = useUi((s) => s.helpOpen);
   const setOpen = useUi((s) => s.setHelpOpen);
@@ -875,7 +884,13 @@ export function HelpPanel() {
                 <PetFace />
                 {/* help-msg pet：兼容 e2e/tests/ui-flows.spec.ts 的旧选择器 */}
                 <div className="xz-bubble bot help-msg pet">
-                  <AssistantBody msg={m} />
+                  <AssistantBody
+                    msg={m}
+                    onOpenHelpLink={(href) => {
+                      setOpen(false);
+                      navigate(href);
+                    }}
+                  />
                 </div>
               </div>
             ),

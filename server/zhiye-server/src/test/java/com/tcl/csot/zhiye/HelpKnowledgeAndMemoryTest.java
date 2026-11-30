@@ -48,6 +48,12 @@ class HelpKnowledgeAndMemoryTest extends IntegrationTest {
                 .contains("不会串数据")
                 .contains("脚本运行控制台")
                 .contains("Excel / CSV")
+                .contains("Pallas 帮助中心")
+                .contains("/help/cloud/cloud-policies")
+                .contains("own_admin_read")
+                .contains("db_insert")
+                .contains("HMAC")
+                .contains("500 人")
                 .doesNotContain("织页")
                 .doesNotContain("小织");
 
