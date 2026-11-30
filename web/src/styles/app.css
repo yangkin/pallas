@@ -2210,6 +2210,7 @@ body.studio-mode,.studio-shell,.studio-main.main-workspace,.studio-header{backgr
 .task-card .progress-title>small{margin-left:auto;flex:none}
 .assistant-message + .user-message,.stop-note + .user-message{margin-top:18px}
 .stopped-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%}
+.stopped-composer-bar.is-conversational{padding-bottom:8px;margin-bottom:6px;border-bottom:1px solid var(--st-border,rgba(15,23,42,.08))}
 .stopped-composer-bar>span{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--st-muted,#546278)}
 .stopped-composer-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .mixed-preview-card{width:min(560px,100%);max-width:560px;margin:auto;padding:30px 30px 26px;gap:0;text-align:left;align-items:stretch;background:linear-gradient(180deg,#fff 0%,#fafcfd 100%);border:1px solid var(--st-line,#e8eaee);border-radius:20px;box-shadow:0 18px 48px #212d3f12,0 2px 6px #212d3f0a}
