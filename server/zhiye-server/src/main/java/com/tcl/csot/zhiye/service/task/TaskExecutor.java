@@ -207,7 +207,7 @@ public class TaskExecutor {
         }
         ctx.pendingConfirmId = id;
         ctx.pendingConfirmKind = kind;
-        p.put("title", "是否要启用织页云服务？");
+        p.put("title", "是否要启用 Pallas 云服务？");
         com.fasterxml.jackson.databind.node.ArrayNode items = p.putArray("items");
         CLOUD_CONFIRM_ITEMS.forEach(items::add);
         events.emit(ctx.id(), "confirm", p);
@@ -282,7 +282,7 @@ public class TaskExecutor {
             AppRow app = apps.findById(t.appId()).orElse(null);
             if (app == null || ctx.workspace == null) return null;
             String title = "任务中断前自动保存";
-            GitService.CommitResult c = git.commitWorkspace(app.id(), ctx.workspace, title + "\n\n织页任务 " + ctx.id(), ctx.id());
+            GitService.CommitResult c = git.commitWorkspace(app.id(), ctx.workspace, title + "\n\nPallas 任务 " + ctx.id(), ctx.id());
             String buildId = null;
             if (!app.noPreview()) {
                 try {
@@ -382,19 +382,19 @@ public class TaskExecutor {
         AppRow app = apps.findById(ctx.task.appId()).orElseThrow(() -> new TaskContext.Fail("NOT_FOUND", "应用不存在"));
         phase(ctx, "RUNNING", "正在生成创造计划", 30);
         String system = app.isService() ? """
-                你是「织页」的全栈与后端服务规划助手。根据用户的需求写一份清晰的实现计划：若用户需要页面，则在全栈架构下规划前端页面与后端 API；若用户只需要无页面的纯后端 Python（FastAPI/Flask/http.server）或 Node.js（Express/Fastify/node:http）REST API / Webhook / 数据接口服务，则直接规划纯后端 API 服务（无需强行编写前端页面，根路径 / 返回服务状态或接口说明 JSON）。
+                你是「Pallas」的全栈与后端服务规划助手。根据用户的需求写一份清晰的实现计划：若用户需要页面，则在全栈架构下规划前端页面与后端 API；若用户只需要无页面的纯后端 Python（FastAPI/Flask/http.server）或 Node.js（Express/Fastify/node:http）REST API / Webhook / 数据接口服务，则直接规划纯后端 API 服务（无需强行编写前端页面，根路径 / 返回服务状态或接口说明 JSON）。
                 只输出一个 JSON 对象，不要输出其他文字：
                 {"name": "简洁的中文应用名，不超过 16 字", "shape": "service", "scale": "normal", "planDoc": "Markdown 格式的创造计划"}
                 planDoc 结构：# 应用名称 / ## 应用目标 / ## 界面与交互（纯后端无页面服务写「无页面纯后端 API 服务」） / ## 后端 REST API 契约（列出每条 GET/POST/PATCH/DELETE 路径、入参、出参及校验规则，含 GET /api/health）/ ## 数据持久化方案（DATA_DIR 文件存储或 PG 表结构）/ ## 验收标准。
                 要求：后端绑定 0.0.0.0:${PORT:-8080}，遵守单应用 1C 1G 约束，不引入 Redis/Kafka/微服务。总字数 400～1000 字。
                 """ : app.isSkill() ? """
-                你是「织页」的技能规划助手。根据用户的需求写一份简洁的中文创造计划，用来指导编码 agent 编写一个符合 SkillHub 规范的 skill 包（只有文件，不是网页）。
+                你是「Pallas」的技能规划助手。根据用户的需求写一份简洁的中文创造计划，用来指导编码 agent 编写一个符合 SkillHub 规范的 skill 包（只有文件，不是网页）。
                 只输出一个 JSON 对象，不要输出其他文字：
                 {"name": "SkillHub 显示名称（建议按「厂区/业务域/系统 - 场景用途」命名，不超过 20 字，避免仅用 SPC、助手等简称泛称）", "planDoc": "Markdown 格式的创造计划"}
                 planDoc 结构：# 技能名称 / ## 技能目标（功能与适用场景，对应 description ≤120 字）/ ## 文件结构（根目录 SKILL.md ≤500 行、references/、scripts/ 下的每个文件及用途）/ ## 使用流程（输入、步骤、输出格式）/ ## 依赖与权限（运行环境 compatibility、依赖的系统权限或其它技能）/ ## 验收标准（含 SkillHub 命名、无敏感信息、无临时文件）。
                 总字数 200～500 字。不要描述页面、界面或交互。
                 """ : """
-                你是「织页」的产品规划助手。先判断这个需求**应该做成什么形态**，再写一份简洁的中文创造计划。
+                你是「Pallas」的产品规划助手。先判断这个需求**应该做成什么形态**，再写一份简洁的中文创造计划。
                 形态只能是下面五种之一，自己按需求判断，不要被用户选的类型限制：
                 - "web"：需要界面和交互的网页应用（Vite + React + Tailwind），网页应用默认选这个；
                 - "vue"：用户**明确要求用 Vue** 开发的网页应用（Vite + Vue 3 + Tailwind）；用户没提 Vue 时不要选；
@@ -1919,7 +1919,7 @@ public class TaskExecutor {
 
     private VersionRow commit(TaskContext ctx, AppRow app, String title, String source, boolean clearDraft, String stage) throws Exception {
         phase(ctx, "COMMITTING", "visual".equals(stage) ? "正在保存你的手动修改" : "正在保存版本", "visual".equals(stage) ? 18 : 90);
-        GitService.CommitResult c = git.commitWorkspace(app.id(), ctx.workspace, title + "\n\n织页任务 " + ctx.id(), ctx.id());
+        GitService.CommitResult c = git.commitWorkspace(app.id(), ctx.workspace, title + "\n\nPallas 任务 " + ctx.id(), ctx.id());
         if (app.noPreview() || app.isService()) // 技能包、脚本和单体后端项目没有静态前端构建产物，版本不关联 build
             return versionService.createForTask(app.id(), ctx.id(), stage, title, source, c.commit(), c.tree(), null, clearDraft);
         Path dist = ctx.workspace.resolve(".zhiye");

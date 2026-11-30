@@ -1,9 +1,9 @@
 ---
 name: fullstack-app
-description: 织页前后端一体全栈应用开发规范（React 19 + Vite + Express + /data 持久化 + 可选 PostgreSQL + SSO 身份头），开发或修改全栈应用时按需读取。
+description: Pallas 前后端一体全栈应用开发规范（React 19 + Vite + Express + /data 持久化 + 可选 PostgreSQL + SSO 身份头），开发或修改全栈应用时按需读取。
 ---
 
-# 织页全栈应用开发规范
+# Pallas 全栈应用开发规范
 
 ## 1. 目录与运行约束
 - 前端源码在 `src/`（React 19 + TypeScript + Tailwind CSS 4 + Recharts + Lucide），构建产物输出到 `dist/`。

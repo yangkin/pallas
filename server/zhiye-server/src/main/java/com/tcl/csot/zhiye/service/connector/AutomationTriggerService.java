@@ -242,7 +242,7 @@ public class AutomationTriggerService {
             Object result;
             if ("feishu_card".equals(t.actionType())) {
                 String connId = t.actionConfig().path("connectorId").asText("");
-                String titleTpl = t.actionConfig().path("title").asText("织页自动化通知：" + t.name());
+                String titleTpl = t.actionConfig().path("title").asText("Pallas 自动化通知：" + t.name());
                 String bodyTpl = t.actionConfig().path("content").asText("触发事件 `{{event}}` 已执行。\n载荷摘要：`{{payload}}`");
                 String color = t.actionConfig().path("templateColor").asText("blue");
                 String title = interpolate(titleTpl, eventType, payload);

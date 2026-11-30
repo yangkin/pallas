@@ -164,7 +164,7 @@ public class FeishuConnectorController {
 
     // ==================== 公域飞书直接控制面 Webhooks & 管理端模拟器 ====================
 
-    /** 公域飞书事件订阅 Webhook（url_verification + im.message.receive_v1 @织页 指令）。 */
+    /** 公域飞书事件订阅 Webhook（url_verification + im.message.receive_v1 @Pallas 指令）。 */
     @PostMapping("/api/webhooks/feishu/events")
     public Map<String, Object> feishuEvents(@RequestBody(required = false) JsonNode payload) {
         return feishu.handleFeishuEvent(payload, null);

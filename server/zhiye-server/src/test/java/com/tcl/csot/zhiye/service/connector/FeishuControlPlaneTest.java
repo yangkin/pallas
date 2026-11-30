@@ -153,25 +153,34 @@ class FeishuControlPlaneTest {
         Map<String, Object> challenge = feishu.handleFeishuEvent(Json.read("{\"type\":\"url_verification\",\"challenge\":\"chk_9988\"}"), ws.id());
         assertEquals("chk_9988", challenge.get("challenge"));
 
-        // 5. 公域飞书控制面：@织页 状态
-        Map<String, Object> stRes = feishu.handleFeishuEvent(Json.read("{\"text\":\"@织页 状态\",\"userName\":\"测试工程师\"}"), ws.id());
+        // 5. 公域飞书控制面：@Pallas 状态（卡片文案统一使用 Pallas，不含旧品牌）
+        Map<String, Object> stRes = feishu.handleFeishuEvent(Json.read("{\"text\":\"@Pallas 状态\",\"userName\":\"测试工程师\"}"), ws.id());
         cleanupSessions.add(String.valueOf(stRes.get("sessionId")));
         assertEquals("status", stRes.get("intent"));
         assertEquals("completed", stRes.get("cardStatus"));
+        String stCardJson = Json.write(stRes.get("card"));
+        assertTrue(stCardJson.contains("Pallas 控制面"), "状态卡片标题应为 Pallas: " + stCardJson);
+        assertFalse(stCardJson.contains("织页"), "状态卡片不应残留旧品牌: " + stCardJson);
 
-        // 6. 公域飞书控制面：@织页 发布 <应用> → 生成带「批准上线 / 驳回」按钮的交互审批卡片 → 模拟点击「批准上线」真实发布上线！
+        // 6. 公域飞书控制面：兼容历史 @织页 与新 @Pallas 指令 → 生成带「批准上线 / 驳回」按钮的交互审批卡片 → 模拟点击「批准上线」真实发布上线！
         Map<String, Object> pubReq = feishu.handleFeishuEvent(Json.read("""
                 {"text": "@织页 发布 飞书闭环验证服务", "userName": "产线主管", "appId": "%s"}
                 """.formatted(appId)), ws.id());
         String sessId = String.valueOf(pubReq.get("sessionId"));
         cleanupSessions.add(sessId);
         assertEquals("ready_for_approval", pubReq.get("cardStatus"));
+        String pubCardJson = Json.write(pubReq.get("card"));
+        assertTrue(pubCardJson.contains("Pallas"), "审批卡片应为 Pallas: " + pubCardJson);
+        assertFalse(pubCardJson.contains("织页"), "审批卡片不应残留旧品牌: " + pubCardJson);
 
         Map<String, Object> approved = feishu.handleCardAction(Json.read("""
                 {"open_id": "ou_manager_001", "action": {"value": {"action": "approve_publish", "sessionId": "%s"}}}
                 """.formatted(sessId)));
         assertEquals("approved_published", approved.get("cardStatus"));
         assertEquals(v1.id(), approved.get("versionId"));
+        String approvedCardJson = Json.write(approved.get("card"));
+        assertTrue(approvedCardJson.contains("Pallas"), "已上线卡片应为 Pallas: " + approvedCardJson);
+        assertFalse(approvedCardJson.contains("织页"), "已上线卡片不应残留旧品牌: " + approvedCardJson);
 
         AppRow afterPub = apps.findById(appId).orElseThrow();
         assertEquals(v1.id(), afterPub.publishedVersionId());

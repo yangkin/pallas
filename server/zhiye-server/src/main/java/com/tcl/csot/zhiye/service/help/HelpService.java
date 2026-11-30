@@ -299,7 +299,7 @@ public class HelpService {
                 if (res.statusCode() >= 400) {
                     byte[] all = in.readAllBytes();
                     String raw = new String(all, StandardCharsets.UTF_8);
-                    log.warn("小织：上游模型返回 {}：{}", res.statusCode(), raw.length() > 300 ? raw.substring(0, 300) : raw);
+                    log.warn("Pallas 助手：上游模型返回 {}：{}", res.statusCode(), raw.length() > 300 ? raw.substring(0, 300) : raw);
                     error = "PROVIDER_QUOTA".equals(com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), raw))
                             ? com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), raw) : UPSTREAM_ERROR;
                 } else {
@@ -333,7 +333,7 @@ public class HelpService {
             }
         } catch (Exception e) {
             if (!s.cancelled()) {
-                log.warn("小织：调用模型失败：{}", e.toString());
+                log.warn("Pallas 助手：调用模型失败：{}", e.toString());
                 error = UPSTREAM_ERROR;
             }
         } finally {
@@ -350,7 +350,7 @@ public class HelpService {
                 repo.touch(s.conversationId);
             }
         } catch (Exception e) {
-            log.warn("小织：保存回答失败：{}", e.toString());
+            log.warn("Pallas 助手：保存回答失败：{}", e.toString());
         }
         try {
             if ("error".equals(status)) sink.event("error", Map.of("message", error));

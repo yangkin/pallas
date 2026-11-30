@@ -20,7 +20,7 @@ declare global {
 export const aiReady = () => !!window.zhiye?.ai;
 
 export async function askAi(input: ChatInput | string): Promise<string> {
-  if (!window.zhiye?.ai) throw new Error('AI 只在织页的预览和发布页面里可用');
+  if (!window.zhiye?.ai) throw new Error('AI 只在 Pallas 的预览和发布页面里可用');
   return window.zhiye.ai.chat(input);
 }
 

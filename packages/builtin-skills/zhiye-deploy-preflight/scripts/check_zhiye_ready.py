@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-织页平台（Zhiye）导入与单体服务托管预检工具。
+Pallas 平台导入与单体服务托管预检工具。
 零第三方依赖（仅需 Python 3.9+ 标准库），支持检查本地项目目录或 .zip 压缩包。
 
 退出码：
@@ -218,7 +218,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
                 severity="BLOCK",
                 code="ARCHIVE_LIMIT_EXCEEDED",
                 title="ZIP 压缩包超出 50 MB 上限",
-                reason=f"当前压缩包大小为 {zip_size / (1024 * 1024):.1f} MB，超过织页单次导入 50 MB 限制。",
+                reason=f"当前压缩包大小为 {zip_size / (1024 * 1024):.1f} MB，超过 Pallas 单次导入 50 MB 限制。",
                 remediation="请删除 node_modules、.venv、target、dist、大体积媒体或模型文件后重新打包。",
                 evidence=[str(target_path)],
             ))
@@ -245,7 +245,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
                     severity="BLOCK",
                     code="UNSAFE_ZIP_PATH",
                     title="压缩包含不安全路径（绝对路径或 ..）",
-                    reason="织页导入安全预检会直接拒绝包含目录穿越或绝对路径的压缩包。",
+                    reason="Pallas 导入安全预检会直接拒绝包含目录穿越或绝对路径的压缩包。",
                     remediation="请在项目根目录重新打包，不要使用绝对路径或上级相对路径。",
                     evidence=unsafe_paths[:5],
                 ))
@@ -254,7 +254,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
                     severity="BLOCK",
                     code="SYMLINK_FOUND",
                     title="压缩包包含符号链接（Symlink）",
-                    reason="出于容器安全策略，织页导入器会直接拒绝任何包含符号链接的包。",
+                    reason="出于容器安全策略，Pallas 导入器会直接拒绝任何包含符号链接的包。",
                     remediation="请删除符号链接或替换为真实文件后重新打包。",
                     evidence=symlinks[:5],
                 ))
@@ -289,7 +289,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
             severity="WARN",
             code="DEEP_NESTED_WRAPPER",
             title=f"目录外层套壳过深（{unwrapped} 层）",
-            reason="多层外层目录虽可由织页自动剥离，但容易导致手动配置子目录路径时出错。",
+            reason="多层外层目录虽可由 Pallas 自动剥离，但容易导致手动配置子目录路径时出错。",
             remediation="建议直接从项目根目录打包，使 package.json / requirements.txt / pom.xml / go.mod 位于最外层。",
         ))
 
@@ -336,7 +336,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
             severity="BLOCK",
             code="SYMLINK_FOUND",
             title="项目包含符号链接（Symlink）",
-            reason="织页安全预检禁止导入符号链接。",
+            reason="Pallas 安全预检禁止导入符号链接。",
             remediation="请移除符号链接或改为普通文件。",
             evidence=symlinks_fs[:5],
         ))
@@ -345,7 +345,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
             severity="BLOCK",
             code="ARCHIVE_LIMIT_EXCEEDED",
             title=f"源码文件数超限（{len(files)} > {MAX_FILE_COUNT}）",
-            reason=f"织页单次导入最多支持 {MAX_FILE_COUNT} 个文件。",
+            reason=f"Pallas 单次导入最多支持 {MAX_FILE_COUNT} 个文件。",
             remediation="请清理构建产物、测试快照、静态图片集或拆离大资产到对象存储。",
         ))
     if total_size > MAX_UNPACKED_BYTES:
@@ -353,7 +353,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
             severity="BLOCK",
             code="ARCHIVE_LIMIT_EXCEEDED",
             title=f"解压总大小超限（{total_size / (1024 * 1024):.1f} MB > 200 MB）",
-            reason="织页单次导入解压总大小上限为 200 MB。",
+            reason="Pallas 单次导入解压总大小上限为 200 MB。",
             remediation="请剔除大体积二进制、数据集或媒体文件（可改为挂载对象存储）。",
         ))
     if oversized_files:
@@ -361,7 +361,7 @@ def collect_project(target_path: Path, findings: List[Finding]) -> Tuple[Path, O
             severity="BLOCK",
             code="ARCHIVE_LIMIT_EXCEEDED",
             title="存在超过 20 MB 的单文件",
-            reason="织页单文件上限为 20 MB。",
+            reason="Pallas 单文件上限为 20 MB。",
             remediation="请移除超大单文件或改用外部 URL / 对象存储加载。",
             evidence=oversized_files[:5],
         ))
@@ -524,8 +524,8 @@ def run_checks(target: Path) -> Report:
             findings.append(Finding(
                 severity="BLOCK",
                 code="UNSUPPORTED_RUNTIME",
-                title=f"超出织页原生支持范围：{framework}",
-                reason="织页目前支持纯静态 HTML、Vite/Vue/React 前端、以及 Python / Node.js / Java / Go / 自定义 Linux Dockerfile 单体全栈应用，不支持该运行时或缺少可识别入口。",
+                title=f"超出 Pallas 原生支持范围：{framework}",
+                reason="Pallas 目前支持纯静态 HTML、Vite/Vue/React 前端、以及 Python / Node.js / Java / Go / 自定义 Linux Dockerfile 单体全栈应用，不支持该运行时或缺少可识别入口。",
                 remediation="若为 Rust/PHP/Ruby/.NET 等后端，请补充可在 Linux 容器中独立构建并监听 $PORT 的 Dockerfile；若为前端请补充 package.json 或 index.html。",
             ))
 
@@ -656,8 +656,8 @@ def run_checks(target: Path) -> Report:
                 severity="BLOCK",
                 code="SECRET_FILE_COMMITTED",
                 title="包含敏感凭证文件（.env / 私钥）",
-                reason="代码包内包含 .env 或私钥文件，存在凭证泄露风险，违反织页安全规范。",
-                remediation="请删除这些文件（仅保留 .env.example），将真实密钥配置在织页「服务托管 → 环境变量」中加密注入。",
+                reason="代码包内包含 .env 或私钥文件，存在凭证泄露风险，违反 Pallas 安全规范。",
+                remediation="请删除这些文件（仅保留 .env.example），将真实密钥配置在 Pallas「服务托管 → 环境变量」中加密注入。",
                 evidence=secret_files[:5],
             ))
 
@@ -677,7 +677,7 @@ def run_checks(target: Path) -> Report:
                 severity="BLOCK",
                 code="MICROSERVICE_STACK",
                 title=f"超出能力上限：检测到微服务/注册中心或特权依赖（{', '.join(microservice_hits.keys())}）",
-                reason="织页仅提供单实例单体应用托管，不提供 Nacos/Eureka/Dubbo 服务治理集群或宿主机 Docker 特权环境。",
+                reason="Pallas 仅提供单实例单体应用托管，不提供 Nacos/Eureka/Dubbo 服务治理集群或宿主机 Docker 特权环境。",
                 remediation="若业务可简化，请拆除微服务注册中心依赖改为单体应用；若必须多服务协作，请改用独立云主机或标准 Kubernetes 集群部署。",
                 evidence=ev[:5],
             ))
@@ -688,7 +688,7 @@ def run_checks(target: Path) -> Report:
                 severity="BLOCK",
                 code="GPU_WORKLOAD",
                 title=f"超出能力上限：检测到重型深度学习/GPU 依赖（{', '.join(gpu_hits.keys())}）",
-                reason="织页应用运行容器为纯 CPU 环境（单应用硬上限 1C 1G：1000 mCPU / 1024 MB），无 GPU 卡，无法运行本地大模型或 CUDA 推理。",
+                reason="Pallas 应用运行容器为纯 CPU 环境（单应用硬上限 1C 1G：1000 mCPU / 1024 MB），无 GPU 卡，无法运行本地大模型或 CUDA 推理。",
                 remediation="请改为通过 HTTP API 调用外部模型服务（API Key 放入环境变量），移除本地 torch/vllm/cuda 依赖。",
                 evidence=ev[:5],
             ))
@@ -698,7 +698,7 @@ def run_checks(target: Path) -> Report:
                 severity="BLOCK",
                 code="WINDOWS_ONLY_DEPENDENCY",
                 title="超出能力上限：依赖 Windows 专用组件",
-                reason="织页生产运行时为 Linux 容器环境，无法运行 pywin32 / win32com 等 Windows 专用 API。",
+                reason="Pallas 生产运行时为 Linux 容器环境，无法运行 pywin32 / win32com 等 Windows 专用 API。",
                 remediation="请替换为跨平台纯 Python/Node 库（如 openpyxl、python-docx、playwright 等）。",
                 evidence=windows_hits[:5],
             ))
@@ -718,7 +718,7 @@ def run_checks(target: Path) -> Report:
                 severity="BLOCK",
                 code="HARDCODED_LOCALHOST_API",
                 title="前端代码硬编码了 localhost / 127.0.0.1 接口地址",
-                reason="织页为应用分配独立子域名且前后端同源访问；前端写死 http://localhost:xxxx 会导致所有线上用户的浏览器请求失败或被跨域拦截。",
+                reason="Pallas 为应用分配独立子域名且前后端同源访问；前端写死 http://localhost:xxxx 会导致所有线上用户的浏览器请求失败或被跨域拦截。",
                 remediation="请改为相对路径（如 fetch('/api/...')），或通过构建变量默认空串（const API_BASE = import.meta.env.VITE_API_BASE || ''）。",
                 evidence=localhost_frontend_hits[:6],
             ))
@@ -728,7 +728,7 @@ def run_checks(target: Path) -> Report:
                 severity="WARN",
                 code="MULTI_SERVICE_COMPOSE",
                 title=f"检测到多容器编排配置（docker-compose 含 {len(compose_services)} 个服务：{', '.join(compose_services[:5])}）",
-                reason="织页不支持直接编排 docker-compose 多容器栈，只会启动单个单体应用容器。",
+                reason="Pallas 不支持直接编排 docker-compose 多容器栈，只会启动单个单体应用容器。",
                 remediation="请确认主应用可脱离 compose 独立启动（内置 SQLite 或接入托管 PostgreSQL `DATABASE_URL`）；若强依赖其他伴生服务，需先在外部独立部署并填入环境变量。",
                 evidence=[f"services: {', '.join(compose_services)}"],
             ))
@@ -740,7 +740,7 @@ def run_checks(target: Path) -> Report:
                 severity="WARN",
                 code="EXTERNAL_MIDDLEWARE",
                 title=f"检测到外部中间件依赖：{names_str}",
-                reason="织页平台内置托管 PostgreSQL（独立 Schema）与 /data 持久化卷，但不内置 Redis/MySQL/MongoDB/Kafka/RabbitMQ/ES 等中间件。",
+                reason="Pallas 平台内置托管 PostgreSQL（独立 Schema）与 /data 持久化卷，但不内置 Redis/MySQL/MongoDB/Kafka/RabbitMQ/ES 等中间件。",
                 remediation="若为可选组件，请确保未配置时能降级启动（如切换 SQLite/内存缓存）；若强依赖外部中间件，请准备集群网络可达的外部实例并通过「环境变量」注入连接串。",
                 evidence=ev[:5],
             ))
@@ -750,7 +750,7 @@ def run_checks(target: Path) -> Report:
                 severity="WARN",
                 code="PORT_NOT_CONFIGURABLE",
                 title="未检测到读取 PORT / SERVER_PORT 环境变量",
-                reason="织页启动单体服务时会自动注入 PORT（及 SERVER_PORT）环境变量；如果代码写死端口且与面板「监听端口」不一致，探活将会失败。",
+                reason="Pallas 启动单体服务时会自动注入 PORT（及 SERVER_PORT）环境变量；如果代码写死端口且与面板「监听端口」不一致，探活将会失败。",
                 remediation="建议在入口代码读取 PORT 环境变量（如 int(os.getenv('PORT', '8000')) 或 process.env.PORT || 3000），或在导入后于「服务托管」面板手工对齐监听端口。",
             ))
 
@@ -759,7 +759,7 @@ def run_checks(target: Path) -> Report:
                 severity="WARN",
                 code="EPHEMERAL_SQLITE_PATH",
                 title="使用了 SQLite 但未引用 DATA_DIR / /data 持久化目录",
-                reason="织页服务默认开启闲置自动休眠（Scale-to-Zero）；容器重建后，未挂载到 /data 持久化卷的本地 .db 文件会被清空。",
+                reason="Pallas 服务默认开启闲置自动休眠（Scale-to-Zero）；容器重建后，未挂载到 /data 持久化卷的本地 .db 文件会被清空。",
                 remediation="请将 SQLite 文件路径改为读取 os.getenv('DATA_DIR', '/data') 或 DATABASE_PATH，并在「服务托管」面板开启「挂载 /data 持久化卷」。",
                 evidence=sqlite_mentions,
             ))
@@ -809,7 +809,7 @@ def run_checks(target: Path) -> Report:
 def print_human_report(report: Report) -> None:
     badge = {"PASS": "[PASS 通过]", "WARN": "[WARN 有风险提醒]", "BLOCK": "[BLOCK 阻断，不可直接导入]"}[report.verdict]
     print("=" * 72)
-    print(f"织页平台（Zhiye）部署前预检报告  {badge}")
+    print(f"Pallas 平台部署前预检报告  {badge}")
     print("=" * 72)
     print(f"目标路径  : {report.target}")
     print(f"识别形态  : {report.framework}  (kind={report.project_kind}, runtime={report.runtime})")
@@ -817,7 +817,7 @@ def print_human_report(report: Report) -> None:
     print("-" * 72)
 
     if not report.findings:
-        print("未发现任何阻断项或风险项，可直接打包导入织页平台。")
+        print("未发现任何阻断项或风险项，可直接打包导入 Pallas 平台。")
         return
 
     order = {"BLOCK": 0, "WARN": 1, "INFO": 2}
@@ -831,15 +831,15 @@ def print_human_report(report: Report) -> None:
                 print(f"     - {e}")
     print("-" * 72)
     if report.verdict == "BLOCK":
-        print("结论：存在 BLOCK 阻断项。请先完成上述整改或评估是否超出织页单体托管能力边界后再决定导入。")
+        print("结论：存在 BLOCK 阻断项。请先完成上述整改或评估是否超出 Pallas 单体托管能力边界后再决定导入。")
     elif report.verdict == "WARN":
-        print("结论：可导入，但请确认上述 WARN 项并在织页「服务托管」面板配齐环境变量/存储开关。")
+        print("结论：可导入，但请确认上述 WARN 项并在 Pallas「服务托管」面板配齐环境变量/存储开关。")
     else:
-        print("结论：预检通过，符合织页平台规范。")
+        print("结论：预检通过，符合 Pallas 平台规范。")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="检查项目目录或 ZIP 包是否符合织页平台导入与托管能力边界")
+    parser = argparse.ArgumentParser(description="检查项目目录或 ZIP 包是否符合 Pallas 平台导入与托管能力边界")
     parser.add_argument("target", help="本地项目目录路径或 .zip 压缩包路径")
     parser.add_argument("--json", action="store_true", dest="as_json", help="以 JSON 格式输出结果")
     parser.add_argument("--strict", action="store_true", help="将 WARN 也视为非零退出码 (1)")

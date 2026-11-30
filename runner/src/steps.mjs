@@ -278,7 +278,7 @@ export function toolSummary(cwd, name, args = {}, { created } = {}) {
       return `执行命令：${c.length > 60 ? c.slice(0, 60) + '…' : c}`
     }
     case 'todo_write': return '更新待办清单'
-    case 'request_confirm': return args.kind === 'cloud' ? '启用 织页云服务' : args.kind === 'choice' ? `向你确认 · ${String(args.title || args.reason || '方案选择').slice(0, 28)}` : '请求确认'
+    case 'request_confirm': return args.kind === 'cloud' ? '启用 Pallas 云服务' : args.kind === 'choice' ? `向你确认 · ${String(args.title || args.reason || '方案选择').slice(0, 28)}` : '请求确认'
     case 'screenshot': return `截图自查 · ${args.device === 'wide' ? '宽屏 1920' : '桌面'}${args.route ? ' ' + String(args.route).slice(0, 40) : ''}`
     case 'find_files': return `查找文件${args.pattern ? ' · ' + String(args.pattern).slice(0, 32) : args.dir ? ' · ' + String(args.dir).slice(0, 32) : ''}`
     case 'grep_files': return `搜索代码 · ${String(args.query || '').slice(0, 32)}`

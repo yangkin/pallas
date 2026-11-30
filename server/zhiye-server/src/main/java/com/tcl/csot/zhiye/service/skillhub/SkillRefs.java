@@ -134,7 +134,7 @@ public class SkillRefs {
 
     public static String catalogInstruction(List<Builtin> builtins) {
         if (builtins.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder("\n\n## 可用技能（按需加载）\n下面是织页内置的技能，任务涉及其中的场景时，先用 read 读取对应的 SKILL.md 再动手；不相关的不用读：\n");
+        StringBuilder sb = new StringBuilder("\n\n## 可用技能（按需加载）\n下面是 Pallas 内置的技能，任务涉及其中的场景时，先用 read 读取对应的 SKILL.md 再动手；不相关的不用读：\n");
         for (Builtin b : builtins) sb.append("- ").append(b.name()).append("：").append(b.description()).append("（")
                 .append(b.dir().resolve("SKILL.md").toString().replace('\\', '/')).append("）\n");
         return sb.toString();

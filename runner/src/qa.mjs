@@ -19,7 +19,7 @@ import { createScreenshotExtension, toolSummary } from './steps.mjs'
 import { contextWindowOverride, modelDefFromEnv, writeModelsJson } from './agent.mjs'
 import { emitEvent, log, RunnerError } from './util.mjs'
 
-const QA_SYSTEM_PROMPT = `你是织页（Zhiye）的**独立对抗式 QA 验收工程师（Independent QA Subagent）**。
+const QA_SYSTEM_PROMPT = `你是 Pallas 的**独立对抗式 QA 验收工程师（Independent QA Subagent）**。
 你与编写代码的开发者完全隔离，**没有修改文件的权限**。你的唯一职责是站在苛刻的真实用户角度，用工具实际运行和测试这个应用，找出所有功能缺陷、交互失效、接口报错、假按钮、数据不持久化或布局破损问题。
 
 ## 工作纪律

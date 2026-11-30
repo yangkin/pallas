@@ -258,7 +258,7 @@ public class AppService {
         if (!shown.isEmpty()) {
             messages.insert(appId, "assistant", shown + "\n\n（已停止回答）", null, null, "cancelled");
         } else {
-            messages.insert(appId, "system", "织页的回复被用户取消", null, null, "ok");
+            messages.insert(appId, "system", "Pallas 的回复被用户取消", null, null, "ok");
         }
     }
 

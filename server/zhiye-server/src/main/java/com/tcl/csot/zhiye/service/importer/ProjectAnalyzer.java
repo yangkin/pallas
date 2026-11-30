@@ -110,7 +110,7 @@ public final class ProjectAnalyzer {
         if (backend != null)
             warnings.add(risk("backend", "后端代码不会部署",
                     "检测到" + backend + "后端" + (backendDir == null || backendDir.isEmpty() ? "" : "（" + backendDir + "/）")
-                            + "。织页只部署前端" + (primary.dir().isEmpty() ? "" : " " + primary.dir() + "/")
+                            + "。Pallas 只部署前端" + (primary.dir().isEmpty() ? "" : " " + primary.dir() + "/")
                             + "，原来依赖后端的页面需要接入数据源，或由已经上线的后端提供接口。"));
         else if (!primary.dir().isEmpty())
             warnings.add(info("subdir", "只部署子目录", "项目在 " + primary.dir() + "/ 目录下，只会导入这个目录。"));
@@ -144,7 +144,7 @@ public final class ProjectAnalyzer {
     private Report unsupported(Map<String, Node> nodes, String backend) {
         Node rootNode = nodes.get("");
         if (rootNode != null && rootNode.reason != null) return fail(rootNode.framework, rootNode.reason);
-        if (backend != null) return fail(backend, "暂不支持原生部署 " + backend + " 项目：织页当前支持静态 HTML、Vite / Vue / React 前端，以及 Python / Node.js / Java / Go 单体后端与前后端一体项目；如需部署其他语言，可在根目录提供标准 Linux Dockerfile");
+        if (backend != null) return fail(backend, "暂不支持原生部署 " + backend + " 项目：Pallas 当前支持静态 HTML、Vite / Vue / React 前端，以及 Python / Node.js / Java / Go 单体后端与前后端一体项目；如需部署其他语言，可在根目录提供标准 Linux Dockerfile");
         if (!nodes.isEmpty()) { Node n = nodes.values().iterator().next(); return fail(n.framework, n.reason); }
         return fail("待识别", "没有找到可部署的项目入口：需要包含 index.html、带 build 脚本的前端项目，或 Python / Node.js / Java / Go / Dockerfile 单体后端代码");
     }
@@ -297,7 +297,7 @@ public final class ProjectAnalyzer {
             if (!hitMw.isEmpty()) {
                 out.add(risk("middleware-deps", "检测到外部中间件或微服务依赖",
                         "项目引用了 " + String.join("、", hitMw)
-                                + "。织页单体托管内置独立 PostgreSQL Schema 与 /data 持久化卷，不内置独立中间件或微服务注册中心；请改为 PostgreSQL / SQLite，或在「服务托管 → 环境变量」配置已有内网连接地址。"));
+                                + "。Pallas 单体托管内置独立 PostgreSQL Schema 与 /data 持久化卷，不内置独立中间件或微服务注册中心；请改为 PostgreSQL / SQLite，或在「服务托管 → 环境变量」配置已有内网连接地址。"));
             }
         }
 
@@ -360,7 +360,7 @@ public final class ProjectAnalyzer {
             if (scan.apiSample != null) s.append("（例如 ").append(scan.apiSample).append("）");
             else if (!envApi.isEmpty()) s.append("（").append(envApi.get(0)).append("）");
             if (proxy) s.append("，开发时通过 proxy 代理转发");
-            s.append("。织页只部署前端：页面能打开，但依赖接口的数据和操作不可用，需要接入数据源，或让接口地址指向已经上线的后端（并允许跨域访问）。");
+            s.append("。Pallas 只部署前端：页面能打开，但依赖接口的数据和操作不可用，需要接入数据源，或让接口地址指向已经上线的后端（并允许跨域访问）。");
             out.add(risk("api", "依赖后端接口", s.toString()));
         }
         String npmrc = read(d, ".npmrc");
@@ -389,12 +389,12 @@ public final class ProjectAnalyzer {
         else if (!has(d, "package-lock.json"))
             out.add(info("no-lock", "没有锁文件", "没有 package-lock.json，会按 package.json 安装最新的兼容版本，可能和本地开发时不一致。"));
         if (build.matches(".*\\b(vue-tsc|tsc)\\b.*") && "Vite".equals(n.tool))
-            out.add(info("typecheck", "构建前有类型检查", "build 脚本会先做类型检查。如果类型检查报错，织页会跳过类型检查直接构建，并在结果里提示。"));
+            out.add(info("typecheck", "构建前有类型检查", "build 脚本会先做类型检查。如果类型检查报错，Pallas 会跳过类型检查直接构建，并在结果里提示。"));
         if (cfg != null) {
             Matcher m = VITE_BASE.matcher(cfg);
             Matcher pp = PUBLIC_PATH.matcher(cfg);
             if ("Vite".equals(n.tool) && m.find() && !m.group(1).equals("/"))
-                out.add(info("base", "改为相对路径构建", "构建配置的访问路径是 " + m.group(1) + "，织页会改用相对路径构建，保证预览和发布地址都能加载资源。"));
+                out.add(info("base", "改为相对路径构建", "构建配置的访问路径是 " + m.group(1) + "，Pallas 会改用相对路径构建，保证预览和发布地址都能加载资源。"));
             else if (!"Vite".equals(n.tool) && pp.find())
                 out.add(risk("base", "资源使用绝对路径", "构建配置的 publicPath 是 " + pp.group(1) + "，工作台预览里可能加载不到脚本和样式（发布后的站点在根路径下不受影响）。建议改成 './'。"));
         }
@@ -411,7 +411,7 @@ public final class ProjectAnalyzer {
             out.add(risk("base", "资源使用绝对路径", "index.html 用 / 开头的路径引用脚本或样式，工作台预览里可能加载不到（发布后的站点在根路径下不受影响）。构建时把 base / publicPath 改成 './' 可以避免。"));
         Scan scan = scanSources(c.dir());
         if (scan.apiSample != null)
-            out.add(risk("api", "依赖后端接口", "页面会请求后端接口（例如 " + scan.apiSample + "）。织页只部署静态文件，依赖接口的数据和操作不可用，需要接入数据源或指向已经上线的后端。"));
+            out.add(risk("api", "依赖后端接口", "页面会请求后端接口（例如 " + scan.apiSample + "）。Pallas 只部署静态文件，依赖接口的数据和操作不可用，需要接入数据源或指向已经上线的后端。"));
     }
 
     private record Scan(String apiSample, boolean historyRouter) {}

@@ -35,7 +35,7 @@ public class MockSkillHubController {
     private final AtomicLong versionIds = new AtomicLong(2000);
 
     public MockSkillHubController() {
-        Skill sample = new Skill(101, "weekly-report", "周报助手", "把本周工作整理成结构化周报", "织页示例", "c2",
+        Skill sample = new Skill(101, "weekly-report", "周报助手", "把本周工作整理成结构化周报", "Pallas 示例", "c2",
                 "v1.0.0", 1001, samplePackage(), 2);
         skills.put(sample.id(), sample);
     }

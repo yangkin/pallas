@@ -113,7 +113,7 @@ async function prompt(text) {
     if (text.includes('[turnlimit]') && !text.startsWith('上次的工作被中断了')) return { text: '', turns: 61, aborted: false, error: { code: 'TURN_LIMIT', message: '超过最大轮数 60，已停止' } }
     if (text.includes('[confirm]')) { // 测试用：像真 agent 一样调用 request_confirm 并等用户选择
       const id = 'cf_t' + turn
-      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 织页云服务', state: 'start' })
+      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 Pallas 云服务', state: 'start' })
       event({ type: 'confirm', id, kind: 'cloud', reason: '工单数据要多人共用', state: 'pending' })
       const answer = await new Promise((resolve) => {
         const timer = setInterval(() => { if (aborted) { clearInterval(timer); confirmWaiters.delete(id); resolve(null) } }, 50)
@@ -121,7 +121,7 @@ async function prompt(text) {
       })
       const state = answer === null ? 'declined' : answer.accept ? 'accepted' : 'declined'
       event({ type: 'confirm', id, kind: 'cloud', reason: '工单数据要多人共用', state })
-      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 织页云服务', state: 'end', ok: true })
+      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 Pallas 云服务', state: 'end', ok: true })
       if (answer === null) return { text: '', turns: turn, aborted: true, error: null }
       event({ type: 'agent_text', delta: state === 'accepted' ? `云服务已启用（${answer.note || ''}）。` : '用户暂不启用云服务，改用 localStorage。' })
     }
@@ -297,7 +297,7 @@ function jsxToHtml(src, withLoc) {
     if (text !== null && inner !== undefined) body.push(`</${tag}>`)
   })
   const script = `<script>(function(){var n=0,c=document.getElementById('count');var p=document.querySelector('[data-plus]'),r=document.querySelector('[data-reset]');function u(){if(c)c.textContent=String(n);if(r)r.disabled=n===0}if(p)p.addEventListener('click',function(){n++;u()});if(r)r.addEventListener('click',function(){n=0;u()});u()})()</script>`
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>织页应用</title><link rel="stylesheet" href="./assets/app.css"></head><body><div id="root">${body.join('')}</div>${script}<script type="module" src="./assets/app.js"></script></body></html>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Pallas 应用</title><link rel="stylesheet" href="./assets/app.css"></head><body><div id="root">${body.join('')}</div>${script}<script type="module" src="./assets/app.js"></script></body></html>`
 }
 
 function annotateHtml(src, file) {
@@ -327,7 +327,7 @@ function verify(kind) {
       fs.mkdirSync(path.join(dir, 'assets'), { recursive: true })
       fs.writeFileSync(path.join(dir, 'index.html'), jsxToHtml(src, withLoc))
       fs.writeFileSync(path.join(dir, 'assets/app.css'), 'body{font-family:system-ui;margin:0}main{padding:32px}')
-      fs.writeFileSync(path.join(dir, 'assets/app.js'), 'console.log("织页")' + (usesAi ? ';window.__ai=()=>window.zhiye.ai.chat("x")' : ''))
+      fs.writeFileSync(path.join(dir, 'assets/app.js'), 'console.log("Pallas")' + (usesAi ? ';window.__ai=()=>window.zhiye.ai.chat("x")' : ''))
     }
   } else {
     if (!fs.existsSync(path.join(cwd, 'index.html'))) return { ok: false, checks: [{ name: '入口检查', ok: false, detail: '缺少 index.html' }] }

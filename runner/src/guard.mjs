@@ -348,7 +348,7 @@ export function checkBash(cwd, command, opts = {}) {
     if (SERVER_CMDS.has(name)) return `不允许启动长期运行的服务：${name}`
     if (name === 'git') {
       const gsub = args.filter((a) => !a.startsWith('-'))[0]
-      if (!gsub || !GIT_READONLY.has(gsub)) return `不允许执行 git ${gsub ?? ''}：版本由织页管理，只能用只读的 git 命令（status/diff/log/show）`.replace(/\s+：/, '：')
+      if (!gsub || !GIT_READONLY.has(gsub)) return `不允许执行 git ${gsub ?? ''}：版本由 Pallas 管理，只能用只读的 git 命令（status/diff/log/show）`.replace(/\s+：/, '：')
       if (gsub === 'branch' && args.some((a) => a !== 'branch' && !a.startsWith('--list') && a !== '-a' && a !== '-v' && a !== '--show-current')) return '不允许修改 git 分支'
     }
     if (name === 'npm') {
@@ -417,7 +417,7 @@ export function checkBash(cwd, command, opts = {}) {
 function checkViteLike(name, args) {
   if (name === 'vite') {
     const sub = args.find((a) => !a.startsWith('-'))
-    if (sub !== 'build' && sub !== 'optimize') return '不允许启动开发服务器（vite / vite preview）；织页会自动构建和预览'
+    if (sub !== 'build' && sub !== 'optimize') return '不允许启动开发服务器（vite / vite preview）；Pallas 会自动构建和预览'
     if (args.includes('--watch') || args.includes('-w')) return '不允许以监听模式运行构建'
   }
   if (name === 'tsc' && (args.includes('--watch') || args.includes('-w'))) return '不允许以监听模式运行 tsc'

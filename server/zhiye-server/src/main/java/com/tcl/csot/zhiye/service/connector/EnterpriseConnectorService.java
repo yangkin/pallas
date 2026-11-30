@@ -431,7 +431,7 @@ public class EnterpriseConnectorService {
         boolean hasCustom = customCard != null && customCard.isObject()
                 && (!customCard.path("title").asText("").isBlank() || !customCard.path("content").asText("").isBlank());
         if (hasCustom) {
-            String title = truncate(customCard.path("title").asText("织页 AI 试发卡片").trim(), 200);
+            String title = truncate(customCard.path("title").asText("Pallas 试发卡片").trim(), 200);
             String content = truncate(customCard.path("content").asText("").trim(), 8000);
             String color = normalizeCardColor(customCard.path("templateColor").asText(customCard.path("color").asText("blue")));
             List<Map<String, String>> fields = parseCardFields(customCard.get("fields"));
@@ -441,10 +441,10 @@ public class EnterpriseConnectorService {
                         Map.of("label", "发送时间", "value", Instant.now().toString())
                 );
             }
-            return executeSendFeishuCard(conn, null, title.isBlank() ? "织页 AI 试发卡片" : title, content, color, fields, List.of());
+            return executeSendFeishuCard(conn, null, title.isBlank() ? "Pallas 试发卡片" : title, content, color, fields, List.of());
         }
         return executeSendFeishuCard(conn, null,
-                "织页 AI 连接器连通性自检",
+                "Pallas 连接器连通性自检",
                 "连接器「" + conn.name() + "」连通性验证通过，后续可在对话、网页应用、云函数或全栈服务中直接调用（无需填写群 ID）。",
                 "blue",
                 List.of(Map.of("label", "连接器 ID", "value", conn.id()), Map.of("label", "时间", "value", Instant.now().toString())),
@@ -459,11 +459,11 @@ public class EnterpriseConnectorService {
         String connectorId = b == null ? "" : firstNonBlank(
                 b.path("connectorId").asText(""),
                 b.path("connector_id").asText(""));
-        String title = b == null ? "织页应用通知" : firstNonBlank(
+        String title = b == null ? "Pallas 应用通知" : firstNonBlank(
                 b.path("title").asText(""),
                 b.path("heading").asText(""),
                 b.path("subject").asText(""),
-                "织页应用通知");
+                "Pallas 应用通知");
         String content = b == null ? "" : firstNonBlank(
                 b.path("content").asText(""),
                 b.path("text").asText(""),
@@ -546,7 +546,7 @@ public class EnterpriseConnectorService {
         long t0 = System.currentTimeMillis();
 
         // 若飞书群自定义机器人配置了安全关键词（config.keyword），且标题/正文未包含，则自动在标题前置关键词避免触发 19024 拦截
-        String effectiveTitle = (title == null || title.isBlank()) ? "织页 AI 通知" : title;
+        String effectiveTitle = (title == null || title.isBlank()) ? "Pallas 通知" : title;
         String effectiveContent = content == null ? "" : content;
         if ("feishu_bot".equals(conn.kind()) && conn.config() != null) {
             String kw = conn.config().path("keyword").asText(conn.config().path("securityKeyword").asText("")).trim();
@@ -918,7 +918,7 @@ public class EnterpriseConnectorService {
         }
         Map<String, Object> card = new LinkedHashMap<>();
         card.put("config", Map.of("wide_screen_mode", true));
-        card.put("header", Map.of("template", tpl, "title", Map.of("tag", "plain_text", "content", title == null ? "织页 AI 通知" : title)));
+        card.put("header", Map.of("template", tpl, "title", Map.of("tag", "plain_text", "content", title == null ? "Pallas 通知" : title)));
         card.put("elements", elements);
         return card;
     }

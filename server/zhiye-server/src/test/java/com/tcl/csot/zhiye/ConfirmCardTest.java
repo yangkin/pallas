@@ -48,7 +48,7 @@ class ConfirmCardTest extends IntegrationTest {
         String tid = send(c, id, "[confirm] 请帮我开启云服务并设计对应的表结构");
         JsonNode card = waitPending(tid);
         assertThat(card.path("kind").asText()).isEqualTo("cloud");
-        assertThat(card.path("title").asText()).isEqualTo("是否要启用织页云服务？");
+        assertThat(card.path("title").asText()).isEqualTo("是否要启用 Pallas 云服务？");
         assertThat(card.path("items").size()).isEqualTo(3);
         assertThat(card.path("reason").asText()).isEqualTo("工单数据要多人共用");
         assertThat(c.ok(c.get("/api/apps/" + id + "/cloud")).path("enabled").asBoolean()).isFalse();

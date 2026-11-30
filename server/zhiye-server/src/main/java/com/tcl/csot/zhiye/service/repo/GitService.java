@@ -40,7 +40,7 @@ public class GitService {
 
     public Path repoPath(String appId) { return props.runtimePath().resolve("repos").resolve(appId + ".git"); }
 
-    private PersonIdent ident() { return new PersonIdent("织页", "bot@zhiye.local"); }
+    private PersonIdent ident() { return new PersonIdent("Pallas", "bot@pallas.local"); }
 
     private Repository openBare(String appId) throws IOException {
         return new FileRepositoryBuilder().setGitDir(repoPath(appId).toFile()).setBare().build();
@@ -65,7 +65,7 @@ public class GitService {
                     java.nio.charset.StandardCharsets.UTF_8);
             String heading = (title == null || title.isBlank()) ? "Workspace" : title.trim();
             Files.writeString(tmp.resolve("README.md"),
-                    "# " + heading + "\n\n由织页自由工程工作区初始化，可按需求自由选择技术栈、目录结构与 `zhiye.yaml` 工作流。\n",
+                    "# " + heading + "\n\n由 Pallas 自由工程工作区初始化，可按需求自由选择技术栈、目录结构与 `zhiye.yaml` 工作流。\n",
                     java.nio.charset.StandardCharsets.UTF_8);
             try (Git g = Git.init().setDirectory(tmp.toFile()).setInitialBranch("main").call()) {
                 g.add().addFilepattern(".").call();

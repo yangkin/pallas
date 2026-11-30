@@ -106,6 +106,7 @@ public class MessageRepository {
                 delete from message
                  where app_id = ? and role = 'system'
                    and (content like '生成失败：%' or content like '创造计划生成失败：%' or content like '修改失败：%'
+                        or content like 'Pallas 的回复被用户取消%'
                         or content like '织页的回复被用户取消%')
                 """).param(appId).update();
     }

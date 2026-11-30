@@ -1,18 +1,18 @@
 ---
 name: zhiye-deploy-preflight
-description: 检查外部编码 Agent 开发的项目是否符合织页平台导入与托管能力边界；部署前执行预检并输出通过/警告/阻断及整改理由。
+description: 检查外部编码 Agent 开发的项目是否符合 Pallas 平台导入与托管能力边界；部署前执行预检并输出通过/警告/阻断及整改理由。
 compatibility: Python 3.9+（仅标准库，无需第三方依赖）；适用于 CodeBuddy、Cursor、Claude Code 等外部编码 Agent 及本地 CLI 预检
 ---
 
-# 织页平台（Zhiye）部署前规范校验与能力边界审查
+# Pallas 平台部署前规范校验与能力边界审查
 
-本 Skill 用于约束外部编码 Agent（CodeBuddy、Cursor、Claude Code 等）在开发准备导入 **织页平台** 的应用时，提前对齐平台能力边界、规避常见部署踩坑，并在交付/打包前执行自动化预检。
+本 Skill 用于约束外部编码 Agent（CodeBuddy、Cursor、Claude Code 等）在开发准备导入 **Pallas 平台** 的应用时，提前对齐平台能力边界、规避常见部署踩坑，并在交付/打包前执行自动化预检。
 
-> **核心原则**：当项目触发 **BLOCK（阻断）** 项时，Agent **必须停止打包交付**，明确向用户说明触发原因与平台能力上限，并给出改造方案（或告知用户该架构不适合织页平台，应改用独立云主机/标准 K8s 部署）。
+> **核心原则**：当项目触发 **BLOCK（阻断）** 项时，Agent **必须停止打包交付**，明确向用户说明触发原因与平台能力上限，并给出改造方案（或告知用户该架构不适合 Pallas 平台，应改用独立云主机/标准 K8s 部署）。
 
 ---
 
-## 1. 织页平台能力矩阵与上限（红线）
+## 1. Pallas 平台能力矩阵与上限（红线）
 
 ### 1.1 明确支持的项目形态
 
@@ -26,9 +26,9 @@ compatibility: Python 3.9+（仅标准库，无需第三方依赖）；适用于
 
 ### 1.2 平台能力上限（明确不支持 / 必阻断）
 
-以下场景**超出织页单体托管能力边界**，遇到时必须直接告知用户原因，不要强行导入：
+以下场景**超出 Pallas 单体托管能力边界**，遇到时必须直接告知用户原因，不要强行导入：
 
-1. **微服务与多进程编排架构**：Spring Cloud / Nacos / Dubbo / Eureka / Consul、多容器 `docker-compose` 强耦合集群、Sidecar 网格。织页每个应用为**单服务实例**。
+1. **微服务与多进程编排架构**：Spring Cloud / Nacos / Dubbo / Eureka / Consul、多容器 `docker-compose` 强耦合集群、Sidecar 网格。Pallas 每个应用为**单服务实例**。
 2. **自带外部中间件基础设施**：平台**不提供**托管的 Redis、Kafka、RabbitMQ、RocketMQ、MySQL、MongoDB、Elasticsearch、MinIO、ClickHouse。
    - 若项目**强依赖**本地/同机 Redis/MySQL/MQ 且无降级模式，需改为使用托管 PostgreSQL / SQLite（`/data`）或由用户在环境变量中填入已有外部中间件地址（并确认网络可达）。
 3. **GPU / CUDA / 本地大模型推理**：运行容器仅提供 CPU 资源，无 NVIDIA GPU，不支持本地加载 PyTorch/vLLM/Transformers 大模型权重（AI 能力应改用 HTTP API 并在环境变量配置密钥）。
@@ -51,16 +51,16 @@ compatibility: Python 3.9+（仅标准库，无需第三方依赖）；适用于
    - SQLite 数据库、上传文件等必须写入 `os.environ.get("DATA_DIR", "/data")`（或 `DATABASE_PATH`），不可写入项目根目录临时文件，否则闲置休眠唤醒后数据会丢失。
    - 关系型数据库优先读取 `DATABASE_URL`（Java 读取 `JDBC_DATABASE_URL`），并在未配置时优雅降级或给出清晰日志提示。
 5. **密钥安全与压缩包洁净（必选）**
-   - **严禁提交 `.env`、`.env.local`、私钥（`.pem`/`.key`）、明文 API Key / Token / 数据库密码**；请只保留 `.env.example`，实际密钥通过织页「服务托管 → 环境变量」加密配置。
+   - **严禁提交 `.env`、`.env.local`、私钥（`.pem`/`.key`）、明文 API Key / Token / 数据库密码**；请只保留 `.env.example`，实际密钥通过 Pallas「服务托管 → 环境变量」加密配置。
    - 打包 ZIP 前清理 `node_modules/`、`.venv/`、`venv/`、`__pycache__/`、`.git/`、`target/`、`dist/` 等构建缓存，确保包内为干净源码且无多余嵌套壳目录。
 6. **企业身份透传（可选）**
-   - 织页网关会自动透传当前登录用户的 SSO 请求头：`X-Zhiye-User-Id`、`X-Zhiye-User-Name`、`X-Zhiye-User-Email`、`X-Zhiye-App-Id`，应用可直接读取，无需自建复杂登录体系。
+   - Pallas 网关会自动透传当前登录用户的 SSO 请求头：`X-Zhiye-User-Id`、`X-Zhiye-User-Name`、`X-Zhiye-User-Email`、`X-Zhiye-App-Id`，应用可直接读取，无需自建复杂登录体系。
 
 ---
 
 ## 3. 执行预检（强制步骤）
 
-在代码完成或准备打包上传到织页平台前，**必须**运行内置预检脚本检查项目目录或 ZIP 包：
+在代码完成或准备打包上传到 Pallas 平台前，**必须**运行内置预检脚本检查项目目录或 ZIP 包：
 
 ```bash
 python3 scripts/check_zhiye_ready.py <项目目录或ZIP路径>
@@ -76,9 +76,9 @@ python3 scripts/check_zhiye_ready.py <项目目录或ZIP路径> --json
 
 | 退出码 | 结论 | Agent 下一步动作 |
 | :---: | :---: | :--- |
-| `0` | **PASS** | 项目完全符合织页平台规范，可直接打包导入部署。 |
+| `0` | **PASS** | 项目完全符合 Pallas 平台规范，可直接打包导入部署。 |
 | `0` | **WARN** | 可尝试导入，但存在已知风险（如硬编码端口、依赖外部中间件、未挂持久化卷等）。**必须逐条向用户说明风险及在「服务托管」面板的配置动作**，或征求同意后直接修复。 |
-| `2` | **BLOCK** | **禁止直接交付导入**。必须按报告中的【阻断原因】逐项说明为什么超出织页能力上限或违反硬规范，先完成代码改造并重新运行脚本直到不再出现 `BLOCK`；若属平台架构红线（如微服务/GPU/多容器编排），直接建议用户改用外部标准部署方案。 |
+| `2` | **BLOCK** | **禁止直接交付导入**。必须按报告中的【阻断原因】逐项说明为什么超出 Pallas 能力上限或违反硬规范，先完成代码改造并重新运行脚本直到不再出现 `BLOCK`；若属平台架构红线（如微服务/GPU/多容器编排），直接建议用户改用外部标准部署方案。 |
 
 ---
 
@@ -88,7 +88,7 @@ python3 scripts/check_zhiye_ready.py <项目目录或ZIP路径> --json
 | :--- | :--- | :--- |
 | `BIND_LOOPBACK` | 后端写死 `127.0.0.1` / `localhost` | 改为 `0.0.0.0`（如 `uvicorn app:app --host 0.0.0.0 --port $PORT`） |
 | `HARDCODED_LOCALHOST_API` | 前端写死 `http://localhost:8000/api` | 改为相对路径 `/api/...`，或通过 `import.meta.env.VITE_API_BASE \|\| ''` 默认同源 |
-| `SECRET_FILE_COMMITTED` | 仓库或 ZIP 内含 `.env` / `.pem` / `.key` | 删除敏感文件，改留 `.env.example`，在织页「环境变量」页加密录入 |
+| `SECRET_FILE_COMMITTED` | 仓库或 ZIP 内含 `.env` / `.pem` / `.key` | 删除敏感文件，改留 `.env.example`，在 Pallas「环境变量」页加密录入 |
 | `PLAINTEXT_SECRET` | 源码中出现真实 API Key / Token / 私钥 | 改为读取环境变量（如 `os.environ["API_KEY"]`），切勿明文入库 |
 | `MICROSERVICE_STACK` | 依赖 Spring Cloud / Nacos / Dubbo / 多服务 compose | 拆解为单体服务并移除注册中心依赖，或告知用户改用外部 K8s 集群 |
 | `GPU_WORKLOAD` | 引入 CUDA / vLLM / 本地大模型推理 | 改为调用外部模型 HTTP API（密钥放环境变量），避免本地 GPU 依赖 |

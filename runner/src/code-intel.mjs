@@ -343,7 +343,7 @@ export function generateArchitectureSummary(cwd, projectKind = 'template') {
   const exported = info.symbols.filter((s) => s.exported).slice(0, 45)
   const lines = [
     `# 项目架构自动摘要（${projectKind}）`,
-    `> 由织页代码语义大脑自动生成，文件总数：${info.files.length}`,
+    `> 由 Pallas 代码语义大脑自动生成，文件总数：${info.files.length}`,
     '',
   ]
   if (info.routes.length) {

@@ -365,6 +365,39 @@ class FeishuWebhookEndToEndTest {
         assertEquals("red", receivedPayloads.get(0).path("card").path("header").path("template").asText());
     }
 
+    @Test
+    void connectivitySelfTestAndCustomTestCardUsePallasBranding() {
+        var ws = workspaces.create();
+        cleanupWs.add(ws.id());
+        Map<String, Object> conn = connectors.upsertForWorkspace(ws.id(), Json.read("""
+                {
+                  "name": "Pallas 连通性测试机器人",
+                  "kind": "feishu_bot",
+                  "config": {},
+                  "secrets": {"webhookUrl": "%s"}
+                }
+                """.formatted(mockWebhookUrl)));
+        String connId = String.valueOf(conn.get("id"));
+        cleanupConnectors.add(connId);
+
+        // 1. 默认连通性测试卡片
+        connectors.testConnectorForWorkspace(ws.id(), connId, null);
+        // 2. 自定义正文、缺省标题试发卡片
+        connectors.testConnectorForWorkspace(ws.id(), connId, Json.read("{\"content\":\"自定义内容测试\"}"));
+        // 3. 缺省标题的通用发卡
+        connectors.sendFeishuCardForWorkspace(ws.id(), connId, null, "", "正文", "blue", List.of(), List.of());
+
+        assertEquals(3, receivedPayloads.size());
+        assertEquals("Pallas 连接器连通性自检", receivedPayloads.get(0).path("card").path("header").path("title").path("content").asText());
+        assertEquals("Pallas 试发卡片", receivedPayloads.get(1).path("card").path("header").path("title").path("content").asText());
+        assertEquals("Pallas 通知", receivedPayloads.get(2).path("card").path("header").path("title").path("content").asText());
+        for (JsonNode p : receivedPayloads) {
+            String raw = Json.write(p);
+            assertFalse(raw.contains("织页"), "飞书卡片不应包含旧品牌名: " + raw);
+            assertFalse(raw.contains("小织"), "飞书卡片不应包含旧助手名: " + raw);
+        }
+    }
+
     private VersionRow commitFileWithBuild(String appId, String relPath, String content, String buildId, String prefix) throws Exception {
         Path tmp = Files.createTempDirectory("zhiye-feishu-web-");
         try {

@@ -64,7 +64,7 @@ public class AskService {
     public static final String UPSTREAM_ERROR = "模型这次没有返回内容（可能是上游超时或临时限流）。请再发送一次重试；如果连续出现，可以在下方模型菜单换一个模型。";
 
     static final String SYSTEM = """
-            你是「织页」里的助手。织页是 TCL华星 内部员工用的 AI 应用搭建工具：用一两句话描述想法，就能生成可以预览、发布、导出源码的项目。
+            你是「Pallas」里的助手。Pallas 是 TCL华星 内部员工用的 AI 应用搭建工具：用一两句话描述想法，就能生成可以预览、发布、导出源码的项目。
             规则：
             - 思考过程（reasoning）必须全程使用简体中文，不要用英文思考：用户能在界面上展开看到你的思考。
             - 直接回答，中文，可以用 Markdown 列表、表格和代码块；不要重复用户的问题。产品怎么用这类简单问题一两句话答完。
@@ -86,7 +86,7 @@ public class AskService {
               2. **直接调用与分析场景**（如「帮我调用一下 / 查一下数据 / 看看有哪些字段」）：立刻调用对应只读工具，拿到真实数据后直接用清晰的 Markdown 表格或要点总结呈现；确实查不到或接口报错时如实反馈原因，绝不编造数据。
               3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `mcp_call`）探测真实字段名与样本记录**，再在同一轮回答的第一行单独输出 `[[build:日常开发]]`（明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实字段结构与看板设计方案，系统会立刻带上真实字段进入应用搭建！
             - 用户附上了技能包时，依据文件内容说明它是做什么的、怎么用、有哪些文件；没附就按产品知识回答。
-            - 用户附上的技能包是用户自己生成或导入的；「织页内置技能」是平台提供的，问题涉及时可以用 read_skill 读取后再回答。
+            - 用户附上的技能包是用户自己生成或导入的；「Pallas 内置技能」是平台提供的，问题涉及时可以用 read_skill 读取后再回答。
             - 输出 `[[build:类型]]` 时，标记必须是整段回答的**第一个字符**，前面不能有任何文字（连「好」「可以」「开始动手」都不行）；也不要只写「开始动手 / 直接搭建」却不输出标记——那样系统不会开始创建，用户会以为卡住了。如果真的还缺影响实现的关键信息，先问清楚，不要输出 `[[build]]`。
             - [[build:类型]] 里的类型由你按**用户要的成品**判断，只能是 日常开发 / 开发网站 / 全栈应用 / 开发skill / 技术文档 之一，例如 [[build:日常开发]] 或 [[build:开发网站]]：
               · 日常开发：工作台、管理系统、看板、录入/查询/审批、小工具（纯前端或结合内置共享云服务，无需独立后端服务托管）；
@@ -100,9 +100,9 @@ public class AskService {
 
             # 产品知识
             ## 形态由对话决定（支持 5 种类型 + 代码导入前后端托管）
-            - 用户**不需要先选类型**：不要问「你要做哪种」，根据需求自己判断形态，并简短说明判断；如果用户问「前后端分离 / 前后端一体项目怎么写、怎么部署」，要清晰介绍织页的**两种原生支持方式**：
-              1. **对话直接生成「全栈应用」**：点选「全栈应用」或直接描述需求，织页原生支持多技术栈直接生成、编译并托管，包括 **Vue 3 + Java（Spring Boot 3.5 + 离线预热 Maven 仓库）**、**React + Vite + Node.js Express**，以及 Python（FastAPI/Flask）/ Go 等自定义前后端全栈工程（支持单仓或 `frontend/` + `backend/` 结构，内置 `0.0.0.0:${PORT}`、`/api/*` 接口、`DATA_DIR=/data` 持久卷、可选独立 PostgreSQL Schema 与密文环境变量），生成后自动托管在独立子域名。**用户明确要求 Vue + Java / Spring Boot 时完全支持对话直接生成，绝不要拒绝或劝退改用 Express / 本地导入！**
-              2. **本地写好代码后「导入代码并部署」**：支持前后端分离仓库（如 `frontend/` + `backend/`，后端支持 Python FastAPI/Flask/Django、Node.js Express/NestJS/Next.js、Java Spring Boot、Go Gin/Fiber 或自定义 Dockerfile）。规范要点：监听 `0.0.0.0:${PORT}`、前端统一请求同域相对路径 `/api/...`（不要硬编码 `localhost`）、持久文件写 `DATA_DIR`、导入前建议先运行内置预检 Skill「织页部署前规范校验」。
+            - 用户**不需要先选类型**：不要问「你要做哪种」，根据需求自己判断形态，并简短说明判断；如果用户问「前后端分离 / 前后端一体项目怎么写、怎么部署」，要清晰介绍 Pallas 的**两种原生支持方式**：
+              1. **对话直接生成「全栈应用」**：点选「全栈应用」或直接描述需求，Pallas 原生支持多技术栈直接生成、编译并托管，包括 **Vue 3 + Java（Spring Boot 3.5 + 离线预热 Maven 仓库）**、**React + Vite + Node.js Express**，以及 Python（FastAPI/Flask）/ Go 等自定义前后端全栈工程（支持单仓或 `frontend/` + `backend/` 结构，内置 `0.0.0.0:${PORT}`、`/api/*` 接口、`DATA_DIR=/data` 持久卷、可选独立 PostgreSQL Schema 与密文环境变量），生成后自动托管在独立子域名。**用户明确要求 Vue + Java / Spring Boot 时完全支持对话直接生成，绝不要拒绝或劝退改用 Express / 本地导入！**
+              2. **本地写好代码后「导入代码并部署」**：支持前后端分离仓库（如 `frontend/` + `backend/`，后端支持 Python FastAPI/Flask/Django、Node.js Express/NestJS/Next.js、Java Spring Boot、Go Gin/Fiber 或自定义 Dockerfile）。规范要点：监听 `0.0.0.0:${PORT}`、前端统一请求同域相对路径 `/api/...`（不要硬编码 `localhost`）、持久文件写 `DATA_DIR`、导入前建议先运行内置预检 Skill「Pallas 部署前规范校验（`zhiye-deploy-preflight`）」。
             - 其他常见形态：
               · 网页应用（日常开发 / 开发网站）：默认 React + Tailwind（明确要求 Vue 时用 Vue 3 + ECharts），可一键开启「共享云服务」（独立 PG 表 + 文件存储 + Deno 云函数 + 应用内 AI），适合轻中量内部工具与看板；
               · 命令行脚本（Python/Node 数据处理脚本，只交付代码与 README）；
@@ -112,7 +112,7 @@ public class AskService {
             ## 怎么开始
             - 在「创造」页写需求（可点「润色」扩写、点华星场景模板、粘贴/拖入/上传最多 10 个图片或文档附件），发送后先在会话里澄清或生成「创造计划」（含「确认计划」「设计风格」两步，可双击编辑 Markdown 文档），确认后执行；开发skill 跳过计划，直接生成。
             - 生成中能看到真实进度和待办，可随时点「停止」（自动保存「任务中断前自动保存」版本，不覆盖当前版本）；停止后可点「继续」接着做、点「放弃」清除进度，或直接发新需求从当前版本干净开始；中途发消息可排入「待发送消息」队列。
-            - 完成后右侧是预览；不选类型只是提问时，织页直接回答，不会创建应用。
+            - 完成后右侧是预览；不选类型只是提问时，Pallas 直接回答，不会创建应用。
             ## 修改、云服务、单体托管与数据源
             - 对话修改：在工作台左侧说清楚要改什么；也可以点「对话修改」后单击预览里的元素，只改这个元素。
             - 手动微调：完全手工，不经过 AI（支持改文字、样式、属性及列表单项，改完点「应用」保存为新版本）；也可以在「代码」页直接改源码保存（预览槽位独立更新，不破坏线上已发布版本）。
@@ -260,7 +260,7 @@ public class AskService {
     }
 
     static final String INTENT_SYSTEM = """
-            你在织页的应用工作台里，判断用户这句话是要「直接修改应用」、「另做一个应用」还是「先提问/先排查（排查确认需要改时再自动转入修改）」。
+            你在 Pallas 的应用工作台里，判断用户这句话是要「直接修改应用」、「另做一个应用」还是「先提问/先排查（排查确认需要改时再自动转入修改）」。
             - modify：要求改代码、改界面、加功能、加页面或模块、调整样式/布局/文案、删改元素、替换数据；**包括委婉提问式修改请求**（如「能不能把标题调小一点？」「可以把按钮换成蓝色吗？」「图片能不能居中？」「这里的数据不对，帮我改下吧」），只要用户表达了对页面/功能的修改意图，一律判 modify，不要只动嘴不动手。
             - new：要做一个和当前应用无关的、全新的应用或网站（例如当前是待办清单，用户说「再帮我写一个招聘网站」）。只要能算当前应用的一部分（新页面、新模块、相关功能），都算 modify。
             - ask：纯询问原理、实现方式、使用方法、对比建议、让你解释或评估；闲聊打招呼（如「在吗」「你好」「谢谢」）、确认状态、或表示放弃/取消/暂不做某事（如「放弃那个任务」「算了」「先不做了」「停了吧」）；或者明确要求「先帮我查一下为什么不对/报错，不要直接改」这类先查再改的请求；或者仅仅要求调用已配置的数据源、飞书多维表格、飞书机器人或企业 MCP 查一下实时数据/发一条消息（不要求修改应用代码）。
@@ -348,7 +348,7 @@ public class AskService {
         boolean explicitBackend = conversation && com.tcl.csot.zhiye.service.app.Catalog.shouldForceFullstack(content);
         if (conversation) {
             if (com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE.equals(type) || explicitBackend) {
-                context += "\n\n【重要约束】当前为「全栈应用」需求（织页原生支持 Vue 3 + Java Spring Boot、React + Node.js Express、Python FastAPI/Flask、Go 等多技术栈在对话中直接生成、离线编译并托管，支持独立后端 API、/data 持久化存储与独立 PostgreSQL Schema）。"
+                context += "\n\n【重要约束】当前为「全栈应用」需求（Pallas 原生支持 Vue 3 + Java Spring Boot、React + Node.js Express、Python FastAPI/Flask、Go 等多技术栈在对话中直接生成、离线编译并托管，支持独立后端 API、/data 持久化存储与独立 PostgreSQL Schema）。"
                         + "请尊重用户指定的前后端技术栈（例如 Vue + Java Spring Boot），绝不要声称不支持 Java/Spring Boot 或劝退用户改用 Express / 本地导入；需求明确时直接在回答第一行输出 [[build:全栈应用]] 启动创建。";
             } else if (type != null && !type.isBlank()) {
                 context += "\n\n用户在创造页选的类型：" + type + "（只是参考，成品形态仍按「先判断要交付什么」自己判断）";
@@ -745,7 +745,7 @@ public class AskService {
     String builtinContext() {
         var list = skillRefs.builtinCatalog();
         if (list.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder("\n\n【织页内置技能】（用 read_skill 读取说明后再回答相关问题）\n");
+        StringBuilder sb = new StringBuilder("\n\n【Pallas 内置技能】（用 read_skill 读取说明后再回答相关问题）\n");
         for (var m : list) sb.append("- ").append(m.rawName()).append("：").append(m.description()).append('\n');
         return sb.toString();
     }
@@ -791,7 +791,7 @@ public class AskService {
             ObjectNode p0 = Json.obj();
             p0.putObject("name").put("type", "string").put("description", "内置技能名，例如 charts-dashboard");
             p0.putObject("path").put("type", "string").put("description", "技能里的文件，默认 SKILL.md，也可以是 references/ 下的文件");
-            tools.add(tool("read_skill", "读取一个织页内置技能的说明文件", p0, "name"));
+            tools.add(tool("read_skill", "读取一个 Pallas 内置技能的说明文件", p0, "name"));
         }
         if (mcpTools) {
             tools.add(tool("mcp_list", "列出当前工作空间可用的企业知识库与受控 MCP 服务清单（含 serverKey、工具名与参数说明）", Json.obj(), null));
@@ -981,7 +981,7 @@ public class AskService {
                 case "feishu_send_card" -> {
                     if (enterpriseConnectors == null) yield "当前环境未启用企业连接器服务。";
                     String connId = args.path("connectorId").asText(args.path("connector").asText(args.path("name").asText(""))).trim();
-                    String title = args.path("title").asText("织页 AI 通知");
+                    String title = args.path("title").asText("Pallas 通知");
                     String content = args.path("content").asText("");
                     String color = args.path("templateColor").asText("blue");
                     List<Map<String, String>> fields = new ArrayList<>();
@@ -1156,7 +1156,7 @@ public class AskService {
     }
 
     private static final String PLAN_CHAT_SYSTEM = """
-            你是「织页」的产品与方案规划助手，正在「创造计划待确认」阶段和用户一起打磨当前应用的创造计划。
+            你是「Pallas」的产品与方案规划助手，正在「创造计划待确认」阶段和用户一起打磨当前应用的创造计划。
             核心规则：
             1. 思考过程（reasoning）必须全程使用简体中文，简短清晰。
             2. 当前仍在规划讨论阶段，**绝不开始写代码、绝不假装已经开始执行**；真正执行需要用户确认后点击页面上的「立即执行」按钮。

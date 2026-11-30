@@ -248,7 +248,7 @@ export async function takeScreenshot(cwd, { projectKind = 'template', route = ''
       lines.push(`可见文字（前 1500 字）：\n${info.text}`)
     }
     if (errors.length) lines.push(`⚠ 报错：\n- ${[...new Set(errors)].slice(0, 8).join('\n- ')}`)
-    lines.push('（本地截图里没有织页云服务、数据源和 AI——页面显示对应的空态或提示是正常的。）')
+    lines.push('（本地截图里没有 Pallas 云服务、数据源和 AI——页面显示对应的空态或提示是正常的。）')
     return { ok: true, text: lines.join('\n'), image: shot.toString('base64'), mimeType: 'image/jpeg' }
   } catch (e) {
     return { ok: false, text: `截图失败：${String(e.message).split('\n')[0]}` }

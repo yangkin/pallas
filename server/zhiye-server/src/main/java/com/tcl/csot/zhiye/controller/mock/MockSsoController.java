@@ -73,7 +73,7 @@ public class MockSsoController {
                 </style></head><body>
                 <form method="get" action="/mock/sso/oauth/csot/authorize">
                 <span class="tag">本地模拟 · 不连接公司网关</span>
-                <h1>TCL华星 统一认证</h1><p>选一个员工身份登录织页。令牌为 tok-{工号}，模拟的五星AI岛也认这个令牌。</p>
+                <h1>TCL华星 统一认证</h1><p>选一个员工身份登录 Pallas。令牌为 tok-{工号}，模拟的五星AI岛也认这个令牌。</p>
                 <input type="hidden" name="rc" value="%s">
                 <label for="login">工号</label><input id="login" name="login" value="zhangsan" pattern="[A-Za-z0-9._-]{1,64}" required autofocus>
                 <label for="name">姓名</label><input id="name" name="name" value="张三" maxlength="20">

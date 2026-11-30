@@ -24,7 +24,7 @@ import java.util.*;
  * 公域飞书直接控制面（Phase 4）：
  * 1. 接收公域飞书事件订阅（POST /api/webhooks/feishu/events）：
  *    - 自动响应 url_verification challenge
- *    - 解析群聊/私聊 @织页 指令：
+ *    - 解析群聊/私聊 @Pallas 指令（兼容历史 @织页）：
  *      ·「状态」/「list」→ 返回工作空间应用运行态总览卡片
  *      ·「诊断 <应用>」→ 实时拉取 Deploy Engine V2 结构化根因诊断并回发卡片
  *      ·「修改 <应用> <需求>」→ 投递 Coding Agent Harness V2 异步任务并生成带「批准上线 / 驳回」按钮的交互审批卡片
@@ -74,13 +74,13 @@ public class FeishuControlPlaneService {
         String ws = event.path("workspaceId").asText(fallbackWorkspaceId == null ? "" : fallbackWorkspaceId).trim();
 
         String rawText = extractMessageText(event);
-        String command = rawText.replaceAll("@_user_\\d+", "").replaceAll("@织页(?:AI)?", "").trim();
+        String command = rawText.replaceAll("@_user_\\d+", "").replaceAll("(?i)@(?:pallas|织页)(?:\\s*AI)?", "").trim();
         if (command.isEmpty()) command = "状态";
 
         return dispatchCommand(ws, connectorId, chatId, openId, userName, command, event.path("appId").asText("").trim());
     }
 
-    /** 解析并执行 @织页 控制面指令，落库会话并发送/返回交互式飞书卡片。 */
+    /** 解析并执行 @Pallas 控制面指令，落库会话并发送/返回交互式飞书卡片。 */
     public Map<String, Object> dispatchCommand(String workspaceId, String connectorId, String chatId,
                                                String openId, String userName, String command, String explicitAppId) {
         String sessionId = Ids.newId("fses");
@@ -95,13 +95,13 @@ public class FeishuControlPlaneService {
                 String pub = a.publishedVersionId() != null ? "已上线" : "草稿";
                 md.append("- **").append(a.name()).append("** (`").append(a.id()).append("`) · ").append(a.projectKind()).append(" · ").append(pub).append("\n");
             }
-            md.append("\n可用指令：`@织页 状态` · `@织页 诊断 <应用名/ID>` · `@织页 修改 <应用名/ID> <需求>`");
+            md.append("\n可用指令：`@Pallas 状态` · `@Pallas 诊断 <应用名/ID>` · `@Pallas 修改 <应用名/ID> <需求>`");
             Map<String, Object> card = EnterpriseConnectorService.buildInteractiveCard(
-                    "织页 AI 控制面 · 应用状态总览", md.toString(), "blue",
+                    "Pallas 控制面 · 应用状态总览", md.toString(), "blue",
                     List.of(Map.of("label", "工作空间", "value", ws), Map.of("label", "应用数", "value", String.valueOf(appList.size()))),
                     List.of());
             saveSession(sessionId, connectorId, ws, chatId, openId, userName, command, "status", null, null, null, "completed", card, null);
-            tryPushCard(connectorId, null, "织页 AI 控制面 · 应用状态总览", md.toString(), "blue", List.of(), List.of());
+            tryPushCard(connectorId, null, "Pallas 控制面 · 应用状态总览", md.toString(), "blue", List.of(), List.of());
             return Map.of("ok", true, "sessionId", sessionId, "intent", "status", "cardStatus", "completed", "card", card);
         }
 
@@ -119,15 +119,15 @@ public class FeishuControlPlaneService {
                     + "**诊断分类**：`" + diag.get("category") + "` — " + diag.get("title") + "\n"
                     + "**摘要**：" + diag.get("summary");
             Map<String, Object> card = EnterpriseConnectorService.buildInteractiveCard(
-                    "织页 AI · 运行态诊断报告", md, "HEALTHY".equals(diag.get("category")) ? "green" : "orange",
+                    "Pallas · 运行态诊断报告", md, "HEALTHY".equals(diag.get("category")) ? "green" : "orange",
                     List.of(Map.of("label", "应用", "value", app.name()), Map.of("label", "分类", "value", String.valueOf(diag.get("category")))),
                     List.of());
             saveSession(sessionId, connectorId, app.workspaceId(), chatId, openId, userName, command, "diagnose", app.id(), null, app.currentVersionId(), "completed", card, null);
-            tryPushCard(connectorId, app.id(), "织页 AI · 运行态诊断报告", md, "orange", List.of(), List.of());
+            tryPushCard(connectorId, app.id(), "Pallas · 运行态诊断报告", md, "orange", List.of(), List.of());
             return Map.of("ok", true, "sessionId", sessionId, "intent", "diagnose", "appId", app.id(), "diagnosis", diag, "card", card);
         }
 
-        // 意图 3：发起修改/发布审批（@织页 修改 <应用> <需求> 或 @织页 发布 <应用>）
+        // 意图 3：发起修改/发布审批（@Pallas 修改 <应用> <需求> 或 @Pallas 发布 <应用>）
         boolean directPublishRequest = lower.startsWith("发布") || lower.startsWith("publish");
         AppRow app = resolveApp(ws, explicitAppId, command.replaceFirst("^(?:修改|modify|发布|publish)\\s*", "").trim());
         String taskId = null;
@@ -147,7 +147,7 @@ public class FeishuControlPlaneService {
             }
         }
 
-        String cardTitle = directPublishRequest ? "织页 AI · 飞书发布上线审批" : "织页 AI · 编码任务已受理（可一键审批上线）";
+        String cardTitle = directPublishRequest ? "Pallas · 飞书发布上线审批" : "Pallas · 编码任务已受理（可一键审批上线）";
         String md = "**应用**：" + app.name() + " (`" + app.id() + "`)\n"
                 + "**发起人**：" + userName + "\n"
                 + "**指令内容**：" + instruction + "\n"
@@ -205,7 +205,7 @@ public class FeishuControlPlaneService {
         if ("reject".equals(action)) {
             String msg = "已由 " + operator + " 在飞书卡片驳回本次发布。";
             Map<String, Object> updatedCard = EnterpriseConnectorService.buildInteractiveCard(
-                    "织页 AI · 发布已驳回", msg + "\n原始指令：" + s.commandText(), "grey",
+                    "Pallas · 发布已驳回", msg + "\n原始指令：" + s.commandText(), "grey",
                     List.of(Map.of("label", "状态", "value", "已驳回"), Map.of("label", "审批人", "value", operator)),
                     List.of());
             jdbc.sql("update feishu_control_session set card_status = 'rejected', approval_result = ?, card_json = ?::jsonb, updated_at = now() where id = ?")
@@ -225,7 +225,7 @@ public class FeishuControlPlaneService {
             String msg = "已由 " + operator + " 批准并完成正式发布（版本 `" + targetVid + "`）！"
                     + (siteUrl.isBlank() ? "" : "\n访问地址：" + siteUrl);
             Map<String, Object> updatedCard = EnterpriseConnectorService.buildInteractiveCard(
-                    "织页 AI · 审批通过并已上线", msg, "green",
+                    "Pallas · 审批通过并已上线", msg, "green",
                     List.of(Map.of("label", "应用", "value", app.name()), Map.of("label", "状态", "value", "已正式上线")),
                     List.of());
             jdbc.sql("update feishu_control_session set card_status = 'approved_published', version_id = ?, approval_result = ?, card_json = ?::jsonb, updated_at = now() where id = ?")

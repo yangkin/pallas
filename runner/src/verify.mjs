@@ -227,7 +227,7 @@ async function verifyTemplate(cwd, env) {
   if (preview.ok) {
     // 防御：确认预览版确实带了 data-loc 和编辑桥
     const html = readFileSync(path.join(cwd, PREVIEW_DIR, 'index.html'), 'utf8')
-    if (!html.includes('data-zhiye-editor-ui')) { preview.ok = false; preview.detail = '预览版没有注入编辑桥（vite.config.ts 里的织页插件配置被改动了？）' }
+    if (!html.includes('data-zhiye-editor-ui')) { preview.ok = false; preview.detail = '预览版没有注入编辑桥（vite.config.ts 里的 Pallas 插件配置被改动了？）' }
   }
   checks.push(preview, publish)
   checks.push(preview.ok && publish.ok

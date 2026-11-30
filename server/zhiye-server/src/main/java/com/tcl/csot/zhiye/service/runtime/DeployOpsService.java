@@ -725,7 +725,7 @@ public class DeployOpsService {
 
     private static String buildDeployReadme(String slug, String chartName, int port) {
         return """
-                # %s 标准生产部署包（由织页 AI Deploy Engine V2 生成）
+                # %s 标准生产部署包（由 Pallas Deploy Engine V2 生成）
 
                 ## 1. 本地 / 单机 Docker Compose 一键启动
                 ```bash

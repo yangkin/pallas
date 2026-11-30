@@ -529,10 +529,10 @@ public class SkillHubService {
         try {
             JsonNode u = openclaw == null ? null : openclaw.userInfo(token);
             String login = u == null ? null : u.path("loginName").asText(null);
-            return login == null || login.isBlank() ? "织页用户" : login;
+            return login == null || login.isBlank() ? "Pallas 用户" : login;
         } catch (Exception e) {
             log.warn("查询用户账号失败：{}", e.toString());
-            return "织页用户";
+            return "Pallas 用户";
         }
     }
 
@@ -588,7 +588,7 @@ public class SkillHubService {
     static List<String> defaultTags(String type) {
         List<String> out = new ArrayList<>();
         if (type != null && TAGS.contains(type)) out.add(type);
-        out.add("织页");
+        out.add("Pallas");
         return out;
     }
 

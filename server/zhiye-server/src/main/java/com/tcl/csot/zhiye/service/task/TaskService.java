@@ -307,13 +307,13 @@ public class TaskService {
                     // 主动停止且还没有任何版本：记为 stopped，和真正的失败分开显示
                     apps.setPhase(app.id(), app.currentVersionId() != null ? "ready" : cancelled ? "stopped" : "failed");
                     messages.insert(app.id(), "system", cancelled
-                            ? autoSaved ? "织页的回复被用户取消。中断前的改动已自动保存，可以点「继续」接着做。" : "织页的回复被用户取消。进度已保存，可以点「继续」接着做。"
+                            ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存，可以点「继续」接着做。" : "Pallas 的回复被用户取消。进度已保存，可以点「继续」接着做。"
                             : "生成失败：" + errorMessage, null, t.id(), "ok");
                 }
                 case "modify" -> {
                     messages.setStatusByTask(t.id(), "failed");
                     String text = errorMessage != null && errorMessage.startsWith("你的手动修改") ? errorMessage
-                            : cancelled ? autoSaved ? "织页的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。" : "织页的回复被用户取消。没有生成新版本。"
+                            : cancelled ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。" : "Pallas 的回复被用户取消。没有生成新版本。"
                             : "修改失败：" + errorMessage + "。没有生成新版本，你的输入已保留。";
                     messages.insert(app.id(), "system", text, null, t.id(), "ok");
                 }

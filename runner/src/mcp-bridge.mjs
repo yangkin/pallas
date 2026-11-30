@@ -178,7 +178,7 @@ export function createMcpBridgeExtension({ agentDir, env = process.env }) {
     pi.registerTool({
       name: 'mcp_call',
       label: '调用企业 MCP',
-      description: '通过织页安全代理调用管理员白名单内的企业 MCP 工具，获取公司文档、接口契约或内部上下文。所有凭证由服务端托管并审计。',
+      description: '通过 Pallas 安全代理调用管理员白名单内的企业 MCP 工具，获取公司文档、接口契约或内部上下文。所有凭证由服务端托管并审计。',
       parameters: Type.Object({
         server: Type.String({ description: 'MCP 服务标识（server key，可先通过 mcp_list 查看）' }),
         tool: Type.Optional(Type.String({ description: '工具名称（知识库默认 search_knowledge）' })),

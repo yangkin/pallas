@@ -1,9 +1,9 @@
 ---
 name: feishu-ecosystem
-description: 织页企业生态联动规范：优先通过平台受控企业连接器（window.zhiye.feishu / ctx.feishu / ctx.bitable / ctx.org 与 ZHIYE_CONNECTOR_API）免密对接飞书群机器人卡片、多维表格、AGW 接口与华星 SSO 身份。
+description: Pallas 企业生态联动规范：优先通过平台受控企业连接器（window.zhiye.feishu / ctx.feishu / ctx.bitable / ctx.org 与 ZHIYE_CONNECTOR_API）免密对接飞书群机器人卡片、多维表格、AGW 接口与华星 SSO 身份。
 ---
 
-# 织页企业生态联动开发规范（飞书群机器人 + 多维表格 + AGW + 华星办公）
+# Pallas 企业生态联动开发规范（飞书群机器人 + 多维表格 + AGW + 华星办公）
 
 ## 0. 飞书群自定义机器人（`feishu_bot`）核心认知（务必遵守）
 - **已直接绑定目标飞书群**：Webhook 地址本身已唯一对应到飞书里的那个群。发送消息只需要 `connectorId`（可选，不传默认取当前工作空间机器人）、`title`、`content`（可选 `templateColor` / `fields` / `buttons`）。
@@ -41,7 +41,7 @@ export async function pushFeishuCard(payload: {
   fields?: Array<{ label: string; value: string }>;
 }) {
   if (!window.zhiye?.feishu) {
-    throw new Error('飞书卡片推送仅在织页预览或发布站点中可用');
+    throw new Error('飞书卡片推送仅在 Pallas 预览或发布站点中可用');
   }
   return window.zhiye.feishu.sendCard(payload);
 }

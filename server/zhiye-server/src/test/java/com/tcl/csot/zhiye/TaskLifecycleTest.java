@@ -74,7 +74,7 @@ class TaskLifecycleTest extends IntegrationTest {
         assertThat(stopped.path("discarded").asBoolean()).isFalse();
         assertThat(stopped.path("resultVersionId").isTextual()).as("中断前自动保存的版本记在任务上").isTrue();
         JsonNode msgs = c.ok(c.get("/api/apps/" + id + "/messages"));
-        assertThat(msgs.findValuesAsText("content")).anyMatch(t -> t.startsWith("织页的回复被用户取消") && t.contains("自动保存"));
+        assertThat(msgs.findValuesAsText("content")).anyMatch(t -> t.startsWith("Pallas 的回复被用户取消") && t.contains("自动保存"));
 
         // 2. 用户直接发一条全新修改需求：不自动复活已停止任务，而是从当前稳定版本干净开始并清理旧检查点
         JsonNode next = c.ok(c.post("/api/apps/" + id + "/messages", Map.of("content", "再把标题改成今日待办")));
@@ -90,7 +90,7 @@ class TaskLifecycleTest extends IntegrationTest {
         JsonNode cur = c.ok(c.get("/api/apps/" + id)).path("currentVersion");
         assertThat(cur.path("id").asText()).isEqualTo(done.path("resultVersionId").asText());
         assertThat(c.ok(c.get("/api/apps/" + id + "/messages")).findValuesAsText("content"))
-                .as("新任务成功后，旧的「被用户取消」提示不再挂着").noneMatch(t -> t.startsWith("织页的回复被用户取消"));
+                .as("新任务成功后，旧的「被用户取消」提示不再挂着").noneMatch(t -> t.startsWith("Pallas 的回复被用户取消") || t.startsWith("织页的回复被用户取消"));
 
         // 3. 再次中途停止后主动点「放弃」（POST /discard）：清除检查点、标记 discarded，并收口系统提示
         JsonNode third = c.ok(c.post("/api/apps/" + id + "/messages", Map.of("content", "加一个清空按钮 [slow]")));

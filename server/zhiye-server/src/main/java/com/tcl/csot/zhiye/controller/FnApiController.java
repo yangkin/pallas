@@ -113,7 +113,7 @@ public class FnApiController {
         }
         return connectors.sendFeishuCard(
                 b.path("connectorId").asText(""), t.appId(),
-                b.path("title").asText("织页云函数通知"), b.path("content").asText(""),
+                b.path("title").asText("Pallas 云函数通知"), b.path("content").asText(""),
                 b.path("templateColor").asText("blue"), fields, buttons);
     }
 

@@ -104,8 +104,7 @@ export function AdminFeishuConnectorPanel() {
     if (!simCommand.trim() || simBusy) return;
     setSimBusy(true);
     try {
-      const wireText = simCommand.trim().replace(/^@pallas\b/i, '@织页');
-      const res = await api.adminFeishuSimulate({ text: wireText, userName: '平台管理员' });
+      const res = await api.adminFeishuSimulate({ text: simCommand.trim(), userName: '平台管理员' });
       toast(`飞书事件控制面已响应（意图：${String(res.intent ?? 'ok')}）。`);
       await refreshAll();
     } catch (e) {

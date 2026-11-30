@@ -43,7 +43,7 @@ public class SpaController {
         Path index = root.resolve("index.html");
         if (!Files.isRegularFile(index))
             return ResponseEntity.ok().header("Content-Type", "text/html; charset=utf-8")
-                    .body("<!doctype html><meta charset=utf-8><title>织页</title><p>前端尚未构建：请先运行 npm run build -w web</p>".getBytes(StandardCharsets.UTF_8));
+                    .body("<!doctype html><meta charset=utf-8><title>Pallas</title><p>前端尚未构建：请先运行 npm run build -w web</p>".getBytes(StandardCharsets.UTF_8));
         return file(req, "index.html", index);
     }
 

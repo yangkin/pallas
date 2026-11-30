@@ -227,7 +227,7 @@ export class Agent {
     await resourceLoader.reload()
     const exts = resourceLoader.getExtensions()
     if (exts.errors.length) log('extension errors', exts.errors)
-    if (exts.extensions.length !== extensionFactories.length) throw new RunnerError('INTERNAL', `织页扩展加载失败（${exts.extensions.length}/${extensionFactories.length}）`)
+    if (exts.extensions.length !== extensionFactories.length) throw new RunnerError('INTERNAL', `Pallas 扩展加载失败（${exts.extensions.length}/${extensionFactories.length}）`)
 
     let sessionManager
     if (cmd.sessionFile) {
