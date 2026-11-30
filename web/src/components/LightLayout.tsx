@@ -1,11 +1,11 @@
 import { Suspense, useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { qk, useApps, useMeta } from '../api/queries';
 import { Icon } from '../lib/icons';
 import { copyText } from '../lib/format';
-import { toast, useUi } from '../lib/store';
+import { toast } from '../lib/store';
 import { preloadRoute } from '../lib/routes';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PallasWordmark } from './PallasBrand';
@@ -27,9 +27,9 @@ export function RouteFallback() {
 
 export function LightLayout() {
   const location = useLocation();
+  const navigate = useNavigate();
   const page = location.pathname.split('/')[1] || 'create';
   const [modal, setModal] = useState<null | 'workspace'>(null);
-  const openHelp = useUi((s) => s.openHelp);
 
   useEffect(() => {
     document.querySelector('.main')?.scrollTo(0, 0);
@@ -37,7 +37,7 @@ export function LightLayout() {
 
   return (
     <div className="shell">
-      <Sidebar page={page} onHelp={() => openHelp('docs')} onWorkspace={() => setModal('workspace')} />
+      <Sidebar page={page} onHelp={() => navigate('/help')} onWorkspace={() => setModal('workspace')} />
       <main className={`main ${page === 'create' ? 'main-create' : page === 'chat' ? 'main-chat' : page === 'community' && location.pathname.split('/')[2] ? 'main-work' : ''}`}>
         <ErrorBoundary area="这个页面" page key={location.pathname}>
           <Suspense fallback={<RouteFallback />}>
@@ -57,10 +57,13 @@ export function LightLayout() {
  */
 export function AppRail({ page = '' }: { page?: string }) {
   const [ws, setWs] = useState(false);
-  const openHelp = useUi((s) => s.openHelp);
   return (
     <>
-      <Sidebar page={page} onHelp={() => openHelp('docs')} onWorkspace={() => setWs(true)} />
+      <Sidebar
+        page={page}
+        onHelp={() => window.open('/help', '_blank', 'noopener,noreferrer')}
+        onWorkspace={() => setWs(true)}
+      />
       {ws ? <WorkspaceModal onClose={() => setWs(false)} /> : null}
     </>
   );
@@ -130,7 +133,14 @@ function Sidebar({ page, onHelp, onWorkspace }: { page: string; onHelp: () => vo
         ) : null}
       </nav>
       <div className="sidebar-bottom rail-bottom">
-        <button className="rail-item" onClick={onHelp} aria-label="帮助与反馈" title="Pallas · 使用帮助">
+        <button
+          className="rail-item"
+          onClick={onHelp}
+          onMouseEnter={() => preloadRoute('help')}
+          onFocus={() => preloadRoute('help')}
+          aria-label="帮助中心"
+          title="Pallas · 帮助中心"
+        >
           <Icon name="help" />
           <span>帮助</span>
         </button>

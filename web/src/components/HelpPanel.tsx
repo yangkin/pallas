@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -126,6 +127,8 @@ export function HelpPanel() {
   const setOpen = useUi((s) => s.setHelpOpen);
   const helpTab = useUi((s) => s.helpTab);
   const setHelpTab = useUi((s) => s.setHelpTab);
+  const helpPrompt = useUi((s) => s.helpPrompt);
+  const clearHelpPrompt = useUi((s) => s.clearHelpPrompt);
   const { data: workspace } = useQuery({ queryKey: qk.workspace, queryFn: api.workspace, enabled: open, staleTime: 5 * 60_000 });
   const { data: remoteDocs } = useQuery({
     queryKey: ['help-docs'],
@@ -298,6 +301,16 @@ export function HelpPanel() {
     const el = listRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
   }, [msgs, view, open]);
+
+  useEffect(() => {
+    if (open && helpTab === 'chat' && helpPrompt) {
+      setView('chat');
+      setMode('ask');
+      setDraft(helpPrompt);
+      clearHelpPrompt();
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [open, helpTab, helpPrompt, clearHelpPrompt]);
 
   useEffect(() => {
     if (open && helpTab === 'chat' && view === 'chat') inputRef.current?.focus();
@@ -627,6 +640,17 @@ export function HelpPanel() {
           </button>
         </div>
         <div className="xz-actions">
+          {helpTab === 'docs' ? (
+            <Link
+              to="/help"
+              className="xz-ask-btn"
+              onClick={() => setOpen(false)}
+              title="打开独立全屏帮助中心"
+            >
+              <span>完整帮助中心</span>
+              <Icon name="external" />
+            </Link>
+          ) : null}
           {helpTab === 'chat' ? (
             <>
               <button className="xz-icon" aria-label="新对话" title="新对话" onClick={startNew}>

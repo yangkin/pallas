@@ -16,6 +16,7 @@ import {
   CommunityPage,
   DashboardPage,
   EcosystemPage,
+  HelpCenterPage,
   HistoryPage,
   LogsPage,
   WorkbenchRoute,
@@ -29,13 +30,17 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (location.pathname.startsWith('/help')) {
+          document.querySelector<HTMLInputElement>('.hc-search-box input')?.focus();
+          return;
+        }
         navigate('/create');
         setTimeout(() => document.getElementById('home-prompt')?.focus(), 30);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [navigate]);
+  }, [navigate, location.pathname]);
 
   return (
     <AuthGate>
@@ -44,6 +49,36 @@ export function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/access_token" element={<SsoCallbackPage />} />
         <Route path="/recover" element={<RecoverPage />} />
+        <Route
+          path="/help"
+          element={
+            <ErrorBoundary area="帮助中心" page key="help-home">
+              <Suspense fallback={<RouteFallback />}>
+                <HelpCenterPage />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        />
+        <Route
+          path="/help/:categoryId"
+          element={
+            <ErrorBoundary area="帮助中心" page key={location.pathname}>
+              <Suspense fallback={<RouteFallback />}>
+                <HelpCenterPage />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        />
+        <Route
+          path="/help/:categoryId/:slug"
+          element={
+            <ErrorBoundary area="帮助中心" page key={location.pathname}>
+              <Suspense fallback={<RouteFallback />}>
+                <HelpCenterPage />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        />
         <Route
           path="/apps/:id"
           element={

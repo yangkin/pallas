@@ -10,6 +10,7 @@ const loaders = {
   dashboard: () => import('../pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
   admin: () => import('../pages/AdminPage').then((m) => ({ default: m.AdminPage })),
   logs: () => import('../pages/LogsPage').then((m) => ({ default: m.LogsPage })),
+  help: () => import('../pages/HelpCenterPage').then((m) => ({ default: m.HelpCenterPage })),
   workbench: () => import('../workbench/Workbench').then((m) => ({ default: m.WorkbenchRoute })),
 } as const;
 
@@ -24,6 +25,7 @@ export const WorkPage = lazy(loaders.work);
 export const DashboardPage = lazy(loaders.dashboard);
 export const AdminPage = lazy(loaders.admin);
 export const LogsPage = lazy(loaders.logs);
+export const HelpCenterPage = lazy(loaders.help);
 export const WorkbenchRoute = lazy(loaders.workbench);
 
 const preloaded = new Set<string>();

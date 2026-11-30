@@ -18,9 +18,11 @@ interface UiState {
   setSourcesOpen: (open: boolean) => void;
   helpOpen: boolean;
   helpTab: 'docs' | 'chat';
+  helpPrompt: string | null;
   setHelpOpen: (open: boolean) => void;
   setHelpTab: (tab: 'docs' | 'chat') => void;
-  openHelp: (tab?: 'docs' | 'chat') => void;
+  openHelp: (tab?: 'docs' | 'chat', prompt?: string) => void;
+  clearHelpPrompt: () => void;
   setImportOpen: (open: boolean) => void;
 }
 
@@ -33,9 +35,16 @@ export const useUi = create<UiState>((set) => ({
   setSourcesOpen: (sourcesOpen) => set({ sourcesOpen }),
   helpOpen: false,
   helpTab: 'docs',
+  helpPrompt: null,
   setHelpOpen: (helpOpen) => set({ helpOpen }),
   setHelpTab: (helpTab) => set({ helpTab }),
-  openHelp: (tab) => set((s) => ({ helpOpen: true, helpTab: tab ?? s.helpTab })),
+  openHelp: (tab, prompt) =>
+    set((s) => ({
+      helpOpen: true,
+      helpTab: tab ?? s.helpTab,
+      helpPrompt: prompt !== undefined ? prompt : s.helpPrompt,
+    })),
+  clearHelpPrompt: () => set({ helpPrompt: null }),
   setImportOpen: (importOpen) => set({ importOpen }),
 }));
 
