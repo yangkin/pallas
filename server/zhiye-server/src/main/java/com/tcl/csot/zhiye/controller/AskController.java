@@ -35,6 +35,7 @@ public class AskController {
     private final CurrentPrincipal principal;
     private final AppRepository apps;
     private final MessageRepository messages;
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> activeAsks = new java.util.concurrent.ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
 
@@ -85,11 +86,24 @@ public class AskController {
         }
     }
 
+    @PostMapping("/ask/stop")
+    public Map<String, Object> stopAsk(@RequestBody(required = false) JsonNode body) {
+        String ws = principal.workspaceId();
+        String appId = body == null ? "" : body.path("appId").asText("").trim();
+        if (appId.isEmpty()) return Map.of("stopped", false);
+        var flag = activeAsks.remove(ws + ":" + appId);
+        if (flag != null) {
+            flag.set(true);
+            return Map.of("stopped", true);
+        }
+        return Map.of("stopped", false);
+    }
+
     @PostMapping(value = "/ask", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter ask(@RequestBody JsonNode body) {
         String ws = principal.workspaceId();
         String appId = body.path("appId").asText("");
-        // 工作台里问一句：回答存成一条助手消息，刷新后还在；不创建任务、不改代码
+        // 工作台里问一句：回答存成一条助手消息，刷新后还在；由单入口主控模型自主决策是否调工具或启动修改
         String app = null;
         if (!appId.isBlank()) {
             app = apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null)
@@ -118,18 +132,43 @@ public class AskController {
         final java.util.List<String> savedAssetIds = java.util.List.copyOf(assetIds);
         final String modelRef = body.path("model").asText("");
         final String billingType = body.path("billingType").asText("");
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final String runKey = appForSave != null ? ws + ":" + appForSave : null;
+        if (runKey != null) {
+            var prev = activeAsks.put(runKey, cancelled);
+            if (prev != null) prev.set(true);
+        }
         SseEmitter emitter = new SseEmitter(0L);
+        emitter.onTimeout(() -> cancelled.set(true));
+        emitter.onError((ex) -> cancelled.set(true));
         Threads.start("ask", () -> {
             try {
                 // appId 非空时进入工作台单入口自主调度器（可对话、读代码、改名/回退、服务端直接起修改任务）
                 ask.answer(ws, c, skillIds, appForSave, hist, null, attached, savedAssetIds, "", modelRef, billingType,
+                        cancelled::get,
                         (reply) -> {
-                            if (appForSave != null) messages.insert(appForSave, "assistant", reply.content(), null, null, "ok");
+                            if (appForSave != null && !cancelled.get()) {
+                                messages.insert(appForSave, "assistant", reply.content(), null, null, "ok");
+                            }
                         },
-                        (name, data) -> emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON)));
+                        (name, data) -> {
+                            if (cancelled.get()) throw new java.io.IOException("用户已停止回答");
+                            try {
+                                emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+                            } catch (Exception sendErr) {
+                                cancelled.set(true);
+                                throw sendErr;
+                            }
+                        });
                 emitter.complete();
             } catch (Exception e) {
-                emitter.completeWithError(e);
+                if (cancelled.get()) {
+                    try { emitter.complete(); } catch (Exception ignored) { }
+                } else {
+                    emitter.completeWithError(e);
+                }
+            } finally {
+                if (runKey != null) activeAsks.remove(runKey, cancelled);
             }
         });
         return emitter;

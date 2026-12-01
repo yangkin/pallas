@@ -1916,9 +1916,9 @@ public class TaskExecutor {
                 .params(appId, current.id(), java.sql.Timestamp.from(current.createdAt()))
                 .query((rs, i) -> Db.ts(rs, "ts")).optional().orElse(null);
         List<MessageRepository.MessageRow> rows = (after == null
-                ? jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at <= ? order by created_at desc, id desc limit 6")
+                ? jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at <= ? order by created_at desc, id desc limit 10")
                         .params(appId, java.sql.Timestamp.from(current.createdAt()))
-                : jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at > ? and created_at <= ? order by created_at desc, id desc limit 6")
+                : jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at > ? and created_at <= ? order by created_at desc, id desc limit 10")
                         .params(appId, java.sql.Timestamp.from(after), java.sql.Timestamp.from(current.createdAt())))
                 .query((rs, i) -> new MessageRepository.MessageRow(rs.getString("id"), rs.getString("app_id"), rs.getString("role"), rs.getString("content"),
                         null, null, rs.getString("status"), Db.ts(rs, "created_at"), null, null, false))

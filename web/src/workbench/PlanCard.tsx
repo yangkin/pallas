@@ -57,12 +57,15 @@ export function PlanCard({
   onStarted,
   updatedTick = 0,
   userInteracting = false,
+  suppressAutoExecute = false,
 }: {
   app: AppDetail;
   onStarted: (t: Task) => void;
   updatedTick?: number;
   /** 用户正在计划对话框输入或讨论，自动暂停倒计时避免打断 */
   userInteracting?: boolean;
+  /** 从停止/放弃返回计划，或已有多轮计划讨论时，绝不再自动倒计时强行开工 */
+  suppressAutoExecute?: boolean;
 }) {
   const qc = useQueryClient();
   const { data: meta } = useMeta();
@@ -70,15 +73,15 @@ export function PlanCard({
   const [tab, setTab] = useState<'plan' | 'style'>('plan');
   const [doc, setDoc] = useState(app.planDoc);
   const [editing, setEditing] = useState(false);
-  const [auto, setAuto] = useState(() => isFreshPlan(app.updatedAt));
+  const [auto, setAuto] = useState(() => !suppressAutoExecute && isFreshPlan(app.updatedAt));
   const [count, setCount] = useState(COUNTDOWN);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const [justUpdated, setJustUpdated] = useState(false);
 
   useEffect(() => {
-    if (userInteracting || editing) setAuto(false);
-  }, [userInteracting, editing]);
+    if (userInteracting || editing || suppressAutoExecute) setAuto(false);
+  }, [userInteracting, editing, suppressAutoExecute]);
 
   useEffect(() => {
     if (!updatedTick) return;
@@ -256,7 +259,15 @@ export function PlanCard({
           {editing ? (
             <textarea id="plan-document" aria-label="编辑需求文档" autoFocus value={doc} onChange={(e) => onDoc(e.target.value)} />
           ) : (
-            <div className="plan-doc-view" role="document" aria-label="需求文档" title="双击编辑" onDoubleClick={() => setEditing(true)}>
+            <div
+              className="plan-doc-view"
+              role="document"
+              aria-label="需求文档"
+              title="双击编辑（阅读滚动或点击会自动暂停倒计时）"
+              onClick={() => { if (auto) setAuto(false); }}
+              onWheel={() => { if (auto) setAuto(false); }}
+              onDoubleClick={() => setEditing(true)}
+            >
               <Markdown text={docView(doc)} />
             </div>
           )}

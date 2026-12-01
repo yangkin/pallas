@@ -38,14 +38,21 @@ interface ChatMessage extends ConversationMessage {
   thinkSeconds?: number;
   /** 这条回复触发了创建应用（[[build]] 标记），气泡下要显示应用入口卡 */
   builtApp?: boolean;
+  /** 工具调用时的实时状态提示（如「正在查询数据源…」） */
+  status?: string;
   /** 发送失败或回答中断：保留原始内容，点「重试」原样再发一次 */
   retry?: { content: string; skills: SkillRef[]; assets: Asset[]; userId: string };
   /** 用户点了「停止回答」 */
   stopped?: boolean;
 }
 
-const stripBuildMarker = (text: string) => text.replace(/^(\s*\[\[build(?::[^\]]*)?\]\]\s*)+/, '');
-const START_REQUEST = /(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)/;
+/** 剥离完整 [[build:...]] 以及流式开头尚未闭合的 [[build... 前缀，确保界面绝不闪出原始控制标记 */
+const stripBuildMarker = (text: string) =>
+  text
+    .replace(/^(\s*\[\[build(?::[^\]]*)?\]\]\s*)+/, '')
+    .replace(/^\s*\[(?:\[(?:b(?:u(?:i(?:l(?:d(?::[^\]\r\n]*)?)?)?)?)?)?)?\]?$/, '');
+const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/.test(text);
+const START_REQUEST = /(?<![别不勿没非无])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)/;
 const STARTED_CLAIM = /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
 /** 模型偶尔会漏掉 [[build]] 却声称已经开工；只在这种自相矛盾时由前端兜底触发创建。 */
@@ -367,12 +374,27 @@ export function ChatPage() {
         (text) => {
           if (!answer && thinking && thinkSeconds === undefined) thinkSeconds = Math.max(1, Math.round((Date.now() - stamp) / 1000));
           answer += text;
-          setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: stripBuildMarker(answer), thinkSeconds } : m)));
+          const detectedBuild = hasBuildMarker(answer);
+          setMessages((list) =>
+            list.map((m) =>
+              m.id === assistantId
+                ? { ...m, content: stripBuildMarker(answer), thinkSeconds, ...(detectedBuild ? { builtApp: true } : {}) }
+                : m,
+            ),
+          );
         },
         ctrl.signal,
         (text) => {
           thinking += text;
           setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, thinking } : m)));
+        },
+        {
+          onStatus: (label) =>
+            setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, status: label } : m))),
+          onResetDelta: () => {
+            answer = '';
+            setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: '', builtApp: false } : m)));
+          },
         },
       );
       // 优先认模型的 [[build]]；若用户已明确要求开始且模型声称在写却没给标记，也直接创建，避免停在假进度。
@@ -550,7 +572,15 @@ export function ChatPage() {
                   {message.pending && !(message.thinking && !message.content) ? (
                     <div className="tl-live-bar" role="status" aria-live="polite" style={{ marginTop: 10 }}>
                       <span className="tl-live-orb" aria-hidden="true" />
-                      <span className="tl-live-label">{message.content ? '正在输出中' : '正在思考中'}</span>
+                      <span className="tl-live-label">
+                        {message.builtApp
+                          ? '正在准备进入工作台并启动创造'
+                          : message.status && !message.content
+                            ? message.status
+                            : message.content
+                              ? '正在输出中'
+                              : '正在思考中'}
+                      </span>
                       <span className="tl-live-dots" aria-hidden="true">
                         <i />
                         <i />
@@ -595,7 +625,7 @@ export function ChatPage() {
                       </span>
                       <Icon name="arrow" />
                     </Link>
-                  ) : (message.builtApp || missedStart(messages, index) || stripBuildMarker(message.content) !== message.content) && !data?.appId ? (
+                  ) : !message.pending && (message.builtApp || missedStart(messages, index) || stripBuildMarker(message.content) !== message.content) && !data?.appId ? (
                     <button
                       type="button"
                       className="conv-app-card"
@@ -604,7 +634,7 @@ export function ChatPage() {
                     >
                       <span className="conv-app-icon"><Icon name="refresh" className={building ? 'spinning' : ''} /></span>
                       <span className="conv-app-info">
-                        <b>{building ? '正在创建应用…' : '创建应用未完成 · 点击重试'}</b>
+                        <b>{building ? '正在创建应用并进入工作台…' : '创建应用未完成 · 点击重试'}</b>
                         <small>{active ? `等待「${active.appName}」生成完成后可重试` : '直接基于已确认的会话方案重新创建应用'}</small>
                       </span>
                       <Icon name="arrow" />

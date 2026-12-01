@@ -229,6 +229,8 @@ async function askStream(
   signal?: AbortSignal,
   handlers?: {
     onThinking?: (text: string) => void;
+    onStatus?: (label: string) => void;
+    onResetDelta?: () => void;
     onPlanUpdating?: () => void;
     onPlanUpdated?: (app: AppDetail) => void;
     onTaskStarted?: (task: Task) => void;
@@ -271,12 +273,14 @@ async function askStream(
         const raw = line.slice(5).trim();
         if (!raw) continue;
         let data: {
-          text?: string; message?: string; summary?: string; instruction?: string;
+          text?: string; label?: string; message?: string; summary?: string; instruction?: string;
           taskId?: string; prompt?: string; reason?: string;
           action?: string; appId?: string; name?: string; restoredFrom?: number; newVersionNumber?: number;
         } & Partial<AppDetail> & Partial<Task> = {};
         try { data = JSON.parse(raw); } catch { continue; }
         if (event === 'delta' && data.text) onDelta(data.text);
+        else if (event === 'reset_delta') handlers?.onResetDelta?.();
+        else if (event === 'status' && data.label) handlers?.onStatus?.(data.label);
         else if (event === 'thinking' && data.text) handlers?.onThinking?.(data.text);
         else if (event === 'plan_updating') handlers?.onPlanUpdating?.();
         else if (event === 'plan_updated' && data.id) handlers?.onPlanUpdated?.(data as AppDetail);
@@ -346,6 +350,8 @@ export const api = {
     onHandoff?: (h: { summary?: string; instruction: string }) => void,
     onAppUpdated?: (info: { action?: string; appId?: string; name?: string; restoredFrom?: number; newVersionNumber?: number }) => void,
     extra?: {
+      onStatus?: (label: string) => void;
+      onResetDelta?: () => void;
       onTaskStarted?: (task: Task) => void;
       onTaskDiscarded?: (taskId: string) => void;
       onSuggestNewApp?: (s: { prompt: string; reason?: string }) => void;
@@ -360,6 +366,7 @@ export const api = {
         ? { onThinking, onHandoff, onAppUpdated, ...extra }
         : undefined,
     ),
+  stopAsk: (appId: string) => request<{ stopped: boolean }>('/api/chat/ask/stop', { method: 'POST', body: { appId } }),
   askConversation: (
     id: string,
     input: {

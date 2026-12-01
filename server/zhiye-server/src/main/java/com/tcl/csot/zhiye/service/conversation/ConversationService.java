@@ -468,20 +468,30 @@ public class ConversationService {
 
     private static final java.util.regex.Pattern BUILD_TYPE = java.util.regex.Pattern.compile("\\[\\[build(?::\\s*([^\\]]+?))?\\s*\\]\\]");
     private static final java.util.regex.Pattern EXPLICIT_SKIP_PLAN = java.util.regex.Pattern.compile(
-            "(不用出计划|跳过计划|不要计划|直接生成|直接写出来|直接帮我写|别出计划)");
+            "(?<![别不勿没非无])(?<!不要)(?<!不用)(不用出计划|跳过计划|不要计划|直接生成|直接写出来|直接帮我写|别出计划)");
+    private static final java.util.regex.Pattern EXPLICIT_WANT_PLAN = java.util.regex.Pattern.compile(
+            "(先(?:帮我)?(?:出|整理|写|给|看)(?:个|一份)?(?:创造)?(?:计划|方案)|别直接生成|不要直接生成|不用直接生成|先不(?:着急)?(?:写代码|生成|开发)|先确认(?:计划|方案))");
 
     /**
      * 解析类型、形态提示与是否跳过计划直接生成：
-     * 优先听模型最近一条 [[build:类型|形态|direct]]；没有时退回用户原话关键词与页面所选类型。
+     * 优先听模型最近一条 [[build:类型|形态|direct]]；同时尊重用户显式「先出计划/别直接生成」与最新轮次指令，避免否定词误触发跳过计划。
      */
     static BuildDirective inferBuildDirective(List<ConversationRepository.MessageRow> messages, String requested) {
         StringBuilder user = new StringBuilder();
         String declaredType = null;
         String declaredShape = null;
         boolean declaredDirect = false;
+        int lastWantPlanIdx = -1;
+        int lastSkipPlanIdx = -1;
+        int msgIdx = 0;
         for (ConversationRepository.MessageRow msg : messages) {
+            msgIdx++;
             if (msg.content() == null) continue;
-            if ("user".equals(msg.role())) user.append(' ').append(msg.content());
+            if ("user".equals(msg.role())) {
+                user.append(' ').append(msg.content());
+                if (EXPLICIT_WANT_PLAN.matcher(msg.content()).find()) lastWantPlanIdx = msgIdx;
+                if (EXPLICIT_SKIP_PLAN.matcher(msg.content()).find()) lastSkipPlanIdx = msgIdx;
+            }
             if ("assistant".equals(msg.role())) {
                 var m = BUILD_TYPE.matcher(msg.content());
                 while (m.find()) {
@@ -522,7 +532,7 @@ public class ConversationService {
             resolvedType = inferred != null ? inferred : (requested == null || requested.isBlank() ? Catalog.DEFAULT_TYPE : requested);
         }
 
-        // 若用户明确只要纯静态 HTML 且非全栈应用，补齐 preferredShape="static"，跳过计划直接生成
+        // 若用户明确只要纯静态 HTML 且非全栈应用，补齐 preferredShape="static"
         String resolvedShape = declaredShape;
         boolean pureStatic = !Catalog.FULLSTACK_TYPE.equals(resolvedType)
                 && !Catalog.SKILL_TYPE.equals(resolvedType)
@@ -533,8 +543,11 @@ public class ConversationService {
         if (Catalog.FULLSTACK_TYPE.equals(resolvedType)) {
             resolvedShape = null;
         }
-        boolean skipPlan = declaredDirect
-                || (!Catalog.FULLSTACK_TYPE.equals(resolvedType) && EXPLICIT_SKIP_PLAN.matcher(userText).find());
+        // 若用户明确要求「先出计划 / 别直接生成」且之后没有改口要求跳过计划，绝不允许跳过 PlanCard
+        boolean userExplicitlyWantsPlan = lastWantPlanIdx > lastSkipPlanIdx;
+        boolean userExplicitlySkipsPlan = lastSkipPlanIdx > lastWantPlanIdx;
+        boolean skipPlan = !userExplicitlyWantsPlan && (declaredDirect
+                || (!Catalog.FULLSTACK_TYPE.equals(resolvedType) && userExplicitlySkipsPlan));
         return new BuildDirective(resolvedType, resolvedShape, skipPlan);
     }
 

@@ -66,9 +66,9 @@ public class AskService {
     public static final int MAX_HISTORY_TOTAL_TOKENS = 28000;
     private static final java.util.regex.Pattern FILE_BLOCK = java.util.regex.Pattern.compile(
             "\\[\\[file:([^\\]\\r\\n]+)\\]\\][\\s\\S]*?\\[\\[/file\\]\\]");
-    /** 用户已明确要求开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次 */
+    /** 用户已明确要求开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除「别直接生成/先不开始」等否定表达 */
     private static final java.util.regex.Pattern START_REQUEST = java.util.regex.Pattern.compile(
-            "(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)");
+            "(?<![别不勿没非无])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)");
 
     /** 一次回答：正文 + 模型的思考过程（可能为空） */
     public record Reply(String content, String thinking) {}
@@ -103,7 +103,7 @@ public class AskService {
               3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `mcp_call`）探测真实字段名与样本记录**，再在同一轮回答的第一行单独输出 `[[build:日常开发]]`（明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实字段结构与看板设计方案，系统会立刻带上真实字段进入应用搭建！
             - 用户附上了技能包时，依据文件内容说明它是做什么的、怎么用、有哪些文件；没附就按产品知识回答。
             - 用户附上的技能包是用户自己生成或导入的；「Pallas 内置技能」是平台提供的，问题涉及时可以用 read_skill 读取后再回答。
-            - 输出 `[[build:...]]` 时，标记必须是整段回答的**第一个字符**，前面不能有任何文字（连「好」「可以」「开始动手」都不行）；也不要只写「开始动手 / 直接搭建」却不输出标记——那样系统不会开始创建，用户会以为卡住了。如果真的还缺影响实现的关键信息，先问清楚，不要输出 `[[build]]`。
+            - 输出 `[[build:...]]` 时，标记必须是整段回答的**第一个字符**，前面不能有任何文字（连「好」「可以」「开始动手」都不行）；也不要只写「开始动手 / 直接搭建」却不输出标记——那样系统不会开始创建，用户会以为卡住了。如果真的还缺影响实现的关键信息，先问清楚，不要输出 `[[build]]`。**输出 `[[build:...]]` 后的说明正文保持极度简短（1～2 句话、80 字以内，只确认核心目标即可），不要写长篇方案大纲，让用户秒级跳进工作台！**
             - [[build:类型]] 或 [[build:类型|形态|direct]] 里的类型由你按**用户要的成品**判断，只能是 日常开发 / 开发网站 / 全栈应用 / 开发skill / 技术文档 之一；可选形态为 `static`（纯静态 HTML）/ `web`（React 应用）/ `vue`（Vue 应用）/ `script`（命令行脚本）：
               · 日常开发：工作台、管理系统、看板、录入/查询/审批、小工具（纯前端或结合内置共享云服务，无需独立后端服务托管）；
               · 开发网站：官网、活动页、展示页、单页 HTML / 静态网页（含根据 Word 文档、报告或截图生成 HTML 页面），或多角色前端站点；
@@ -550,6 +550,16 @@ public class AskService {
                        java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets,
                        List<String> assetIds, String sourceContext, String modelRef, String billingType,
                        java.util.function.Consumer<Reply> done, Sink sink) {
+        answer(ws, content, skillAppIds, appId, history, type, assets, assetIds, sourceContext, modelRef, billingType,
+                () -> false, done, sink);
+    }
+
+    public void answer(String ws, String content, List<String> skillAppIds, String appId,
+                       java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets,
+                       List<String> assetIds, String sourceContext, String modelRef, String billingType,
+                       java.util.function.BooleanSupplier isCancelled,
+                       java.util.function.Consumer<Reply> done, Sink sink) {
+        java.util.function.BooleanSupplier cancelled = isCancelled != null ? isCancelled : () -> false;
         boolean hasApp = appId != null && !appId.isBlank();
         boolean builtins = !skillRefs.builtinCatalog().isEmpty();
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
@@ -590,6 +600,7 @@ public class AskService {
         StringBuilder answer = new StringBuilder();
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                if (cancelled.getAsBoolean()) return;
                 boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors) && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
@@ -605,6 +616,7 @@ public class AskService {
                 StringBuilder roundThinking = new StringBuilder();
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = res.body()) {
+                    if (cancelled.getAsBoolean()) return;
                     if (res.statusCode() >= 400) {
                         emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes())));
                         return;
@@ -612,6 +624,7 @@ public class AskService {
                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
                     String line;
                     while ((line = r.readLine()) != null) {
+                        if (cancelled.getAsBoolean()) return;
                         line = line.trim();
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
@@ -639,6 +652,7 @@ public class AskService {
                         }
                     }
                 }
+                if (cancelled.getAsBoolean()) return;
                 if (toolCalls.isEmpty()) {
                     if (text.length() == 0) emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR));
                     else {
@@ -648,11 +662,39 @@ public class AskService {
                     }
                     return;
                 }
+                // 本轮包含工具调用：前面流出的过渡性自言自语（如「我先查下代码…」）不算最终回复，清掉避免多轮拼成啰嗦废话
+                if (answer.length() > 0) {
+                    if (thinking.length() < 20000) thinking.append(answer).append('\n');
+                    answer.setLength(0);
+                    emit(sink, "reset_delta", Json.obj());
+                }
                 // 工作台单入口主控动作：模型自主决定直接启动修改、继续中断任务或建议新开应用（全部在服务端闭环，绝不伪造用户消息）
                 if (hasApp) {
+                    boolean hasTerminalCall = false;
+                    for (JsonNode call : toolCalls) {
+                        String n = call.path("function").path("name").asText("");
+                        if ("start_modify".equals(n) || "handoff_to_modify".equals(n)
+                                || "suggest_new_app".equals(n) || "resume_stopped_task".equals(n)) {
+                            hasTerminalCall = true;
+                            break;
+                        }
+                    }
+                    // 若模型在同一轮里把轻量管理动作（如改名、放弃停止任务）和启动修改一并调用，先落盘管理动作再启动写任务，避免被静默丢弃
+                    if (hasTerminalCall && toolCalls.size() > 1) {
+                        for (JsonNode call : toolCalls) {
+                            if (cancelled.getAsBoolean()) return;
+                            String n = call.path("function").path("name").asText("");
+                            if ("rename_app".equals(n) || "discard_stopped_task".equals(n)) {
+                                String a = call.path("function").path("arguments").asText("{}");
+                                emit(sink, "status", Json.obj().put("label", toolStatusLabel(n, a)));
+                                execTool(ws, appId, commit, n, a, thinking, sink);
+                            }
+                        }
+                    }
                     boolean handledTerminalAction = false;
                     java.util.List<JsonNode> deferredErrors = new ArrayList<>();
                     for (JsonNode call : toolCalls) {
+                        if (cancelled.getAsBoolean()) return;
                         String fnName = call.path("function").path("name").asText("");
                         JsonNode hArgs = Json.obj();
                         try { hArgs = Json.M.readTree(call.path("function").path("arguments").asText("{}")); } catch (Exception ignored) { }
@@ -661,11 +703,12 @@ public class AskService {
                             String summary = hArgs.path("summary").asText("收到，正在为你修改应用。").trim();
                             String instruction = hArgs.path("instruction").asText("").trim();
                             if (!instruction.isEmpty()) {
+                                emit(sink, "status", Json.obj().put("label", "正在启动代码修改任务…"));
                                 if (appService != null) {
                                     try {
                                         Map<String, Object> taskView = appService.startAutonomousModify(
                                                 ws, appId, instruction, summary, c, assetIds, skillAppIds, modelRef, billingType);
-                                        if (answer.length() == 0 && !summary.isEmpty()) {
+                                        if (!summary.isEmpty()) {
                                             answer.append(summary);
                                             emit(sink, "delta", Json.obj().put("text", summary));
                                         }
@@ -680,7 +723,7 @@ public class AskService {
                                         continue;
                                     }
                                 } else {
-                                    if (answer.length() == 0 && !summary.isEmpty()) {
+                                    if (!summary.isEmpty()) {
                                         answer.append(summary);
                                         emit(sink, "delta", Json.obj().put("text", summary));
                                     }
@@ -694,11 +737,9 @@ public class AskService {
                             String reason = hArgs.path("reason").asText("这个想法和当前应用主题不同，建议新开一个独立应用来做。").trim();
                             String nextPrompt = hArgs.path("prompt").asText(c).trim();
                             if (nextPrompt.isEmpty()) nextPrompt = c;
-                            if (answer.length() == 0) {
-                                String replyText = reason + "\n\n你可以直接点下方确认「新开一个应用」，或选择「就在当前应用里做」。";
-                                answer.append(replyText);
-                                emit(sink, "delta", Json.obj().put("text", replyText));
-                            }
+                            String replyText = reason + "\n\n你可以直接点下方确认「新开一个应用」，或选择「就在当前应用里做」。";
+                            answer.append(replyText);
+                            emit(sink, "delta", Json.obj().put("text", replyText));
                             done.accept(new Reply(answer.toString(), thinking.toString()));
                             emit(sink, "suggest_new_app", Json.obj().put("prompt", nextPrompt).put("reason", reason));
                             emit(sink, "done", Json.obj());
@@ -711,16 +752,15 @@ public class AskService {
                                 handledTerminalAction = true;
                                 continue;
                             }
+                            emit(sink, "status", Json.obj().put("label", "正在恢复未完成的任务…"));
                             try {
                                 String extra = hArgs.path("extraNote").asText("").trim();
                                 var resumed = "CANCELLED".equals(stopped.status())
                                         ? taskService.resume(ws, stopped.id(), extra.isEmpty() ? null : extra, null)
                                         : taskService.retry(ws, stopped.id(), null);
                                 String msgText = extra.isEmpty() ? "好的，已继续刚才未完成的修改任务。" : "好的，已带着你的补充继续刚才的修改任务。";
-                                if (answer.length() == 0) {
-                                    answer.append(msgText);
-                                    emit(sink, "delta", Json.obj().put("text", msgText));
-                                }
+                                answer.append(msgText);
+                                emit(sink, "delta", Json.obj().put("text", msgText));
                                 done.accept(new Reply(answer.toString(), thinking.toString()));
                                 emit(sink, "task_started", appViews.task(resumed));
                                 emit(sink, "done", Json.obj());
@@ -742,6 +782,7 @@ public class AskService {
                         for (JsonNode de : deferredErrors) {
                             msgs.addObject().put("role", "tool").put("tool_call_id", de.path("id").asText("")).put("content", de.path("content").asText(""));
                         }
+                        emit(sink, "status", Json.obj().put("label", "正在整理回复…"));
                         continue;
                     }
                 }
@@ -752,17 +793,18 @@ public class AskService {
                 if (roundThinking.length() > 0) assistant.put("reasoning_content", roundThinking.toString());
                 assistant.set("tool_calls", toolCalls.deepCopy());
                 for (JsonNode call : toolCalls) {
+                    if (cancelled.getAsBoolean()) return;
                     String id = call.path("id").asText("");
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
+                    emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
                     String result = execTool(ws, appId, commit, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
-                if (answer.length() > 0 && !answer.toString().endsWith("\n")) {
-                    answer.append("\n\n");
-                    emit(sink, "delta", Json.obj().put("text", "\n\n"));
-                }
+                if (cancelled.getAsBoolean()) return;
+                emit(sink, "status", Json.obj().put("label", "正在整理回复…"));
             }
+            if (cancelled.getAsBoolean()) return;
             // 工具轮次用完：已经流出去的内容就是回答；没有任何内容才报错
             if (answer.length() == 0) emit(sink, "error", Json.obj().put("message", "这个问题需要看的文件太多，请缩小范围后再问"));
             else {
@@ -770,6 +812,7 @@ public class AskService {
                 emit(sink, "done", Json.obj());
             }
         } catch (Exception e) {
+            if (cancelled.getAsBoolean()) return;
             log.warn("问答失败：{}", e.toString());
             if (platformLogs != null) {
                 platformLogs.error("llm_gateway", "ASK_STREAM_FAILED", ws, null, hasApp ? appId : null, null,
@@ -1065,6 +1108,43 @@ public class AskService {
 
     private static boolean visible(String path) {
         return !path.startsWith(".git/") && !path.startsWith(".zhiye/") && !path.contains("node_modules/");
+    }
+
+    public static String toolStatusLabel(String name, String argsJson) {
+        JsonNode args = Json.obj();
+        try { if (argsJson != null && !argsJson.isBlank()) args = Json.M.readTree(argsJson); } catch (Exception ignored) { }
+        return switch (name == null ? "" : name) {
+            case "list_files" -> "正在浏览项目文件结构…";
+            case "read_file" -> {
+                String p = args.path("path").asText("").trim();
+                yield p.isEmpty() ? "正在阅读项目代码…" : "正在阅读 " + cap(p, 48) + "…";
+            }
+            case "search" -> {
+                String pat = args.path("pattern").asText("").trim();
+                yield pat.isEmpty() ? "正在检索项目代码…" : "正在检索代码「" + cap(pat, 24) + "」…";
+            }
+            case "list_versions" -> "正在查询历史版本…";
+            case "rename_app" -> "正在更新应用名称…";
+            case "restore_version" -> "正在恢复历史版本…";
+            case "discard_stopped_task" -> "正在清理未完成的任务进度…";
+            case "cloud_data" -> "正在查看云服务数据…";
+            case "service_logs" -> "正在查看服务运行日志…";
+            case "read_skill" -> "正在读取技能规范…";
+            case "source_list" -> "正在查看可用企业数据源…";
+            case "source_query" -> {
+                String k = args.path("sourceKey").asText(args.path("key").asText("")).trim();
+                yield k.isEmpty() ? "正在查询企业数据源…" : "正在查询数据源「" + cap(k, 28) + "」…";
+            }
+            case "mcp_list" -> "正在查看企业知识库与 MCP 服务…";
+            case "mcp_call" -> {
+                String srv = args.path("server").asText(args.path("serverKey").asText("")).trim();
+                yield srv.isEmpty() ? "正在调用企业知识库/MCP…" : "正在调用企业 MCP「" + cap(srv, 28) + "」…";
+            }
+            case "bitable_list" -> "正在读取飞书多维表格…";
+            case "bitable_create" -> "正在写入飞书多维表格…";
+            case "feishu_send_card" -> "正在发送飞书通知卡片…";
+            default -> "正在处理请求…";
+        };
     }
 
     private String execTool(String ws, String appId, String commit, String name, String argsJson,

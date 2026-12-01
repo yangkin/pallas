@@ -104,8 +104,9 @@ public class ConversationController {
         final String billingType = body.path("billingType").asText("");
         Threads.start("conv-ask", () -> {
             try {
-                ask.answer(ws, p.content(), p.skillAppIds(), null, p.history(), p.type(), p.assets(), p.sourceContext(),
+                ask.answer(ws, p.content(), p.skillAppIds(), null, p.history(), p.type(), p.assets(), java.util.List.of(), p.sourceContext(),
                         modelRef, billingType,
+                        () -> run.stop().get(),
                         (reply) -> {
                             if (run.stop().get() || remoteStopped(id, startedAt)) {
                                 run.stop().set(true);
@@ -135,8 +136,9 @@ public class ConversationController {
                                 run.stop().set(true);
                                 throw gone;
                             }
-                            // 发出去了才算用户看到的
+                            // 发出去了才算用户看到的；工具轮次触发 reset_delta 时同步清空暂存文本
                             if ("delta".equals(name)) shown.append(text);
+                            else if ("reset_delta".equals(name)) shown.setLength(0);
                             else if ("thinking".equals(name) && thought.length() < 20000) thought.append(text);
                         });
                 if (run.stop().get() && !run.saved().get() && !shown.toString().isBlank())

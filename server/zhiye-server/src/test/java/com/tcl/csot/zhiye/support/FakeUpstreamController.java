@@ -53,10 +53,31 @@ public class FakeUpstreamController {
                 : user.contains("用户需求")
                 ? "好的：\n```json\n{" + shape + "\"name\": \"点击计数器\", \"planDoc\": \"# 点击计数器\\n\\n## 应用目标\\n显示点击次数，可以加一和重置。\\n\\n## 验收标准\\n- 按钮可用\"}\n```"
                 : "好";
-        // 问答的工具循环：支持 [read_skill]、[mcp_call:...]、[source_query:key]、[connector_list]、[bitable_list:connId]
+        // 问答的工具循环：支持 [babble_tool]、[read_skill]、[mcp_call:...]、[source_query:key]、[connector_list]、[bitable_list:connId]
         JsonNode last = body.path("messages").get(body.path("messages").size() - 1);
         String bodyStr = body.toString();
         String toolsStr = body.path("tools").toString();
+        // 模拟「中间轮次先说一句过渡废话再调工具」的场景，验证 AskService 会发 reset_delta 与 status 且落库不含废话
+        if (body.path("stream").asBoolean(false) && bodyStr.contains("[babble_tool]") && toolsStr.contains("list_files")) {
+            res.setContentType("text/event-stream");
+            var out = res.getOutputStream();
+            if ("tool".equals(last.path("role").asText())) {
+                String c2 = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().put("content", "已核对完毕，核心文件结构清晰。")))));
+                out.write(("data: " + c2 + "\n\n").getBytes(StandardCharsets.UTF_8));
+            } else {
+                String c1 = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().put("content", "我先核对下当前文件结构…")))));
+                var tc = Json.obj().put("index", 0).put("id", "babble_c1").put("type", "function");
+                tc.putObject("function").put("name", "list_files").put("arguments", "{}");
+                String cTool = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().set("tool_calls", Json.M.createArrayNode().add(tc))))));
+                out.write(("data: " + c1 + "\n\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("data: " + cTool + "\n\n").getBytes(StandardCharsets.UTF_8));
+            }
+            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         boolean wantsSkill = bodyStr.contains("[read_skill]") && toolsStr.contains("read_skill");
         var mcpMatcher = java.util.regex.Pattern.compile("\\[mcp_call:([^:\\]]+):([^:\\]]*):([^\\]]*)\\]").matcher(bodyStr);
         boolean wantsMcp = mcpMatcher.find() && toolsStr.contains("mcp_call");

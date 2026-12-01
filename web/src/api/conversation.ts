@@ -116,6 +116,7 @@ async function askConversation(
   onDelta: (text: string) => void,
   signal?: AbortSignal,
   onThinking?: (text: string) => void,
+  opts?: { onStatus?: (label: string) => void; onResetDelta?: () => void },
 ): Promise<void> {
   let res: Response;
   try {
@@ -160,7 +161,7 @@ async function askConversation(
     if (!line.startsWith('data:')) return;
     const raw = line.slice(5).trim();
     if (!raw) return;
-    let data: { text?: string; message?: string; code?: string };
+    let data: { text?: string; label?: string; message?: string; code?: string };
     try {
       data = JSON.parse(raw);
     } catch {
@@ -168,6 +169,8 @@ async function askConversation(
     }
     if (event === 'delta' && data.text) onDelta(data.text);
     if (event === 'thinking' && data.text) onThinking?.(data.text);
+    if (event === 'status' && data.label) opts?.onStatus?.(data.label);
+    if (event === 'reset_delta') opts?.onResetDelta?.();
     if (event === 'done') finished = true;
     if (event === 'error') throw new ApiError(data.message ?? '回答中断，请稍后重试。', data.code ?? 'ASK_FAILED', 502);
   };

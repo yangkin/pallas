@@ -86,11 +86,20 @@ export function FileCard({ name, body, done, active, onPreview }: { name: string
   );
 }
 
+/** 清理思考过程中偶尔提及的内部控制协议标记，避免原始标签泄漏给用户 */
+function cleanThinkingText(raw: string): string {
+  return raw
+    .replace(/\[\[(?:build(?::[^\]]*)?|next|\/?file(?::[^\]]*)?)\]\]/g, '')
+    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?)?$/g, '')
+    .trim();
+}
+
 /** 思考过程：思考时展开并实时滚动；开始输出正文后自动收起成「已思考 N 秒」，点开可看 */
 export function ThinkingBlock({ text, live, seconds }: { text: string; live: boolean; seconds?: number }) {
   const [toggled, setToggled] = useState<boolean | null>(null);
   const open = toggled ?? live;
-  if (!text.trim()) return null;
+  const cleaned = cleanThinkingText(text);
+  if (!cleaned) return null;
   return (
     <div className={`chat-thinking ${live ? 'live' : 'done'}`}>
       <button type="button" onClick={() => setToggled(!open)} aria-expanded={open}>
@@ -98,7 +107,7 @@ export function ThinkingBlock({ text, live, seconds }: { text: string; live: boo
         <span>{live ? '思考中…' : seconds ? `已思考 ${seconds} 秒` : '思考过程'}</span>
         <Icon name="chevron" className={open ? 'up' : ''} />
       </button>
-      {open ? <p>{text.trim()}</p> : null}
+      {open ? <p>{cleaned}</p> : null}
     </div>
   );
 }

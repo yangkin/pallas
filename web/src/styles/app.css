@@ -2741,7 +2741,10 @@ a.skill-chip{text-decoration:none}
 }
 .confirm-input{width:100%;margin-top:12px;padding:10px 12px;border:1px solid #e2e4e9;border-radius:9px;font:inherit;font-size:13px;color:#121b2d;background:#fff;outline:none}.confirm-input:focus{border-color:#1456f3;box-shadow:0 0 0 3px #1456f322}
 
-/* 计划阶段 AI 对话与计划修订状态 */
+/* 计划阶段与工作台实时思考/工具步骤反馈 */
+.asking-steps{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 6px}
+.asking-step-done{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#eef4ff;border:1px solid #d5e4ff;color:#2c4d8a;font-size:11.5px;line-height:1.4}
+.asking-step-done .icon{width:12px;height:12px;color:#165dff}
 .asking-thinking{display:inline-flex;align-items:center;gap:8px;margin:4px 0 0;font-size:12.5px;color:#1250e9}
 .thinking-dots{display:inline-flex;align-items:center;gap:3px}
 .thinking-dots i{width:5px;height:5px;border-radius:50%;background:#165cfe;opacity:.3;animation:think-pulse 1.2s ease-in-out infinite}

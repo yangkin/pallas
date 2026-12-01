@@ -67,7 +67,7 @@ const CONFIRM_NO_RE = /^(?:取消|不用|不要|算了|拒绝|不启用|不开|�
 
 /** 已停止 / 失败首轮生成阶段的快捷对话控制 */
 const REGEN_TASK_RE = /^(?:重新生成|重新开始|重来|重新做|重试|再试一次|再生成一次)(?:吧|了)?[。！!～~]*$/;
-const BACK_TO_PLAN_RE = /^(?:返回修改计划|返回计划|修改计划|改计划|回到计划|放弃)(?:吧|了)?[。！!～~]*$/;
+const BACK_TO_PLAN_RE = /^(?:返回修改计划|返回计划|修改计划|改计划|回到计划|放弃|算了|先不做|不要做了?|取消)(?:吧|了)?[。！!～~]*$/;
 
 /** 启用云服务后自动发给 AI 的那句话 */
 const CLOUD_DESIGN_PROMPT = '云服务已启用。请按这个应用现在的功能设计表结构和数据权限，把数据改成云端读写。';
@@ -144,6 +144,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [queueOpen, setQueueOpen] = useState(true);
   const [removingQueued, setRemovingQueued] = useState<string | null>(null);
   const [planUpdatedTick, setPlanUpdatedTick] = useState(0);
+  const [suppressPlanAuto, setSuppressPlanAuto] = useState(false);
   const [planInView, setPlanInView] = useState(true);
   const planCardRef = useRef<HTMLDivElement | null>(null);
   const askAbortRef = useRef<AbortController | null>(null);
@@ -185,8 +186,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     askAbortRef.current?.abort();
     askAbortRef.current = null;
     setPlanUpdatedTick(0);
+    setSuppressPlanAuto(false);
     setError('');
   }, [app.id]);
+
+  useEffect(() => {
+    if (app.phase === 'stopped' || app.phase === 'failed') setSuppressPlanAuto(true);
+  }, [app.phase]);
 
   // 任务切换或结束时同步待发送队列（避免上一条刚出队变成新任务时仍显示旧缓存）
   useEffect(() => {
@@ -257,8 +263,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [ecosystems, setEcosystems] = useState<EcosystemItem[]>([]);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
-  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条
-  const [asking, setAsking] = useState<null | { q: string; a: string; thinking: string; planUpdating: boolean }>(null);
+  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时工具步骤反馈）
+  const [asking, setAsking] = useState<null | {
+    q: string;
+    a: string;
+    thinking: string;
+    status: string;
+    steps: string[];
+    createdAt: string;
+    planUpdating: boolean;
+  }>(null);
   useEffect(() => {
     if (!asking) return;
     const el = scroll.current;
@@ -429,11 +443,23 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setSending(true);
       setError('');
       try {
-        if (BACK_TO_PLAN_RE.test(content) && !skill && app.planDoc && stream.taskId) {
-          await api.discardTask(stream.taskId);
+        if (BACK_TO_PLAN_RE.test(content)) {
+          if (!skill && app.planDoc && stream.taskId) {
+            await api.discardTask(stream.taskId);
+            setDraft('');
+            onDismissTask?.(stream.taskId);
+            toast('已放弃未完成进度，已返回「创造计划」。');
+            return;
+          }
+          if (stream.taskId) {
+            await api.discardTask(stream.taskId);
+            setDraft('');
+            onDismissTask?.(stream.taskId);
+            toast('已放弃未完成的生成进度；需要时可随时点「重新生成」或重新发起。');
+            return;
+          }
           setDraft('');
-          onDismissTask?.(stream.taskId);
-          toast('已放弃未完成进度，已返回「创造计划」。');
+          toast('已取消，不会自动继续生成。');
           return;
         }
         if (REGEN_TASK_RE.test(content)) {
@@ -512,7 +538,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setSending(true);
       setError('');
       setDraft('');
-      setAsking({ q: planContent, a: '', thinking: '', planUpdating: false });
+      setAsking({ q: planContent, a: '', thinking: '', status: '', steps: [], createdAt: new Date().toISOString(), planUpdating: false });
       const history = (messages ?? [])
         .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed' && m.status !== 'cancelled')
@@ -548,11 +574,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setEcosystems([]);
         useChat.getState().setSkills([]);
         useChat.getState().setAssets([]);
-        await qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+        const freshPlanMsgs = await api.messages(app.id).catch(() => null);
+        if (freshPlanMsgs) qc.setQueryData(qk.messages(app.id), freshPlanMsgs);
+        else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+        setAsking(null);
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
-          await qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+          const freshPlanMsgs = await api.messages(app.id).catch(() => null);
+          if (freshPlanMsgs) qc.setQueryData(qk.messages(app.id), freshPlanMsgs);
+          else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         } else {
           setDraft(content);
           setError(errorMessage(err));
@@ -573,7 +604,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setSending(true);
       setError('');
       setDraft('');
-      setAsking({ q: askContent, a: '', thinking: '', planUpdating: false });
+      setAsking({ q: askContent, a: '', thinking: '', status: '', steps: [], createdAt: new Date().toISOString(), planUpdating: false });
       // 带上本应用已有的对话，追问、澄清与方案确认才有完整上下文：最近 24 条交服务端合并归一化为 12 轮
       // 首条用户消息是应用最初需求（界面上已单独展示），不再重复喂给模型
       const history = (messages ?? [])
@@ -608,6 +639,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             else if (upd.action === 'restore') toast(`已恢复到 V${upd.restoredFrom ?? ''}，预览已同步更新。`);
           },
           {
+            onStatus: (label) =>
+              setAsking((r) => {
+                if (!r) return r;
+                const prevClean = r.status.replace(/^正在/, '').replace(/[…\.]+$/, '').trim();
+                const steps =
+                  prevClean && prevClean !== '整理回复' && !r.steps.includes(prevClean)
+                    ? [...r.steps.slice(-4), prevClean]
+                    : r.steps;
+                return { ...r, status: label, steps };
+              }),
+            onResetDelta: () => setAsking((r) => (r ? { ...r, a: '' } : r)),
             onTaskStarted: (t) => {
               startedTask = t;
               onTaskStarted(t);
@@ -624,11 +666,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setEcosystems([]);
         useChat.getState().setSkills([]);
         useChat.getState().setAssets([]);
-        await qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+        // 拉取最新消息后与 setAsking(null) 同帧批处理，彻底消除回答收尾瞬间的双气泡闪跳与滚动抖动
+        const freshMsgs = await api.messages(app.id).catch(() => null);
+        if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
+        else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+        setAsking(null);
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
-          await qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+          const freshMsgs = await api.messages(app.id).catch(() => null);
+          if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
+          else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           toast('已停止本次回答。');
         } else {
           setDraft(content);
@@ -907,6 +955,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onStarted={onTaskStarted}
                   updatedTick={planUpdatedTick}
                   userInteracting={draft.trim().length > 0 || sending || Boolean(asking)}
+                  suppressAutoExecute={
+                    suppressPlanAuto ||
+                    stream.task?.type === 'generate' ||
+                    list.some((m) => m.role === 'user' || m.role === 'assistant')
+                  }
                 />
               </div>
             ) : (
@@ -971,7 +1024,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         })}
         {asking ? (
           <>
-            <UserBubble content={asking.q} createdAt={new Date().toISOString()} canEdit={false} />
+            {!(list.length > 0 && list[list.length - 1].role === 'user' && list[list.length - 1].content.trim() === asking.q.trim()) ? (
+              <UserBubble content={asking.q} createdAt={asking.createdAt} canEdit={false} />
+            ) : null}
             <div className="assistant-message msg-row" aria-live="polite">
               <span className="assistant-avatar">
                 <img src="/brand.svg" alt="" />
@@ -980,10 +1035,20 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 <b className="assistant-head">
                   Pallas
                 </b>
+                {asking.steps.length ? (
+                  <div className="asking-steps" aria-label="已执行步骤">
+                    {asking.steps.map((st, idx) => (
+                      <span key={st + idx} className="asking-step-done">
+                        <Icon name="check" />
+                        {st}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
                 {!asking.a && !asking.planUpdating ? (
                   <p className="asking-thinking" role="status">
                     <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-                    <span>{asking.thinking ? '正在整理思路…' : '正在思考…'}</span>
+                    <span>{asking.status || (asking.thinking ? '正在整理思路…' : '正在思考…')}</span>
                   </p>
                 ) : null}
                 {asking.a ? <Markdown className="asking-a" text={splitNext(asking.a).body} /> : null}
@@ -1320,7 +1385,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     className="send-button stop-button"
                     aria-label="停止回复"
                     title="停止当前回答"
-                    onClick={() => askAbortRef.current?.abort()}
+                    onClick={() => {
+                      askAbortRef.current?.abort();
+                      void api.stopAsk(app.id).catch(() => undefined);
+                    }}
                   >
                     <i className="stop-glyph" aria-hidden="true" />
                   </button>
@@ -1557,9 +1625,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               rows={2}
               maxLength={MAX_PROMPT_CHARS}
               placeholder={
-                task?.resumable
-                  ? '直接说「继续」、补充调整要求，或说「重新生成」「返回改计划」…'
-                  : '直接说「重新生成」或「返回改计划」…'
+                !skill && app.planDoc
+                  ? task?.resumable
+                    ? '直接说「继续」、补充调整要求，或说「重新生成」「返回改计划」…'
+                    : '直接说「重新生成」或「返回改计划」…'
+                  : task?.resumable
+                    ? '直接说「继续」、补充调整要求，或说「重新生成」「放弃」…'
+                    : '直接说「重新生成」或补充调整要求后重新开始…'
               }
               aria-label="继续或调整生成"
               value={draft}
