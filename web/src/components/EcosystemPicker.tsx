@@ -98,26 +98,32 @@ export function ComposerCapabilityTray({
   assistant,
   sources = [],
   onRemoveSource,
+  onClearSources,
   ecosystems,
   onRemoveEcosystem,
+  onClearEcosystems,
   skills = [],
   onRemoveSkill,
+  onClearSkills,
   maxCollapsed = 3,
 }: {
   assistant?: { name?: string; onConfigure?: () => void; onRemove: () => void } | null;
   sources?: { id: string; name: string }[];
   onRemoveSource?: (id: string) => void;
+  onClearSources?: () => void;
   ecosystems: EcosystemItem[];
   onRemoveEcosystem: (id: string) => void;
+  onClearEcosystems?: () => void;
   skills?: { id: string; name: string }[];
   onRemoveSkill?: (id: string) => void;
+  onClearSkills?: () => void;
   maxCollapsed?: number;
 }) {
   const [popOpen, setPopOpen] = useState(false);
   const moreBtn = useRef<HTMLButtonElement>(null);
   const popBox = useRef<HTMLDivElement>(null);
-  const pos = useAnchoredPosition(moreBtn, popOpen, 316, 260, popBox);
-  useOutside(popOpen, [popBox, moreBtn], () => setPopOpen(false), { closeOnScroll: false });
+  const pos = useAnchoredPosition(moreBtn, popOpen, 316, 300, popBox);
+  useOutside(popOpen, [popBox, moreBtn], () => setPopOpen(false));
 
   type CapEntry = {
     key: string;
@@ -185,9 +191,12 @@ export function ComposerCapabilityTray({
 
   const clearAll = () => {
     if (assistant) assistant.onRemove();
-    sources.forEach((s) => onRemoveSource?.(s.id));
-    ecosystems.forEach((e) => onRemoveEcosystem(e.id));
-    skills.forEach((sk) => onRemoveSkill?.(sk.id));
+    if (onClearSources) onClearSources();
+    else sources.forEach((s) => onRemoveSource?.(s.id));
+    if (onClearEcosystems) onClearEcosystems();
+    else ecosystems.forEach((e) => onRemoveEcosystem(e.id));
+    if (onClearSkills) onClearSkills();
+    else skills.forEach((sk) => onRemoveSkill?.(sk.id));
     setPopOpen(false);
   };
 
@@ -290,9 +299,11 @@ export function EcosystemPickerModal({
   onClose,
   selected,
   onToggle,
+  onClearEcosystems,
   pickedSourceIds,
   onPickSource,
   onRemoveSource,
+  onClearSources,
   assistantEnabled,
   onToggleAssistant,
   onConfigureAssistant,
@@ -302,9 +313,11 @@ export function EcosystemPickerModal({
   onClose: () => void;
   selected: EcosystemItem[];
   onToggle: (item: EcosystemItem) => void;
+  onClearEcosystems?: () => void;
   pickedSourceIds?: string[];
   onPickSource?: (source: DataSourceInfo) => void;
   onRemoveSource?: (sourceId: string) => void;
+  onClearSources?: () => void;
   assistantEnabled?: boolean;
   assistantPresetId?: string | null;
   onToggleAssistant?: (enabled: boolean, preset?: { id: string; name: string }) => void;
@@ -316,8 +329,8 @@ export function EcosystemPickerModal({
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<PopCat>('all');
 
-  const pos = useAnchoredPosition(anchor, open, 372, 430, box);
-  useOutside(open, [box, anchor], onClose, { closeOnScroll: false });
+  const pos = useAnchoredPosition(anchor, open, 372, 448, box);
+  useOutside(open, [box, anchor], onClose);
 
   useEffect(() => {
     if (!open) {
@@ -380,8 +393,10 @@ export function EcosystemPickerModal({
 
   const handleClearAll = () => {
     if (assistantEnabled && onToggleAssistant) onToggleAssistant(false);
-    selected.forEach((it) => onToggle(it));
-    (pickedSourceIds ?? []).forEach((sid) => onRemoveSource?.(sid));
+    if (onClearEcosystems) onClearEcosystems();
+    else selected.forEach((it) => onToggle(it));
+    if (onClearSources) onClearSources();
+    else (pickedSourceIds ?? []).forEach((sid) => onRemoveSource?.(sid));
   };
 
   return createPortal(

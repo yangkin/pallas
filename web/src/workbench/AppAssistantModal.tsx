@@ -41,7 +41,6 @@ export function AppAssistantModal({
   onSaved: (next: AppAssistantConfig) => void;
 }) {
   const qc = useQueryClient();
-  const presetsQ = useQuery({ queryKey: ['workspace-assistant-presets'], queryFn: api.assistantPresets, staleTime: 20_000 });
   const mcpQ = useQuery({ queryKey: ['workspace-mcp-servers'], queryFn: api.mcpServersList, staleTime: 30_000 });
   const connQ = useQuery({ queryKey: ['workspace-connectors'], queryFn: api.connectorsList, staleTime: 15_000 });
   const appCfgQ = useQuery({
@@ -54,7 +53,6 @@ export function AppAssistantModal({
   const resolved = initial ?? appCfgQ.data;
   const [section, setSection] = useState<'basic' | 'advanced'>('basic');
   const [enabled, setEnabled] = useState(resolved?.enabled ?? false);
-  const [presetId, setPresetId] = useState<string>(resolved?.presetId || 'builtin-default');
   const [name, setName] = useState(resolved?.name || 'Pallas 应用助手');
   const [welcomeMessage, setWelcomeMessage] = useState(resolved?.welcomeMessage || '');
   const [quickText, setQuickText] = useState((resolved?.quickPrompts ?? []).join('\n'));
@@ -68,7 +66,6 @@ export function AppAssistantModal({
   useEffect(() => {
     if (!resolved) return;
     setEnabled(resolved.enabled);
-    setPresetId(resolved.presetId || 'builtin-default');
     setName(resolved.name || 'Pallas 应用助手');
     setWelcomeMessage(resolved.welcomeMessage || '');
     setQuickText((resolved.quickPrompts ?? []).join('\n'));
@@ -81,7 +78,6 @@ export function AppAssistantModal({
 
   const feishuBots = (connQ.data ?? []).filter((c) => String(c.kind ?? 'feishu_bot') === 'feishu_bot');
   const mcpServers = mcpQ.data ?? [];
-  const customPresets = (presetsQ.data ?? []).filter((p) => !p.builtin);
 
   const feishuOptions: SelectOption<string>[] = [
     { value: '', label: '不指定飞书群', hint: '暂不开放推飞书卡' },
@@ -91,27 +87,6 @@ export function AppAssistantModal({
       hint: '飞书群机器人',
     })),
   ];
-
-  const presetOptions: SelectOption<string>[] = (presetsQ.data ?? []).map((p) => ({
-    value: p.id,
-    label: p.name,
-    hint: p.builtin ? '内置默认' : '自定义模板',
-  }));
-
-  const applyPreset = (pid: string) => {
-    setPresetId(pid);
-    const p = (presetsQ.data ?? []).find((x) => x.id === pid);
-    if (!p) return;
-    setName(p.builtin ? 'Pallas 应用助手' : p.name);
-    setWelcomeMessage(p.welcomeMessage || '');
-    setQuickText((p.quickPrompts ?? []).join('\n'));
-    setSystemPersona(p.systemPersona || '');
-    setKnowledgeText(p.knowledgeText || '');
-    setMcpKeys(p.mcpServerKeys ?? []);
-    setFeishuId(p.feishuConnectorId || '');
-    setCaps(p.capabilities ?? DEFAULT_CAPS);
-    toast(`已套用模板「${p.name}」`);
-  };
 
   const toggleMcp = (key: string) => {
     setMcpKeys((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
@@ -127,7 +102,6 @@ export function AppAssistantModal({
         .slice(0, 6);
       const saved = await api.saveAppAssistant(appId, {
         enabled,
-        presetId: presetId || 'builtin-default',
         name: name.trim() || 'Pallas 应用助手',
         welcomeMessage: welcomeMessage.trim(),
         quickPrompts,
@@ -205,22 +179,6 @@ export function AppAssistantModal({
 
         {section === 'basic' ? (
           <div className="eco-fieldset">
-            {customPresets.length > 0 ? (
-              <div className="eco-field">
-                <div className="eco-label-row">
-                  <label>快速套用行业口径模板</label>
-                  <span className="eco-label-badge is-muted">可选</span>
-                </div>
-                <Select
-                  className="field"
-                  ariaLabel="快速套用行业口径模板"
-                  value={presetId}
-                  options={presetOptions}
-                  onChange={applyPreset}
-                />
-              </div>
-            ) : null}
-
             <div className="ast-modal-grid">
               <div className="eco-field">
                 <div className="eco-label-row">

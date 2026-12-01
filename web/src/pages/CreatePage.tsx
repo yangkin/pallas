@@ -574,11 +574,14 @@ export function CreatePage() {
             <ComposerCapabilityTray
               assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
               sources={f.sources}
-              onRemoveSource={(id) => f.set({ sources: f.sources.filter((x) => x.id !== id) })}
+              onRemoveSource={(id) => f.set({ sources: useCreateForm.getState().sources.filter((x) => x.id !== id) })}
+              onClearSources={() => f.set({ sources: [] })}
               ecosystems={ecosystems}
               onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+              onClearEcosystems={() => setEcosystems([])}
               skills={f.skills}
-              onRemoveSkill={(id) => f.set({ skills: f.skills.filter((x) => x.id !== id) })}
+              onRemoveSkill={(id) => f.set({ skills: useCreateForm.getState().skills.filter((x) => x.id !== id) })}
+              onClearSkills={() => f.set({ skills: [] })}
               maxCollapsed={3}
             />
             <ComposerAttachmentList
@@ -961,9 +964,14 @@ export function CreatePage() {
         onClose={() => setEcoOpen(false)}
         selected={ecosystems}
         onToggle={toggleEco}
+        onClearEcosystems={() => setEcosystems([])}
         pickedSourceIds={f.sources.map((s) => s.id)}
-        onPickSource={(s) => f.set({ sources: [...useCreateForm.getState().sources, { id: s.id, name: s.name }] })}
+        onPickSource={(s) => {
+          const cur = useCreateForm.getState().sources;
+          if (!cur.some((x) => x.id === s.id)) f.set({ sources: [...cur, { id: s.id, name: s.name }] });
+        }}
         onRemoveSource={(sid) => f.set({ sources: useCreateForm.getState().sources.filter((x) => x.id !== sid) })}
+        onClearSources={() => f.set({ sources: [] })}
         assistantEnabled={Boolean(assistantPick)}
         assistantPresetId={assistantPick?.presetId}
         onToggleAssistant={(enabled, preset) => {

@@ -692,10 +692,13 @@ export function ChatPage() {
                   assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
                   sources={sources}
                   onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
+                  onClearSources={() => void changeSources([])}
                   ecosystems={ecosystems}
                   onRemoveEcosystem={(eid) => setEcosystems((prev) => prev.filter((x) => x.id !== eid))}
+                  onClearEcosystems={() => setEcosystems([])}
                   skills={skills}
                   onRemoveSkill={(skillId) => setSkills((list) => list.filter((s) => s.id !== skillId))}
+                  onClearSkills={() => setSkills([])}
                   maxCollapsed={3}
                 />
                 <ComposerAttachmentList
@@ -811,9 +814,11 @@ export function ChatPage() {
         onClose={() => setEcoOpen(false)}
         selected={ecosystems}
         onToggle={toggleEco}
+        onClearEcosystems={() => setEcosystems([])}
         pickedSourceIds={sources.map((s) => s.id)}
         onPickSource={(s) => void changeSources(sources.some((x) => x.id === s.id) ? sources : [...sources, { id: s.id, name: s.name }])}
         onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
+        onClearSources={() => void changeSources([])}
         assistantEnabled={Boolean(assistantPick)}
         assistantPresetId={assistantPick?.presetId}
         onToggleAssistant={(enabled, preset) => {

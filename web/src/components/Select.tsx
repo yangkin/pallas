@@ -68,14 +68,20 @@ export function Select<T extends string>({ value, options, onChange, ariaLabel, 
       const t = e.target as Node;
       if (!btn.current?.contains(t) && !list.current?.contains(t)) close(false);
     };
-    const reflow = () => place();
+    const onScroll = (e: Event) => {
+      const t = e.target instanceof Node ? e.target : null;
+      if (!t || !list.current?.contains(t)) close(false);
+    };
+    const onBlur = () => close(false);
     document.addEventListener('pointerdown', down, true);
-    window.addEventListener('resize', reflow);
-    window.addEventListener('scroll', reflow, true);
+    window.addEventListener('resize', onBlur);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('blur', onBlur);
     return () => {
       document.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('resize', reflow);
-      window.removeEventListener('scroll', reflow, true);
+      window.removeEventListener('resize', onBlur);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('blur', onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

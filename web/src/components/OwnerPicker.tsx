@@ -164,15 +164,24 @@ export function OwnerPicker({
         closeMenu(false);
       }
     };
-    const onReflow = () => place();
+    const onScroll = (e: Event) => {
+      const target = e.target instanceof Node ? e.target : null;
+      if (!target || !panelRef.current?.contains(target)) {
+        closeMenu(false);
+      }
+    };
+    const onResize = () => closeMenu(false);
+    const onBlur = () => closeMenu(false);
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('resize', onReflow);
-    window.addEventListener('scroll', onReflow, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('resize', onReflow);
-      window.removeEventListener('scroll', onReflow, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('blur', onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

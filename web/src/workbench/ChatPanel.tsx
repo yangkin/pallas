@@ -327,6 +327,19 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       toast(errorMessage(err), 'error');
     }
   };
+  const clearAllBoundSources = async () => {
+    if (!boundSources.length) return;
+    try {
+      let latest = boundSources;
+      for (const s of boundSources) {
+        latest = await api.unbindSource(app.id, s.id);
+      }
+      qc.setQueryData(qk.appSources(app.id), latest);
+      toast('已解绑全部数据源。');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
   // 和 meoo 一样，技能只对这一条消息生效：发出去后从输入框清掉，消息上会标出用了哪些技能
   const saveSkills = (list: { id: string; name: string }[]) => useChat.getState().setSkills(list);
   const cloudAsk = useChat((s) => s.cloudAsk);
@@ -1220,10 +1233,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   }
                   sources={boundSources}
                   onRemoveSource={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')}
+                  onClearSources={() => void clearAllBoundSources()}
                   ecosystems={ecosystems}
                   onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+                  onClearEcosystems={() => setEcosystems([])}
                   skills={chatSkills}
-                  onRemoveSkill={(id) => saveSkills(chatSkills.filter((x) => x.id !== id))}
+                  onRemoveSkill={(id) => saveSkills(useChat.getState().skills.filter((x) => x.id !== id))}
+                  onClearSkills={() => saveSkills([])}
                   maxCollapsed={2}
                 />
                 <ComposerAttachmentList
@@ -1338,12 +1354,14 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onClose={() => setEcoOpen(false)}
                   selected={ecosystems}
                   onToggle={toggleEco}
+                  onClearEcosystems={() => setEcosystems([])}
                   pickedSourceIds={boundSources.map((s) => s.id)}
                   onPickSource={skill ? undefined : (s) => void changeSource('bind', s.id, s.name)}
                   onRemoveSource={skill ? undefined : (sid) => {
                     const found = boundSources.find((x) => x.id === sid);
                     void changeSource('unbind', sid, found?.name ?? sid);
                   }}
+                  onClearSources={skill ? undefined : () => void clearAllBoundSources()}
                   assistantEnabled={Boolean(appAssistant?.enabled)}
                   assistantPresetId={appAssistant?.presetId}
                   onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}
@@ -1482,8 +1500,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   }
                   sources={boundSources}
                   onRemoveSource={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')}
+                  onClearSources={() => void clearAllBoundSources()}
                   ecosystems={ecosystems}
                   onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+                  onClearEcosystems={() => setEcosystems([])}
                   maxCollapsed={2}
                 />
                 <ComposerAttachmentList
@@ -1557,12 +1577,14 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onClose={() => setEcoOpen(false)}
                   selected={ecosystems}
                   onToggle={toggleEco}
+                  onClearEcosystems={() => setEcosystems([])}
                   pickedSourceIds={boundSources.map((s) => s.id)}
                   onPickSource={skill ? undefined : (s) => void changeSource('bind', s.id, s.name)}
                   onRemoveSource={skill ? undefined : (sid) => {
                     const found = boundSources.find((x) => x.id === sid);
                     void changeSource('unbind', sid, found?.name ?? sid);
                   }}
+                  onClearSources={skill ? undefined : () => void clearAllBoundSources()}
                   assistantEnabled={Boolean(appAssistant?.enabled)}
                   assistantPresetId={appAssistant?.presetId}
                   onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}

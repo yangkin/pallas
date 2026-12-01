@@ -1040,43 +1040,45 @@
   text-decoration: underline;
 }
 
-/* 生态页 → AI 助手：内置能力主卡 + 已有应用热开关列表 + 折叠式高级模板 */
-.ast-hero-card {
+/* ==================== 生态页 → AI 助手：精简能力横幅 + 融合筛选搜索栏 + 3列质感卡片网格 ==================== */
+.ast-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 22px 24px;
-  border-radius: 18px;
-  border: 1px solid #d5e3ff;
-  background: linear-gradient(135deg, #ffffff 0%, #f2f7ff 58%, #eaf2ff 100%);
-  box-shadow: 0 10px 30px rgba(22, 93, 255, 0.06);
+  gap: 18px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid #d7e4ff;
+  background: linear-gradient(135deg, #ffffff 0%, #f4f8ff 60%, #edf3ff 100%);
 }
-.ast-hero-main {
+.ast-banner-left {
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
+  align-items: center;
+  gap: 14px;
   min-width: 0;
   flex: 1;
 }
 .ast-hero-orb {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
-  flex: none;
+  flex: 0 0 40px;
   background: linear-gradient(135deg, #165dff, #3b82f6);
   color: #fff;
-  box-shadow: 0 8px 20px rgba(22, 93, 255, 0.28);
+  box-shadow: 0 6px 16px rgba(22, 93, 255, 0.26);
 }
 .ast-hero-orb .icon {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
-.ast-hero-copy h2 {
+.ast-banner-copy {
+  min-width: 0;
+}
+.ast-banner-copy h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #0f172a;
   display: flex;
@@ -1084,125 +1086,274 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.ast-hero-copy p {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #475569;
-  max-width: 720px;
+.ast-banner-copy p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #52627a;
 }
-.ast-hero-pills {
+.ast-banner-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 12px;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 360px;
 }
 .ast-hero-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid #d7e3fc;
-  color: #1e40af;
-  font-size: 11.5px;
+  color: #1d4ed8;
+  font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
-.ast-section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-}
-.ast-section-head h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: #0f172a;
-}
-.ast-section-head small {
-  font-size: 12px;
-  color: #64748b;
-}
-.ast-apps-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.ast-app-row {
+
+/* 统一融合工具栏：标题 + 状态筛选胶囊 + 行内搜索 */
+.ast-apps-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 18px;
-  border-radius: 14px;
-  border: 1px solid #eef0f4;
-  background: #fff;
-  transition: border-color 0.16s, box-shadow 0.16s;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 0 10px;
+  border-bottom: 1px solid #eef1f6;
 }
-.ast-app-row:hover {
+.ast-apps-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ast-apps-toolbar h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ast-count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #eff4ff;
+  color: #165dff;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ast-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #f3f5f9;
+}
+.ast-filter-pills button {
+  border: 0;
+  background: transparent;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.ast-filter-pills button:hover {
+  color: #0f172a;
+}
+.ast-filter-pills button.active {
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.ast-apps-toolbar .search-field {
+  height: 34px;
+  min-width: 220px;
+  border-radius: 10px;
+}
+.ast-apps-toolbar .search-field input {
+  font-size: 12.5px;
+}
+
+/* 3 列质感应用卡片网格 */
+.ast-app-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1000px) {
+  .ast-app-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .ast-app-grid {
+    grid-template-columns: 1fr;
+  }
+  .ast-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .ast-banner-tags {
+    justify-content: flex-start;
+  }
+}
+.ast-app-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid #edf0f5;
+  background: #ffffff;
+  transition: border-color 0.16s, box-shadow 0.16s, transform 0.16s;
+}
+.ast-app-card:hover {
   border-color: #c5d9ff;
-  box-shadow: 0 6px 20px rgba(22, 93, 255, 0.06);
+  box-shadow: 0 10px 26px rgba(22, 93, 255, 0.07);
+  transform: translateY(-1px);
 }
-.ast-app-row.is-on {
-  border-color: #c2d6ff;
-  background: linear-gradient(90deg, #ffffff 0%, #f8fbff 100%);
+.ast-app-card.is-on {
+  border-color: #aac6ff;
+  background: linear-gradient(160deg, #ffffff 55%, #f4f8ff 100%);
+  box-shadow: 0 6px 20px rgba(22, 93, 255, 0.08);
 }
-.ast-app-info {
+.ast-app-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ast-app-card-id {
+  display: flex;
+  align-items: center;
+  gap: 11px;
   min-width: 0;
   flex: 1;
 }
-.ast-app-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.ast-app-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  font-weight: 700;
 }
-.ast-app-title b {
+.ast-app-avatar .icon {
+  width: 17px;
+  height: 17px;
+}
+.ast-app-avatar.t-lavender { background: #eef2ff; color: #4f46e5; }
+.ast-app-avatar.t-mint { background: #ecfdf5; color: #059669; }
+.ast-app-avatar.t-rose { background: #fff1f2; color: #e11d48; }
+.ast-app-avatar.t-sand { background: #fffbeb; color: #d97706; }
+.ast-app-avatar.t-ink { background: #f1f5f9; color: #334155; }
+.ast-app-avatar.t-cyber { background: #eff6ff; color: #165dff; }
+.ast-app-meta {
+  min-width: 0;
+  flex: 1;
+}
+.ast-app-name {
+  display: block;
   font-size: 14px;
   font-weight: 650;
   color: #0f172a;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 340px;
-}
-.ast-app-sub {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #64748b;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ast-app-actions {
+.ast-app-subline {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.ast-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  display: inline-block;
   flex: none;
 }
-.ast-advanced-bar {
+.ast-live-dot.is-idle {
+  background: #cbd5e1;
+}
+.ast-app-card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 12px 16px;
-  border-radius: 14px;
-  border: 1px dashed #d8e1ee;
-  background: #fafbfd;
-  color: #475569;
-  font-size: 13px;
-  cursor: pointer;
-  transition: border-color 0.16s, background 0.16s, color 0.16s;
+  gap: 8px;
+  padding-top: 11px;
+  border-top: 1px solid #f1f5f9;
 }
-.ast-advanced-bar:hover {
-  border-color: #93b8ff;
-  background: #f4f8ff;
+.ast-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #94a3b8;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ast-status-tag.is-on {
+  color: #165dff;
+  font-weight: 600;
+}
+.ast-status-tag .icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.ast-card-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.ast-card-link {
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.ast-card-link:hover {
+  background: #f1f5f9;
   color: #0f172a;
+}
+.ast-card-link.is-primary {
+  color: #165dff;
+  background: #eff4ff;
+}
+.ast-card-link.is-primary:hover {
+  background: #e0ebff;
 }
 
 /* 重设计的助手配置弹窗（对齐 Plan 2A / Pallas 原生自绘控件质感） */
@@ -1500,11 +1651,6 @@
 }
 
 @media (max-width: 680px) {
-  .ast-hero-card,
-  .ast-app-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
   .ast-modal-grid,
   .ast-cap-grid {
     grid-template-columns: 1fr;

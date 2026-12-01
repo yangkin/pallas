@@ -44,7 +44,7 @@ export function useAnchoredPosition(
   height: number,
   popover?: RefObject<HTMLElement | null>,
 ) {
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight?: number }>({ left: 0, top: 0 });
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -52,23 +52,40 @@ export function useAnchoredPosition(
       if (!r) return;
       const popRect = popover?.current?.getBoundingClientRect();
       const w = popRect?.width || width;
-      const h = popRect?.height || height;
-      const below = r.bottom + 8 + h <= window.innerHeight - 8;
-      const rawTop = below ? r.bottom + 8 : r.top - h - 8;
-      setPos({
-        left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)),
-        top: Math.max(8, Math.min(rawTop, window.innerHeight - h - 8)),
-      });
+      const naturalH = Math.min(popover?.current?.scrollHeight || height, height);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+      const spaceBelow = Math.max(0, window.innerHeight - r.bottom - 16);
+      const spaceAbove = Math.max(0, r.top - 16);
+      // 优先完整放下的一侧；若上下都放不下完整高度，优先放下方（避免盖住输入框），并严格用 maxHeight 限制高度内部滚动
+      const placeBelow =
+        spaceBelow >= naturalH
+          ? true
+          : spaceAbove >= naturalH
+            ? false
+            : spaceBelow >= 240
+              ? true
+              : spaceBelow >= spaceAbove;
+      if (placeBelow) {
+        setPos({
+          left: Math.round(left),
+          top: Math.round(r.bottom + 8),
+          maxHeight: Math.min(height, Math.max(160, Math.floor(spaceBelow))),
+        });
+      } else {
+        setPos({
+          left: Math.round(left),
+          bottom: Math.round(window.innerHeight - r.top + 8),
+          maxHeight: Math.min(height, Math.max(160, Math.floor(spaceAbove))),
+        });
+      }
     };
     place();
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
     const ro = new ResizeObserver(place);
     if (anchor.current) ro.observe(anchor.current);
     if (popover?.current) ro.observe(popover.current);
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
       ro.disconnect();
     };
   }, [open, anchor, width, height, popover]);
@@ -101,13 +118,16 @@ export function useOutside(
         cb.current();
       }
     };
+    const onBlur = () => cb.current();
     document.addEventListener('pointerdown', down, true);
     if (closeOnScroll) window.addEventListener('scroll', onScroll, true);
     document.addEventListener('keydown', key, true);
+    window.addEventListener('blur', onBlur);
     return () => {
       document.removeEventListener('pointerdown', down, true);
       if (closeOnScroll) window.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('keydown', key, true);
+      window.removeEventListener('blur', onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, closeOnScroll]);
@@ -137,7 +157,7 @@ export function SkillPicker({ open, anchor, picked, mentionQuery, onPick, onClos
   const builtin = meta?.builtinSkills ?? [];
   const query = (mentionQuery ?? q).trim().toLowerCase();
   const list = useMemo(() => (skills.data ?? []).filter((s) => !query || s.name.toLowerCase().includes(query)), [skills.data, query]);
-  const pos = useAnchoredPosition(anchor, open, 320, 340, box);
+  const pos = useAnchoredPosition(anchor, open, 320, 410, box);
   useOutside(open && !hubOpen, [box, anchor], onClose);
 
   useEffect(() => {
@@ -381,8 +401,8 @@ export function ModelModeButton({ models, model, onModel, className = 'model-but
   const source = fivestar ? fivestarModels : models;
   const list: ModelInfo[] = source.length ? source : [{ id: 'auto', label: fivestar ? '五星默认' : 'Auto' }];
   const current = list.find((m) => m.id === model) ?? list[0];
-  const flipSub = pos.left + 280 + 312 > window.innerWidth;
-  const openUp = pos.top > window.innerHeight * 0.45;
+  const flipSub = pos.left + 320 + 340 > window.innerWidth;
+  const openUp = pos.bottom !== undefined || (pos.top ?? 0) > window.innerHeight * 0.45;
   return (
     <>
       <button
@@ -391,35 +411,36 @@ export function ModelModeButton({ models, model, onModel, className = 'model-but
         className={className}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={current.label}
+        title={!open && current.label.length > 16 ? current.label : undefined}
         onClick={() => {
           setOpen((v) => !v);
           setSub(false);
         }}
       >
         <span className="model-orb">✦</span>
-        <span className="model-label" title={current.label}>{shortModelLabel(current.label)}</span>
+        <span className="model-label">{shortModelLabel(current.label)}</span>
         <Icon name="down" />
       </button>
       {open
         ? createPortal(
-            <div className="model-pop" role="dialog" aria-label="模型" ref={box} style={pos}>
+            <div className="model-pop" role="dialog" aria-label="模型" ref={box} style={{ left: pos.left, top: pos.top, bottom: pos.bottom }}>
               {list.length > 1 ? (
                 <button type="button" className="model-pop-row" aria-haspopup="menu" aria-expanded={sub} onClick={() => setSub((v) => !v)} onMouseEnter={() => setSub(true)}>
                   <span>选择模型</span>
                   {current.billingType === 'PAID' ? <span className="model-paid">付费</span> : null}
                   <span className="model-pop-value" title={current.label}>
-                    {shortModelLabel(current.label)} <i aria-hidden="true">›</i>
+                    <span className="model-pop-value-text">{shortModelLabel(current.label)}</span>
+                    <i aria-hidden="true">›</i>
                   </span>
                 </button>
               ) : (
-                // 只有一个可用模型：如实显示，不放一个点开也没得选的子菜单
-                <div className="model-pop-row is-static" title={current.desc}>
-                  <span>模型</span>
-                  <span className="model-pop-value" title={current.label}>
-                    {shortModelLabel(current.label)}
-                    {current.desc ? <small>{current.desc}</small> : null}
-                  </span>
+                // 只有一个可用模型：清晰两行卡片展示，避免长模型名或说明与标题重叠变形
+                <div className="model-pop-row is-static">
+                  <div className="model-pop-static-head">
+                    <span>当前模型</span>
+                    <span className="model-pop-badge" title={current.label}>{shortModelLabel(current.label)}</span>
+                  </div>
+                  {current.desc ? <p className="model-pop-static-desc">{current.desc}</p> : null}
                 </div>
               )}
               {fivestar ? <QuotaRow /> : null}

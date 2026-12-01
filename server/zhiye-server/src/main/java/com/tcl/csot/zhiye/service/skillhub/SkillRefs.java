@@ -67,10 +67,28 @@ public class SkillRefs {
         return out;
     }
 
-    /** 给前端展示的内置技能：name、标题（SKILL.md 第一个 # 标题）、说明 */
+    /**
+     * 前端「技能 → 内置技能」精选展示清单：
+     * 仅向业务用户展示真正高价值、可直观理解的领域/能力型技能（屏蔽底层路由、表单、脚手架等内部工程规范）；
+     * 完整 builtinCatalog() 仍全部向编码智能体静默开放，不影响任何生成质量与既有测试。
+     */
+    private static final List<String> USER_FACING_BUILTIN_ORDER = List.of(
+            "charts-dashboard",
+            "excel-csv-to-dashboard",
+            "excel-import-export",
+            "feishu-ecosystem",
+            "mfg-spc-quality-closed-loop",
+            "zhiye-deploy-preflight"
+    );
+
+    /** 给前端展示的精选内置技能：name、标题（SKILL.md 第一个 # 标题）、说明 */
     public List<Map<String, String>> builtinList() {
+        Map<String, SkillMeta> byName = new LinkedHashMap<>();
+        for (SkillMeta m : builtinCatalog()) byName.put(m.rawName(), m);
         List<Map<String, String>> out = new ArrayList<>();
-        for (SkillMeta m : builtinCatalog()) {
+        for (String key : USER_FACING_BUILTIN_ORDER) {
+            SkillMeta m = byName.get(key);
+            if (m == null) continue;
             String md = readBuiltin(m.rawName(), "SKILL.md");
             String title = md == null ? m.rawName() : md.lines().filter(l -> l.startsWith("# ")).map(l -> l.substring(2).trim()).findFirst().orElse(m.rawName());
             out.add(Map.of("name", m.rawName(), "title", title, "description", m.description()));

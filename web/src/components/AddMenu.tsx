@@ -90,7 +90,8 @@ export function AddMenuButton({
   const place = () => {
     const r = btn.current?.getBoundingClientRect();
     if (!r) return;
-    setPos(placement === 'top' ? { left: r.left, bottom: window.innerHeight - r.top + 8 } : { left: r.left, top: r.bottom + 8 });
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - 236));
+    setPos(placement === 'top' ? { left, bottom: window.innerHeight - r.top + 8 } : { left, top: r.bottom + 8 });
   };
   const [uploading, setUploading] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -114,8 +115,10 @@ export function AddMenuButton({
       const t = e.target instanceof Node ? e.target : null;
       if (!t || !menu.current?.contains(t)) close();
     };
+    const onBlur = () => close();
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onScroll);
+    window.addEventListener('blur', onBlur);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -130,6 +133,7 @@ export function AddMenuButton({
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onScroll);
+      window.removeEventListener('blur', onBlur);
     };
   }, [open]);
 
