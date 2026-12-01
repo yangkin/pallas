@@ -1,0 +1,833 @@
+package com.tcl.csot.zhiye.service.assistant;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.tcl.csot.zhiye.client.KimiClient;
+import com.tcl.csot.zhiye.client.UpstreamClient;
+import com.tcl.csot.zhiye.entity.AppRow;
+import com.tcl.csot.zhiye.exception.ApiException;
+import com.tcl.csot.zhiye.repository.AppRepository;
+import com.tcl.csot.zhiye.repository.VersionRepository;
+import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
+import com.tcl.csot.zhiye.service.cloud.CloudService;
+import com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService;
+import com.tcl.csot.zhiye.service.repo.GitService;
+import com.tcl.csot.zhiye.service.llm.LlmRoute;
+import com.tcl.csot.zhiye.service.llm.LlmRouter;
+import com.tcl.csot.zhiye.service.llm.UsageHook;
+import com.tcl.csot.zhiye.service.mcp.McpRegistryService;
+import com.tcl.csot.zhiye.service.source.DataSourceService;
+import com.tcl.csot.zhiye.util.Json;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+
+/**
+ * 生态级「应用 AI 助手」运行时内核（api 与 site 双进程共享）：
+ * - 自动融合应用自身知识（plan_doc / 项目说明 / 核心口径代码 / 云表结构 / 已绑定数据源 / 作者补充知识）与访客当前页面实时上下文；
+ * - 严格按当前访客身份（CloudPolicy.Who / SSO loginName）执行只读查数，绝不越权、绝不修改业务数据；
+ * - 所有统计汇总经服务端 AssistantDataAggregator（BigDecimal）或云表聚合下推完成，绝不让大模型心算编数；
+ * - 通过受控 Generative UI 块协议输出 KPI 指标卡、交互图表、可导出表格、分级洞察、研报 Artifact 与智能追问。
+ */
+@Service
+public class AppAssistantService {
+    private static final Logger log = LoggerFactory.getLogger(AppAssistantService.class);
+    private static final int MAX_MESSAGES = 24;
+    private static final int MAX_PROMPT_CHARS = 12_000;
+    private static final int MAX_PAGE_CONTEXT_CHARS = 24_000;
+    private static final int MAX_TOOL_ROUNDS = 10;
+    private static final int MAX_TOKENS = 8000;
+    private static final int PER_MINUTE = 40;
+
+    @FunctionalInterface
+    public interface Sink {
+        void emit(String event, Object data) throws Exception;
+    }
+
+    private final AppAssistantConfigService configs;
+    private final AppRepository apps;
+    private final VersionRepository versions;
+    private final GitService git;
+    private final CloudService cloud;
+    private final DataSourceService sources;
+    private final UpstreamClient upstream;
+    private final LlmRouter router;
+    private final UsageHook usage;
+    @Autowired(required = false)
+    private EnterpriseConnectorService connectors;
+    @Autowired(required = false)
+    private McpRegistryService mcpRegistry;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
+    private final Map<String, Deque<Long>> localCalls = new ConcurrentHashMap<>();
+
+    public AppAssistantService(AppAssistantConfigService configs, AppRepository apps, VersionRepository versions,
+                               GitService git, CloudService cloud, DataSourceService sources,
+                               UpstreamClient upstream, LlmRouter router, UsageHook usage) {
+        this.configs = configs;
+        this.apps = apps;
+        this.versions = versions;
+        this.git = git;
+        this.cloud = cloud;
+        this.sources = sources;
+        this.upstream = upstream;
+        this.router = router;
+        this.usage = usage;
+    }
+
+    /** 检查该应用是否存在可用的飞书机器人（供前端决定是否展示「推送报告摘要到飞书群」按钮）。 */
+    public boolean hasFeishuPushTarget(String appId, AppAssistantConfigService.AppConfig cfg) {
+        if (connectors == null || cfg == null || !cfg.capabilities().feishuPush()) return false;
+        if (cfg.feishuConnectorId() != null && !cfg.feishuConnectorId().isBlank()) return true;
+        AppRow app = apps.findById(appId).orElse(null);
+        if (app == null) return false;
+        return connectors.defaultEnabledConnectorId(app.workspaceId(), "feishu_bot") != null;
+    }
+
+    /** 显式推送研报摘要卡片到已绑定的飞书群（由用户在报告卡片上手动点击触发）。 */
+    public Map<String, Object> pushReportToFeishu(String appId, CloudPolicy.Who who, JsonNode body) {
+        AppRow app = apps.findById(appId).filter(a -> a.deletedAt() == null)
+                .orElseThrow(() -> ApiException.notFound("应用"));
+        AppAssistantConfigService.AppConfig cfg = configs.runtimeConfig(appId);
+        if (!cfg.enabled()) throw new ApiException(HttpStatus.FORBIDDEN, "ASSISTANT_DISABLED", "该应用未开启 AI 助手");
+        if (!cfg.capabilities().feishuPush() || connectors == null) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FEISHU_PUSH_DISABLED", "该应用未开启报告推送飞书能力");
+        }
+        String connId = cfg.feishuConnectorId();
+        if (connId == null || connId.isBlank()) {
+            connId = connectors.defaultEnabledConnectorId(app.workspaceId(), "feishu_bot");
+        }
+        if (connId == null || connId.isBlank()) {
+            throw ApiException.validation("请先在「生态 -> 飞书连接器」绑定一个飞书群机器人");
+        }
+        String title = cap(body == null ? "" : body.path("title").asText(app.name() + " · AI 分析报告").trim(), 80);
+        if (title.isEmpty()) title = app.name() + " · AI 分析报告";
+        String summary = cap(body == null ? "" : body.path("summary").asText("").trim(), 2000);
+        if (summary.isEmpty()) throw ApiException.validation("报告摘要不能为空");
+
+        ObjectNode payload = Json.obj();
+        payload.put("connectorId", connId);
+        payload.put("title", title);
+        payload.put("content", summary);
+        payload.put("templateColor", "blue");
+        ArrayNode fields = payload.putArray("fields");
+        fields.addObject().put("label", "来源应用").put("value", app.name());
+        if (who != null && !who.anonymous()) {
+            fields.addObject().put("label", "发起人").put("value", who.name() != null && !who.name().isBlank() ? who.name() : who.loginName());
+        }
+        if (body != null && body.has("kpis") && body.get("kpis").isArray()) {
+            int added = 0;
+            for (JsonNode k : body.get("kpis")) {
+                if (added >= 4) break;
+                String lbl = cap(k.path("label").asText("").trim(), 30);
+                String val = cap((k.path("value").asText("") + " " + k.path("unit").asText("")).trim(), 40);
+                if (!lbl.isEmpty() && !val.isEmpty()) {
+                    fields.addObject().put("label", lbl).put("value", val);
+                    added++;
+                }
+            }
+        }
+        return connectors.sendFeishuCardFromPayload(appId, payload);
+    }
+
+    /** 流式多轮分析与研报生成。 */
+    public void chatStream(String appId, CloudPolicy.Who who, String origin, JsonNode reqBody,
+                           BooleanSupplier isCancelled, Sink sink) {
+        BooleanSupplier cancelled = isCancelled != null ? isCancelled : () -> false;
+        AppRow app = apps.findById(appId).filter(a -> a.deletedAt() == null)
+                .orElseThrow(() -> ApiException.notFound("应用"));
+        AppAssistantConfigService.AppConfig cfg = configs.runtimeConfig(appId);
+        if (!cfg.enabled()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ASSISTANT_DISABLED", "该应用未开启 AI 助手");
+        }
+        if (reqBody == null || !reqBody.isObject()) throw ApiException.validation("请求参数必须是 JSON 对象");
+        String userText = reqBody.path("message").asText("").trim();
+        if (userText.isEmpty()) throw ApiException.validation("请输入你想了解或分析的问题");
+        if (userText.length() > MAX_PROMPT_CHARS) throw ApiException.validation("单条问题最多 " + MAX_PROMPT_CHARS + " 字");
+
+        String uid = who == null ? null : who.userId();
+        String visitorLogin = who == null ? null : who.loginName();
+        checkRateLimit(appId, uid);
+
+        LlmRoute route;
+        try {
+            route = router.forWorkspace(app.workspaceId(), LlmRouter.AUTO);
+        } catch (ApiException e) {
+            try { sink.emit("error", Json.obj().put("code", e.code()).put("message", e.getMessage())); } catch (Exception ignored) { }
+            return;
+        }
+        usage.before(appId, uid, "ai");
+
+        boolean cloudOn = cfg.capabilities().cloudDb() && cloud.isOn(appId);
+        List<DataSourceService.Source> boundSources = cfg.capabilities().dataSources() ? sources.boundSources(appId) : List.of();
+        List<Map<String, Object>> wsBitables = listEnabledBitables(app.workspaceId(), cfg.capabilities().bitable());
+        List<String> allowedMcpKeys = cfg.capabilities().mcp() ? cfg.mcpServerKeys() : List.of();
+
+        JsonNode pageCtx = cfg.capabilities().pageContext() ? reqBody.get("pageContext") : null;
+        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText);
+        ArrayNode tools = buildToolDefs(cloudOn, !boundSources.isEmpty(), !wsBitables.isEmpty(), !allowedMcpKeys.isEmpty());
+
+        AssistantDataAggregator aggregator = new AssistantDataAggregator();
+        List<Map<String, Object>> provenance = new ArrayList<>();
+        if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
+            String pt = pageCtx.path("title").asText("").trim();
+            provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
+        }
+
+        StringBuilder answer = new StringBuilder();
+        long totalTokens = 0;
+        int emptyRetries = 0;
+        try {
+            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                if (cancelled.getAsBoolean()) return;
+                boolean allowTools = !tools.isEmpty() && round < MAX_TOOL_ROUNDS;
+                ObjectNode payload = Json.obj();
+                payload.put("model", route.model());
+                payload.put("stream", true);
+                payload.put("max_tokens", MAX_TOKENS);
+                payload.put("reasoning_effort", "low");
+                payload.putObject("stream_options").put("include_usage", true);
+                payload.set("messages", msgs.deepCopy());
+                if (allowTools) payload.set("tools", tools);
+
+                ArrayNode toolCalls = Json.M.createArrayNode();
+                StringBuilder roundText = new StringBuilder();
+                StringBuilder roundThinking = new StringBuilder();
+
+                HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions",
+                        Json.write(payload).getBytes(StandardCharsets.UTF_8));
+                try (InputStream in = res.body()) {
+                    if (cancelled.getAsBoolean()) return;
+                    if (res.statusCode() >= 400) {
+                        String errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        String msg = "PROVIDER_QUOTA".equals(KimiClient.codeFor(res.statusCode(), errBody))
+                                ? "应用作者的模型配额已用完，请稍后再试"
+                                : "模型服务暂时不可用（HTTP " + res.statusCode() + "），请稍后重试";
+                        sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", msg));
+                        return;
+                    }
+                    BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        if (cancelled.getAsBoolean()) return;
+                        line = line.trim();
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if ("[DONE]".equals(data)) break;
+                        if (data.isEmpty()) continue;
+                        JsonNode n;
+                        try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                        JsonNode u = n.get("usage");
+                        if (u != null && u.isObject()) {
+                            totalTokens = Math.max(totalTokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                        }
+                        JsonNode delta = n.path("choices").path(0).path("delta");
+                        JsonNode tc = delta.get("tool_calls");
+                        if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
+                        JsonNode rc = delta.get("reasoning_content");
+                        if (rc != null && rc.isTextual()) roundThinking.append(rc.asText());
+                        JsonNode cont = delta.get("content");
+                        if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
+                            roundText.append(cont.asText());
+                            if (toolCalls.isEmpty()) {
+                                answer.append(cont.asText());
+                                sink.emit("delta", Json.obj().put("text", cont.asText()));
+                            }
+                        }
+                    }
+                }
+                if (cancelled.getAsBoolean()) return;
+                if (toolCalls.isEmpty()) {
+                    if (roundText.length() == 0) {
+                        if (emptyRetries < 1 && answer.length() == 0) {
+                            emptyRetries++;
+                            continue;
+                        }
+                        sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "模型暂时没有返回内容，请重试一次。"));
+                        return;
+                    }
+                    if (answer.length() == 0) {
+                        answer.append(roundText);
+                        sink.emit("delta", Json.obj().put("text", roundText.toString()));
+                    }
+                    emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
+                    return;
+                }
+
+                // 中间工具轮次：清除已流出的过渡自言自语，避免多轮拼接成啰嗦文本
+                if (answer.length() > 0) {
+                    answer.setLength(0);
+                    sink.emit("reset_delta", Json.obj());
+                }
+                normalizeToolCalls(toolCalls);
+                ObjectNode assistantMsg = msgs.addObject().put("role", "assistant");
+                if (roundText.length() > 0) assistantMsg.put("content", roundText.toString());
+                else assistantMsg.putNull("content");
+                if (roundThinking.length() > 0) assistantMsg.put("reasoning_content", roundThinking.toString());
+                assistantMsg.set("tool_calls", toolCalls.deepCopy());
+
+                for (JsonNode call : toolCalls) {
+                    if (cancelled.getAsBoolean()) return;
+                    String id = call.path("id").asText("");
+                    String fn = call.path("function").path("name").asText("");
+                    String argsRaw = call.path("function").path("arguments").asText("{}");
+                    String label = toolLabel(fn, argsRaw);
+                    sink.emit("status", Json.obj().put("label", label));
+                    ToolExecResult tr = execTool(app, cfg, who, visitorLogin, origin, cloudOn, boundSources,
+                            wsBitables, allowedMcpKeys, aggregator, provenance, fn, argsRaw);
+                    sink.emit("step_done", Json.obj().put("label", cleanStepLabel(label)).put("detail", tr.summary()));
+                    msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", tr.output());
+                }
+                if (cancelled.getAsBoolean()) return;
+                sink.emit("status", Json.obj().put("label", "正在整理分析结论与可视化图表…"));
+            }
+
+            // 工具轮次耗尽：无感补一轮基于已有信息的收尾回答
+            if (cancelled.getAsBoolean()) return;
+            if (answer.length() == 0) {
+                ObjectNode wrap = Json.obj();
+                wrap.put("model", route.model());
+                wrap.put("stream", true);
+                wrap.put("max_tokens", 2400);
+                wrap.put("reasoning_effort", "low");
+                ArrayNode finalMsgs = msgs.deepCopy();
+                finalMsgs.addObject().put("role", "system")
+                        .put("content", "数据查询轮次已达上限。请直接基于已获取的数据和计算结果给出清晰结论与可视化组件，不要再调用工具；如某维度数据不足请坦诚说明。");
+                wrap.set("messages", finalMsgs);
+                HttpResponse<InputStream> res2 = upstream.send(route, "POST", "/chat/completions",
+                        Json.write(wrap).getBytes(StandardCharsets.UTF_8));
+                try (InputStream in = res2.body()) {
+                    BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        if (cancelled.getAsBoolean()) return;
+                        line = line.trim();
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if ("[DONE]".equals(data)) break;
+                        if (data.isEmpty()) continue;
+                        JsonNode n;
+                        try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                        JsonNode cont = n.path("choices").path(0).path("delta").path("content");
+                        if (cont.isTextual() && !cont.asText().isEmpty()) {
+                            answer.append(cont.asText());
+                            sink.emit("delta", Json.obj().put("text", cont.asText()));
+                        }
+                    }
+                }
+            }
+            if (cancelled.getAsBoolean()) return;
+            if (answer.length() == 0) {
+                sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "这次获取到的有效数据不足，请换个筛选条件或更具体的指标再试试。"));
+            } else {
+                emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
+            }
+        } catch (Exception e) {
+            if (cancelled.getAsBoolean()) return;
+            log.warn("应用内 AI 助手调用失败 app={}: {}", appId, e.toString());
+            try {
+                sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", "分析服务暂时不可用，请稍后重试。"));
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void emitProvenanceAndDone(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,
+                                       long totalTokens, String appId, String uid) throws Exception {
+        usage.after(appId, uid, "ai", totalTokens);
+        String scope = who == null || who.anonymous()
+                ? "访客公开视图"
+                : (who.admin() ? "管理员视角（" + who.loginName() + "）" : "员工本人权限（" + who.loginName() + "）");
+        sink.emit("provenance", Json.obj()
+                .put("visitorScope", scope)
+                .set("sources", Json.M.valueToTree(dedupProvenance(provenance))));
+        sink.emit("done", Json.obj().put("tokens", totalTokens));
+    }
+
+    private record ToolExecResult(String output, String summary) {}
+
+    private ToolExecResult execTool(AppRow app, AppAssistantConfigService.AppConfig cfg,
+                                    CloudPolicy.Who who, String visitorLogin, String origin,
+                                    boolean cloudOn, List<DataSourceService.Source> boundSources,
+                                    List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
+                                    AssistantDataAggregator aggregator, List<Map<String, Object>> provenance,
+                                    String name, String argsJson) {
+        try {
+            JsonNode args = argsJson == null || argsJson.isBlank() ? Json.obj() : Json.read(argsJson);
+            return switch (name) {
+                case "cloud_list_tables" -> {
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    var tables = cloud.tables(app.id());
+                    yield new ToolExecResult(Json.write(tables), "共 " + tables.size() + " 张云表");
+                }
+                case "cloud_query" -> {
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    String table = args.path("table").asText("").trim();
+                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失");
+                    Map<String, String> q = new LinkedHashMap<>();
+                    int limit = Math.max(1, Math.min(500, args.path("limit").asInt(200)));
+                    q.put("limit", String.valueOf(limit));
+                    if (args.has("order") && !args.path("order").asText("").isBlank()) q.put("order", args.path("order").asText(""));
+                    JsonNode where = args.get("where");
+                    if (where != null && where.isObject()) {
+                        var it = where.fields();
+                        while (it.hasNext()) {
+                            var e = it.next();
+                            q.put(e.getKey(), e.getValue().asText(""));
+                        }
+                    }
+                    CloudService.Cloud c = cloud.forSite(app.id());
+                    Map<String, Object> res = cloud.list(c, table, q, who == null ? CloudPolicy.Who.ANON : who);
+                    JsonNode tree = Json.M.valueToTree(res);
+                    ObjectNode stored = aggregator.store("云表:" + table, tree);
+                    int rc = stored.path("rowCount").asInt(0);
+                    provenance.add(provItem("云表 `" + table + "`", "cloud", rc, "按访客权限只读查询"));
+                    yield new ToolExecResult(Json.write(stored), "读取 " + rc + " 行");
+                }
+                case "cloud_aggregate" -> {
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    String table = args.path("table").asText("").trim();
+                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失");
+                    CloudService.Cloud c = cloud.forSite(app.id());
+                    var rows = cloud.aggregate(c, table, args.get("spec") != null ? args.get("spec") : args,
+                            who == null ? CloudPolicy.Who.ANON : who);
+                    provenance.add(provItem("云表 `" + table + "`", "cloud", rows.size(), "数据库精确聚合"));
+                    yield new ToolExecResult(Json.write(Map.of("table", table, "rows", rows)), "返回 " + rows.size() + " 组聚合");
+                }
+                case "source_list" -> {
+                    List<Map<String, Object>> list = new ArrayList<>();
+                    for (var s : boundSources) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("key", s.key());
+                        item.put("name", s.name());
+                        item.put("description", s.description());
+                        item.put("method", s.method());
+                        item.put("params", s.params());
+                        list.add(item);
+                    }
+                    yield new ToolExecResult(Json.write(list), "已绑定 " + list.size() + " 个数据源");
+                }
+                case "source_query" -> {
+                    String key = args.path("key").asText(args.path("sourceKey").asText("")).trim();
+                    DataSourceService.Source matched = null;
+                    for (var s : boundSources) {
+                        if (s.key().equalsIgnoreCase(key) || s.name().equalsIgnoreCase(key)) { matched = s; break; }
+                    }
+                    if (matched == null) {
+                        yield new ToolExecResult("数据源「" + key + "」未绑定到当前应用，禁止调用。请先用 source_list 查看已绑定清单。", "未绑定拒绝");
+                    }
+                    JsonNode params = args.has("params") && args.get("params").isObject() ? args.get("params") : Json.obj();
+                    Map<String, Object> res = sources.query(app.id(), matched.key(), params, origin, visitorLogin);
+                    JsonNode dataNode = Json.M.valueToTree(res.get("data"));
+                    ObjectNode stored = aggregator.store("数据源:" + matched.name(), dataNode);
+                    int rc = stored.path("rowCount").asInt(0);
+                    boolean truncated = stored.path("truncated").asBoolean(false);
+                    provenance.add(provItem("数据源「" + matched.name() + "」", "source", rc,
+                            truncated ? "已截断至前 " + rc + " 行" : "实时只读查询"));
+                    ObjectNode ret = Json.obj();
+                    ret.put("source", matched.name());
+                    ret.put("key", matched.key());
+                    ret.set("dataset", stored);
+                    // 如果接口返回的是单对象/SQL文本/短元数据，也附上截断后的原始文本方便模型理解
+                    String rawStr = Json.write(dataNode);
+                    if (rc <= 1 && rawStr.length() <= 6000) ret.set("raw", dataNode);
+                    yield new ToolExecResult(Json.write(ret), rc > 0 ? "获取 " + rc + " 条记录" : "已返回结果");
+                }
+                case "bitable_list" -> {
+                    if (connectors == null || wsBitables.isEmpty()) yield new ToolExecResult("当前未配置可用的飞书多维表格。", "未配置");
+                    String cid = args.path("connectorId").asText("").trim();
+                    final String reqCid = cid;
+                    boolean allowed = wsBitables.stream().anyMatch(b -> reqCid.equals(String.valueOf(b.get("id"))));
+                    if (!allowed) {
+                        if (cid.isEmpty() && wsBitables.size() == 1) cid = String.valueOf(wsBitables.get(0).get("id"));
+                        else yield new ToolExecResult("指定的飞书多维表格不存在或未启用。", "未启用");
+                    }
+                    Map<String, Object> opts = new LinkedHashMap<>();
+                    opts.put("pageSize", Math.max(1, Math.min(100, args.path("pageSize").asInt(100))));
+                    if (!args.path("pageToken").asText("").isBlank()) opts.put("pageToken", args.path("pageToken").asText(""));
+                    Map<String, Object> res = connectors.bitableList(cid, app.id(), opts);
+                    ObjectNode stored = aggregator.store("飞书多维表格:" + cid, Json.M.valueToTree(res));
+                    int rc = stored.path("rowCount").asInt(0);
+                    provenance.add(provItem("飞书多维表格", "bitable", rc, "实时只读同步"));
+                    ObjectNode out = Json.obj();
+                    out.set("dataset", stored);
+                    if (res.get("data") instanceof Map<?, ?> dm) {
+                        out.put("has_more", Boolean.TRUE.equals(dm.get("has_more")));
+                        if (dm.get("page_token") != null) out.put("page_token", String.valueOf(dm.get("page_token")));
+                    }
+                    yield new ToolExecResult(Json.write(out), "读取 " + rc + " 条记录");
+                }
+                case "mcp_call" -> {
+                    if (mcpRegistry == null || allowedMcpKeys.isEmpty()) yield new ToolExecResult("当前助手未挂载企业知识库/MCP。", "未挂载");
+                    String srv = args.path("server").asText(args.path("serverKey").asText("")).trim();
+                    if (!allowedMcpKeys.contains(srv)) {
+                        yield new ToolExecResult("MCP 服务「" + srv + "」不在当前助手授权白名单中。", "未授权");
+                    }
+                    String tool = args.path("tool").asText("search_knowledge").trim();
+                    JsonNode toolArgs = args.has("arguments") && args.get("arguments").isObject() ? args.get("arguments") : Json.obj();
+                    Map<String, Object> res = mcpRegistry.callToolForWorkspace(app.workspaceId(), srv, tool, toolArgs, "app-assistant", app.id());
+                    String content = res.get("content") == null ? Json.write(res) : String.valueOf(res.get("content"));
+                    provenance.add(provItem("知识库/MCP「" + res.getOrDefault("serverName", srv) + "」", "mcp", null, "实时知识检索"));
+                    yield new ToolExecResult(cap(content, 8000), "命中知识片段");
+                }
+                case "aggregate_dataset" -> {
+                    String dsId = args.path("datasetId").asText("").trim();
+                    ObjectNode agg = aggregator.aggregate(dsId, args);
+                    int gc = agg.path("groupCount").asInt(0);
+                    int mr = agg.path("matchedRows").asInt(0);
+                    yield new ToolExecResult(Json.write(agg), "精确汇总 " + mr + " 行 → " + gc + " 组");
+                }
+                default -> new ToolExecResult("未知工具：" + name, "未知工具");
+            };
+        } catch (ApiException e) {
+            return new ToolExecResult("调用失败（" + e.code() + "）：" + e.getMessage(), "调用受限");
+        } catch (Exception e) {
+            return new ToolExecResult("工具执行异常：" + cap(String.valueOf(e.getMessage()), 200), "执行异常");
+        }
+    }
+
+    private ArrayNode buildMessages(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
+                                    boolean cloudOn, List<DataSourceService.Source> boundSources,
+                                    List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
+                                    JsonNode pageCtx, JsonNode history, String userText) {
+        ArrayNode msgs = Json.M.createArrayNode();
+        msgs.addObject().put("role", "system").put("content",
+                buildSystemPrompt(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys));
+        if (history != null && history.isArray()) {
+            int start = Math.max(0, history.size() - MAX_MESSAGES);
+            for (int i = start; i < history.size(); i++) {
+                JsonNode h = history.get(i);
+                String role = h.path("role").asText("");
+                String content = h.path("content").asText("").trim();
+                if (("user".equals(role) || "assistant".equals(role)) && !content.isEmpty()) {
+                    msgs.addObject().put("role", role).put("content", cap(content, 4000));
+                }
+            }
+        }
+        StringBuilder userPrompt = new StringBuilder(userText);
+        if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
+            String ctxStr = cap(Json.write(pageCtx), MAX_PAGE_CONTEXT_CHARS);
+            userPrompt.append("\n\n【当前页面实时上下文快照（用户此刻屏幕可见内容，若问题直接问当前屏显指标/筛选态可优先参考；若问全年/全量统计请调用对应数据源或云表核验）】\n")
+                    .append(ctxStr);
+        }
+        msgs.addObject().put("role", "user").put("content", userPrompt.toString());
+        return msgs;
+    }
+
+    private String buildSystemPrompt(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
+                                     boolean cloudOn, List<DataSourceService.Source> boundSources,
+                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys) {
+        StringBuilder sb = new StringBuilder();
+        String assistantName = cfg.name() == null || cfg.name().isBlank() ? AppAssistantConfigService.DEFAULT_NAME : cfg.name();
+        sb.append("你是嵌入在应用「").append(app.name()).append("」中的顶级 AI 数据分析与业务副驾驶「").append(assistantName).append("」。\n");
+        if (cfg.systemPersona() != null && !cfg.systemPersona().isBlank()) {
+            sb.append("\n【作者设定角色与口吻】\n").append(cfg.systemPersona()).append('\n');
+        }
+        sb.append("""
+
+                【核心原则（必须严格遵守）】
+                1. **严禁胡编数据、严禁心算误差**：
+                   - 涉及任何数据统计（总和/均值/计数/分组/TopN/占比/环比）时，必须先调工具取数，再调用 `aggregate_dataset`（或 `cloud_aggregate` / 数据源原生 SQL 聚合）做确定性计算；绝不允许靠肉眼心算多行明细。
+                   - 如果接口返回的数据明显受限于分页（例如单页仅 20/50 条且 `has_more=true` 或未覆盖全量）且无法拉齐，必须坦诚告知受限范围，绝不能拿部分分页冒充全年/全量总数。
+                   - 每次给出关键数字结论时，用一句话说明口径（来源、筛选范围、计算字段），让管理层敢放心采信。
+                   - 如果需要分析两步接口（例如先调「获取报表 SQL」再调「执行 SQL 查询数据湖」），请主动连续调用完成，不要让用户手工拼接。
+                2. **严格只读与权限边界**：你只做只读查询、统计分析、知识问答与研报编写，绝不声称修改了数据库或系统代码。
+                3. **视觉呈现铁律（绝不向用户倾倒原始 JSON！）**：
+                   - 用简洁、专业、直接给结论的简体中文回答；默认**禁止**把原始 JSON 代码块直接扔给业务用户。
+                   - 优先使用下方「生成式业务组件协议」将数字、趋势、明细和报告渲染成精美视觉组件，正文做精炼解读。
+
+                【生成式业务组件协议（在 Markdown 中按需嵌入，块内必须是合法单对象 JSON，紧跟结束符 `:::`）】
+                1) **核心指标卡组**（适合展示 1～4 个关键数字指标）：
+                :::kpi
+                {"items":[{"label":"今年总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up","note":"1-11月汇总"}]}
+                :::
+                （trend 可选 "up"|"down"|"flat"）
+
+                2) **交互式图表卡**（适合趋势、对比、占比、排行）：
+                :::chart
+                {"type":"bar","title":"各产线效益对比（万元）","subtitle":"2026年1-11月","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"T1","value":420.5},{"name":"T2","value":386.2}]}
+                :::
+                （type 支持 "bar"柱状图 | "line"折线图 | "area"面积图 | "donut"环形占比图 | "hbar"横向排行条）
+
+                3) **增强可导出数据表**（适合异常明细、多列对比，支持排序与一键导出 Excel/CSV）：
+                :::table
+                {"title":"异常波动明细","columns":[{"key":"dept","label":"部门"},{"key":"amount","label":"金额(万)","align":"right"},{"key":"status","label":"状态","badge":true}],"rows":[{"dept":"Array","amount":128.4,"status":"偏低"}]}
+                :::
+
+                4) **分级洞察与告警卡**（level 可选 "info"|"success"|"warn"|"danger"）：
+                :::callout
+                {"level":"warn","title":"9 月效益异常回落","body":"主要受 T2 产线停机检修影响，单月环比下滑 18.2%，建议重点复盘备件周转。"}
+                :::
+
+                5) **完整分析报告（当用户要求「做一份报告 / 写复盘 / 出总结报告」时使用）**：
+                先放一句简短导语，再输出一个 `:::report` 块（前端会自动渲染成可宽屏展开、一键导出 Word/PDF/推飞书的精美研报卡片）：
+                :::report
+                {"title":"2026年1-11月效益分析报告","subtitle":"数据范围：2026-01 ~ 2026-11","summary":"一句话执行摘要（用于封面与飞书推送）","kpis":[{"label":"累计总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up"}],"markdown":"## 一、总体概览\\n...完整结构化 Markdown 报告正文（可含表格、分点洞察与建议）...","charts":[{"type":"line","title":"月度效益趋势","xKey":"month","yKey":"value","unit":"万元","data":[{"month":"1月","value":110}]}]}
+                :::
+
+                6) **智能追问芯片**（每次回答末尾放 2～3 个用户最可能点选的下一步，简短 ≤16 字）：
+                :::next
+                {"items":["按厂区拆解对比","查看异常月份明细","生成完整分析报告"]}
+                :::
+
+                """);
+
+        // 自动装配应用自身知识
+        sb.append("【当前应用基础画像】\n");
+        sb.append("- 应用名称：").append(app.name()).append("（类型：").append(app.type()).append("，形态：").append(app.projectKind()).append("）\n");
+        if (app.description() != null && !app.description().isBlank()) {
+            sb.append("- 应用简介：").append(app.description()).append('\n');
+        }
+        if (who != null && !who.anonymous()) {
+            sb.append("- 当前访客：").append(who.name() != null && !who.name().isBlank() ? who.name() : who.loginName())
+                    .append("（工号：").append(who.loginName()).append(who.admin() ? "，管理员" : "，普通成员").append("）\n");
+        } else {
+            sb.append("- 当前访客：未登录公开访客\n");
+        }
+        if (cfg.knowledgeText() != null && !cfg.knowledgeText().isBlank()) {
+            sb.append("\n【作者配置的专属业务口径与知识库】\n").append(cap(cfg.knowledgeText(), 5000)).append('\n');
+        }
+        if (app.planDoc() != null && !app.planDoc().isBlank()) {
+            sb.append("\n【应用设计计划与业务说明】\n").append(cap(app.planDoc(), 2400)).append('\n');
+        }
+        String repoBrief = loadRepoKnowledge(app);
+        if (!repoBrief.isEmpty()) {
+            sb.append("\n【应用核心代码与指标口径参考】\n").append(repoBrief).append('\n');
+        }
+        if (cloudOn) {
+            var tables = cloud.tables(app.id());
+            if (!tables.isEmpty()) {
+                sb.append("\n【已启用云服务数据表（可用 cloud_query / cloud_aggregate 只读查询）】\n");
+                for (var t : tables) {
+                    sb.append("- 表 `").append(t.get("name")).append("`：列=").append(cap(Json.write(t.get("columns")), 400)).append('\n');
+                }
+            }
+        }
+        if (!boundSources.isEmpty()) {
+            sb.append("\n【当前应用已绑定的企业数据源（可用 source_query 实时查询，然后用 aggregate_dataset 精确统计）】\n");
+            for (var s : boundSources) {
+                sb.append("- `").append(s.key()).append("`（").append(s.name()).append("，").append(s.method()).append("）：")
+                        .append(cap(s.description() == null ? "" : s.description(), 160));
+                if (s.params() != null && !s.params().isEmpty()) {
+                    sb.append(" | 参数：").append(cap(Json.write(s.params()), 360));
+                }
+                sb.append('\n');
+            }
+            sb.append("提示：参数里 `_body`（json）代表完整 JSON 请求体，嵌套对象/数组（如 variables）需放进 `_body`。\n");
+        }
+        if (!wsBitables.isEmpty()) {
+            sb.append("\n【可用飞书多维表格（可用 bitable_list 只读拉取）】\n");
+            for (var b : wsBitables) {
+                sb.append("- connectorId=`").append(b.get("id")).append("`（").append(b.get("name")).append("）\n");
+            }
+        }
+        if (!allowedMcpKeys.isEmpty() && mcpRegistry != null) {
+            sb.append("\n【授权挂载的企业知识库 / MCP（可用 mcp_call 实时检索）】\n");
+            for (String k : allowedMcpKeys) {
+                sb.append("- serverKey=`").append(k).append("`\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String loadRepoKnowledge(AppRow app) {
+        if (app.currentVersionId() == null) return "";
+        try {
+            String commit = versions.find(app.currentVersionId()).map(v -> v.gitCommit()).orElse(null);
+            if (commit == null) return "";
+            StringBuilder out = new StringBuilder();
+            int budget = 3600;
+            for (String path : List.of("docs/PROJECT_NOTES.md", "src/App.tsx", "src/App.vue", "index.html", "server/index.mjs")) {
+                if (budget <= 0) break;
+                var bytes = git.readFile(app.id(), commit, path).orElse(null);
+                if (bytes == null) continue;
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                if (text.length() > budget) text = text.substring(0, budget) + "\n…（已截断）";
+                budget -= text.length();
+                out.append("--- ").append(path).append(" ---\n").append(text).append('\n');
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private ArrayNode buildToolDefs(boolean cloudOn, boolean hasSources, boolean hasBitables, boolean hasMcp) {
+        ArrayNode tools = Json.M.createArrayNode();
+        if (cloudOn) {
+            tools.add(tool("cloud_list_tables", "列出当前应用云服务数据库的全部表名与字段结构", Json.obj()));
+            ObjectNode cq = Json.obj();
+            cq.putObject("table").put("type", "string").put("description", "云表名称");
+            cq.putObject("where").put("type", "object").put("description", "可选过滤条件（如 {\"status\":\"正常\",\"amount__gte\":\"100\"}）");
+            cq.putObject("order").put("type", "string").put("description", "可选排序（如 -created_at）");
+            cq.putObject("limit").put("type", "integer").put("description", "最多拉取行数（1-500，默认200）");
+            tools.add(tool("cloud_query", "按当前访客权限只读查询云表记录并自动存入分析数据集（返回 datasetId 供 aggregate_dataset 精确汇总）", cq, "table"));
+
+            ObjectNode ca = Json.obj();
+            ca.putObject("table").put("type", "string").put("description", "云表名称");
+            ca.putObject("groupBy").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("count").put("type", "boolean");
+            ca.putObject("sum").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("avg").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("min").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("max").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("where").put("type", "object");
+            tools.add(tool("cloud_aggregate", "在数据库侧按访客权限直接做精确聚合（count/sum/avg/min/max/groupBy），适合云表全量统计", ca, "table"));
+        }
+        if (hasSources) {
+            tools.add(tool("source_list", "查看当前应用已绑定的全部企业数据源及参数契约", Json.obj()));
+            ObjectNode sq = Json.obj();
+            sq.putObject("key").put("type", "string").put("description", "数据源 key");
+            sq.putObject("params").put("type", "object").put("description", "请求参数对象（JSON 请求体请传 _body）");
+            tools.add(tool("source_query", "以当前访客身份实时调用应用已绑定的企业数据源，并将结果自动存入数据集返回 datasetId 供确定性统计", sq, "key"));
+        }
+        if (hasBitables) {
+            ObjectNode bl = Json.obj();
+            bl.putObject("connectorId").put("type", "string").put("description", "飞书多维表格 connectorId");
+            bl.putObject("pageSize").put("type", "integer").put("description", "每页条数（1-100，默认100）");
+            bl.putObject("pageToken").put("type", "string").put("description", "翻页游标（可选）");
+            tools.add(tool("bitable_list", "只读拉取飞书多维表格记录并存入分析数据集（返回 datasetId）", bl, "connectorId"));
+        }
+        if (hasMcp) {
+            ObjectNode mc = Json.obj();
+            mc.putObject("server").put("type", "string").put("description", "已授权的企业知识库/MCP serverKey");
+            mc.putObject("tool").put("type", "string").put("description", "工具名（知识库默认 search_knowledge）");
+            mc.putObject("arguments").put("type", "object").put("description", "参数对象，如 {\"query\":\"口径说明\"}");
+            tools.add(tool("mcp_call", "检索已挂载的企业知识库或调用受控只读 MCP 工具", mc, "server"));
+        }
+        if (cloudOn || hasSources || hasBitables) {
+            ObjectNode ag = Json.obj();
+            ag.putObject("datasetId").put("type", "string").put("description", "查数工具返回的 datasetId（如 ds_1）");
+            ag.putObject("filters").put("type", "array").put("description", "可选过滤数组 [{field, op: eq|ne|gt|gte|lt|lte|contains|in|not_empty, value}]");
+            ag.putObject("groupBy").put("type", "array").put("description", "分组字段名数组（空数组表示全量总计）").putObject("items").put("type", "string");
+            ag.putObject("metrics").put("type", "array").put("description", "统计指标数组 [{op: count|sum|avg|min|max|distinct_count, field, alias}]");
+            ag.putObject("sortBy").put("type", "string").put("description", "排序字段或指标别名");
+            ag.putObject("sortDir").put("type", "string").put("description", "desc 或 asc");
+            ag.putObject("limit").put("type", "integer").put("description", "返回最多分组行数（TopN）");
+            ag.putObject("shareOf").put("type", "string").put("description", "可选：为指定指标别名自动计算各分组占比（_share_pct）");
+            ag.putObject("compareSeries").put("type", "boolean").put("description", "可选：单维度有序序列（如月份）自动计算逐期环比（_mom_pct）");
+            tools.add(tool("aggregate_dataset", "服务端 BigDecimal 确定性统计引擎：对已获取的数据集做精确过滤、分组、求和、均值、TopN、占比与环比计算", ag, "datasetId"));
+        }
+        return tools;
+    }
+
+    private List<Map<String, Object>> listEnabledBitables(String ws, boolean enabled) {
+        if (!enabled || connectors == null) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (var c : connectors.listEnabledForWorkspace(ws)) {
+            if ("feishu_bitable".equals(String.valueOf(c.get("kind")))) out.add(c);
+        }
+        return out;
+    }
+
+    private void checkRateLimit(String appId, String uid) {
+        String key = "app-ast:" + appId + ":" + (uid == null ? "anon" : uid);
+        if (rateLimit != null) {
+            rateLimit.check(key, PER_MINUTE, 60, "ASSISTANT_RATE_LIMITED", "提问太频繁，请稍等片刻再试");
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Deque<Long> q = localCalls.computeIfAbsent(key, k -> new ArrayDeque<>());
+        synchronized (q) {
+            while (!q.isEmpty() && now - q.peekFirst() > 60_000L) q.pollFirst();
+            if (q.size() >= PER_MINUTE) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "ASSISTANT_RATE_LIMITED", "提问太频繁，请稍等片刻再试");
+            }
+            q.addLast(now);
+        }
+    }
+
+    private static ObjectNode tool(String name, String desc, ObjectNode props, String... required) {
+        ObjectNode t = Json.obj().put("type", "function");
+        ObjectNode fn = Json.obj().put("name", name).put("description", desc);
+        ObjectNode params = fn.putObject("parameters").put("type", "object");
+        params.set("properties", props);
+        if (required != null && required.length > 0) {
+            ArrayNode req = params.putArray("required");
+            for (String r : required) req.add(r);
+        }
+        t.set("function", fn);
+        return t;
+    }
+
+    private static void mergeToolCalls(ArrayNode acc, JsonNode deltas) {
+        for (JsonNode d : deltas) {
+            int idx = d.path("index").asInt(0);
+            while (acc.size() <= idx) acc.addObject();
+            ObjectNode cur = (ObjectNode) acc.get(idx);
+            String id = d.path("id").asText("");
+            if (!id.isEmpty()) cur.put("id", id);
+            cur.put("type", "function");
+            ObjectNode fn = cur.has("function") ? (ObjectNode) cur.get("function") : cur.putObject("function");
+            String name = d.path("function").path("name").asText("");
+            if (!name.isEmpty()) fn.put("name", name);
+            String args = d.path("function").path("arguments").asText("");
+            if (!args.isEmpty()) fn.put("arguments", fn.path("arguments").asText("") + args);
+        }
+    }
+
+    private static void normalizeToolCalls(ArrayNode toolCalls) {
+        for (int i = 0; i < toolCalls.size(); i++) {
+            if (!(toolCalls.get(i) instanceof ObjectNode cur)) continue;
+            if (cur.path("id").asText("").isBlank()) cur.put("id", "call_" + i);
+            cur.put("type", "function");
+            ObjectNode fn = cur.has("function") && cur.get("function").isObject()
+                    ? (ObjectNode) cur.get("function") : cur.putObject("function");
+            if (fn.path("arguments").asText("").trim().isEmpty()) fn.put("arguments", "{}");
+        }
+    }
+
+    public static String toolLabel(String name, String argsJson) {
+        JsonNode args = Json.obj();
+        try { if (argsJson != null && !argsJson.isBlank()) args = Json.read(argsJson); } catch (Exception ignored) { }
+        return switch (name == null ? "" : name) {
+            case "cloud_list_tables" -> "正在查看应用云表结构…";
+            case "cloud_query" -> "正在查询云表「" + cap(args.path("table").asText(""), 24) + "」…";
+            case "cloud_aggregate" -> "正在对云表「" + cap(args.path("table").asText(""), 24) + "」执行精确聚合…";
+            case "source_list" -> "正在检查应用已绑定的数据源…";
+            case "source_query" -> "正在查询数据源「" + cap(args.path("key").asText(args.path("sourceKey").asText("")), 28) + "」…";
+            case "bitable_list" -> "正在拉取飞书多维表格数据…";
+            case "mcp_call" -> "正在检索企业知识库「" + cap(args.path("server").asText(""), 24) + "」…";
+            case "aggregate_dataset" -> "正在用精确统计引擎汇总与对比数据…";
+            default -> "正在分析处理…";
+        };
+    }
+
+    private static String cleanStepLabel(String raw) {
+        return raw.replaceFirst("^正在", "").replaceAll("[…\\.]+$", "").trim();
+    }
+
+    private static Map<String, Object> provItem(String name, String kind, Integer rows, String scope) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", name);
+        m.put("kind", kind);
+        if (rows != null) m.put("rows", rows);
+        m.put("scope", scope);
+        return m;
+    }
+
+    private static List<Map<String, Object>> dedupProvenance(List<Map<String, Object>> list) {
+        Map<String, Map<String, Object>> map = new LinkedHashMap<>();
+        for (var item : list) {
+            String key = item.get("kind") + ":" + item.get("name");
+            map.put(key, item);
+        }
+        return new ArrayList<>(map.values());
+    }
+
+    private static String cap(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "…";
+    }
+}

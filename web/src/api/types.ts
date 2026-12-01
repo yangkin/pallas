@@ -2317,3 +2317,73 @@ export interface AdminWorkspaceProfile {
     createdAt: string;
   }[];
 }
+
+/** 生态级「应用 AI 助手」能力开关 */
+export interface AssistantCapabilities {
+  pageContext: boolean;
+  cloudDb: boolean;
+  dataSources: boolean;
+  bitable: boolean;
+  mcp: boolean;
+  reportExport: boolean;
+  feishuPush: boolean;
+}
+
+/** 工作空间级可复用 AI 助手预设（含内置 builtin-default 零配置标准版） */
+export interface AssistantPreset {
+  id: string;
+  name: string;
+  description: string;
+  welcomeMessage: string;
+  systemPersona: string;
+  knowledgeText: string;
+  quickPrompts: string[];
+  mcpServerKeys: string[];
+  feishuConnectorId: string | null;
+  capabilities: AssistantCapabilities;
+  builtin: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AssistantPresetInput {
+  name: string;
+  description?: string;
+  welcomeMessage?: string;
+  systemPersona?: string;
+  knowledgeText?: string;
+  quickPrompts?: string[];
+  mcpServerKeys?: string[];
+  feishuConnectorId?: string | null;
+  capabilities?: Partial<AssistantCapabilities>;
+}
+
+/** 单应用 AI 助手运行配置 */
+export interface AppAssistantConfig {
+  appId: string;
+  enabled: boolean;
+  presetId: string | null;
+  name: string;
+  welcomeMessage: string;
+  systemPersona: string;
+  knowledgeText: string;
+  quickPrompts: string[];
+  mcpServerKeys: string[];
+  feishuConnectorId: string | null;
+  capabilities: AssistantCapabilities;
+  updatedAt: string | null;
+}
+
+export interface AppAssistantSaveInput {
+  enabled?: boolean;
+  presetId?: string | null;
+  applyPreset?: boolean;
+  name?: string;
+  welcomeMessage?: string;
+  systemPersona?: string;
+  knowledgeText?: string;
+  quickPrompts?: string[];
+  mcpServerKeys?: string[];
+  feishuConnectorId?: string | null;
+  capabilities?: Partial<AssistantCapabilities>;
+}

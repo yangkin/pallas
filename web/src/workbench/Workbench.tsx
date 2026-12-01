@@ -760,6 +760,7 @@ function Workbench({ id }: { id: string }) {
             setTab(mainTab);
             setPreviewVersion(null);
           }}
+          onAssistantChanged={() => setRefreshKey((k) => k + 1)}
         />
         )}
         {!previewCollapsed ? (
@@ -1020,7 +1021,11 @@ function Workbench({ id }: { id: string }) {
                         className={vp.isScaled ? 'preview-frame-scaled' : undefined}
                         style={vp.frameStyle}
                         onLoad={() => setFrameLoading(false)}
-                        sandbox={app.projectKind === 'service' ? 'allow-scripts allow-forms allow-same-origin allow-popups allow-downloads' : 'allow-scripts allow-forms'}
+                        sandbox={
+                          app.projectKind === 'service'
+                            ? 'allow-scripts allow-forms allow-same-origin allow-popups allow-downloads allow-modals'
+                            : 'allow-scripts allow-forms allow-popups allow-downloads allow-modals'
+                        }
                         title={`${app.name}应用预览`}
                       />
                     </div>

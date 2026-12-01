@@ -11,7 +11,7 @@ import { AssetChips } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
 import { ModelModeButton, SkillChips, SkillPicker, billingOf, mentionAt, useModelList, type SkillRef } from '../components/ComposerPopovers';
-import { EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
+import { AssistantChip, EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { ErrorState, LoadingState } from '../components/EmptyState';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
@@ -29,6 +29,7 @@ export interface ChatNavigationState {
   attachments: Asset[];
   skills: SkillRef[];
   sources?: SkillRef[];
+  assistant?: { presetId: string; name: string };
 }
 
 interface ChatMessage extends ConversationMessage {
@@ -119,9 +120,11 @@ export function ChatPage() {
   const [picker, setPicker] = useState<null | { via: 'button' } | { via: 'mention'; start: number; query: string }>(null);
   const [ecoOpen, setEcoOpen] = useState(false);
   const [ecosystems, setEcosystems] = useState<EcosystemItem[]>([]);
+  const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(initial?.assistant ?? null);
   const [sourceTouched, setSourceTouched] = useState(false);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
+  const ecoBadgeCount = ecosystems.length + (assistantPick ? 1 : 0);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
@@ -188,6 +191,7 @@ export function ChatPage() {
     setAttachments(initial?.attachments ?? []);
     setSkills(initial?.skills ?? []);
     setSources(initial?.sources ?? []);
+    setAssistantPick(initial?.assistant ?? null);
     setEcosystems([]);
     setEcoOpen(false);
     setSourceTouched(false);
@@ -284,6 +288,7 @@ export function ChatPage() {
         ...(billingOf(models, model) ? { billingType: billingOf(models, model)! } : {}),
         ...(attachments.length ? { assetIds: attachments.map((a) => a.id) } : {}),
         ...(buildSkills.length ? { skillAppIds: buildSkills.map((s) => s.id) } : {}),
+        ...(assistantPick ? { assistantEnabled: true, assistantPresetId: assistantPick.presetId } : {}),
       });
       qc.setQueryData(['app', app.id], app);
       void qc.invalidateQueries({ queryKey: ['apps'] });
@@ -687,8 +692,11 @@ export function ChatPage() {
                 <SourceChips sources={sources} onRemove={(sid) => void changeSources(sources.filter((s) => s.id !== sid))} />
               </div>
             ) : null}
-            {attachments.length || composer.pending.length || skills.length || ecosystems.length ? (
+            {attachments.length || composer.pending.length || skills.length || ecosystems.length || assistantPick ? (
               <div className="attachments">
+                {assistantPick ? (
+                  <AssistantChip name={assistantPick.name} onRemove={() => setAssistantPick(null)} />
+                ) : null}
                 <EcosystemChips items={ecosystems} onRemove={(eid) => setEcosystems((prev) => prev.filter((x) => x.id !== eid))} />
                 <SkillChips skills={skills} onRemove={(skillId) => setSkills((list) => list.filter((s) => s.id !== skillId))} />
                 <ComposerAttachmentList
@@ -739,14 +747,14 @@ export function ChatPage() {
                 <button
                   ref={ecoBtn}
                   type="button"
-                  className={`skill-button${ecosystems.length ? ' on' : ''}`}
+                  className={`skill-button${ecoBadgeCount ? ' on' : ''}`}
                   aria-label="选择企业生态能力"
                   aria-expanded={ecoOpen}
-                  title="随时勾选飞书多维表格、飞书机器人、知识库 MCP 或 AGW 数据源，在对话中直接调用或做成看板"
+                  title="一键开启应用 AI 助手，或勾选飞书多维表格、飞书机器人、知识库 MCP 与 AGW 数据源"
                   onClick={() => setEcoOpen((v) => !v)}
                 >
                   <Icon name="globe" />
-                  {ecosystems.length ? `生态 · ${ecosystems.length}` : '生态'}
+                  {ecoBadgeCount ? `生态 · ${ecoBadgeCount}` : '生态'}
                 </button>
               </div>
               <div className="composer-actions">
@@ -807,6 +815,12 @@ export function ChatPage() {
         pickedSourceIds={sources.map((s) => s.id)}
         onPickSource={(s) => void changeSources(sources.some((x) => x.id === s.id) ? sources : [...sources, { id: s.id, name: s.name }])}
         onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
+        assistantEnabled={Boolean(assistantPick)}
+        assistantPresetId={assistantPick?.presetId}
+        onToggleAssistant={(enabled, preset) => {
+          if (!enabled) setAssistantPick(null);
+          else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
+        }}
       />
     </div>
   );

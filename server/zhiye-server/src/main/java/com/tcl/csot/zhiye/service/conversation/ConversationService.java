@@ -57,7 +57,12 @@ public class ConversationService {
     }
 
     public record BuildRequest(String type, String mode, String model, List<String> assetIds, List<String> skillAppIds, List<String> sourceIds,
-                               String billingType) {}
+                               String billingType, Boolean assistantEnabled, String assistantPresetId) {
+        public BuildRequest(String type, String mode, String model, List<String> assetIds, List<String> skillAppIds, List<String> sourceIds,
+                            String billingType) {
+            this(type, mode, model, assetIds, skillAppIds, sourceIds, billingType, null, null);
+        }
+    }
 
     /** 已在请求线程中完成校验并保存 user 消息，后台线程只负责调用模型。 */
     /** type：创造页选的应用类型（只作参考，形态仍由模型判断） */
@@ -353,7 +358,7 @@ public class ConversationService {
         }
         AppService.CreateRequest create = new AppService.CreateRequest(directive.type(), prompt, req.mode(), req.model(),
                 List.copyOf(assetIds), null, req.skillAppIds(), List.copyOf(selectedSources), req.billingType(),
-                directive.skipPlan(), directive.preferredShape());
+                directive.skipPlan(), directive.preferredShape(), req.assistantEnabled(), req.assistantPresetId());
         Map<String, Object> app = apps.create(ws, create, idemKey);
         Object appId = app.get("id");
         if (appId != null) {

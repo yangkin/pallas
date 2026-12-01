@@ -14,7 +14,8 @@ import { AssetChips, type ChatAsset } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
 import { MAX_SKILLS, ModelModeButton, SkillChips, SkillPicker, billingOf, mentionAt, useModelList, useMySkills } from '../components/ComposerPopovers';
-import { EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
+import { AssistantChip, EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
+import { AppAssistantModal } from './AppAssistantModal';
 import { styleFor } from '../components/Thumbnail';
 import { PlanCard } from './PlanCard';
 import { TaskCard } from './TaskCard';
@@ -51,6 +52,8 @@ interface Props {
   pendingManual?: number;
   /** 右侧预览是否可见（聊天全屏时不可见，「打开预览」可以点它展开） */
   previewVisible?: boolean;
+  /** 应用 AI 助手开关/配置变更后通知工作台刷新右侧预览 */
+  onAssistantChanged?: () => void;
 }
 
 /** 当首次生成已停止且处于 stopped 阶段时，用户说「继续 / 接着做（可附带补充）」直接走 resume */
@@ -101,7 +104,7 @@ export function orderMessagesWithSteers(list: Message[]): Message[] {
   return out;
 }
 
-export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted, onDismissTask, onCancelRequested, onEnableCloud, onOpenCloud, onRestoreVersion, onPublish, onFocusPreview, skill = false, runningTaskId = null, otherBusy = null, beforeSend, pendingManual = 0, previewVisible = true }: Props) {
+export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted, onDismissTask, onCancelRequested, onEnableCloud, onOpenCloud, onRestoreVersion, onPublish, onFocusPreview, onAssistantChanged, skill = false, runningTaskId = null, otherBusy = null, beforeSend, pendingManual = 0, previewVisible = true }: Props) {
   const qc = useQueryClient();
   const { data: messages } = useMessages(app.id);
   // 从对话创建的应用：把那段对话显示在应用消息之前，对话和应用在同一个工作台里
@@ -263,6 +266,34 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [ecosystems, setEcosystems] = useState<EcosystemItem[]>([]);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
+  const [assistantModalOpen, setAssistantModalOpen] = useState(false);
+  const canHaveAssistant = !skill && !isScriptApp(app);
+  const appAssistantQ = useQuery({
+    queryKey: ['app-assistant', app.id],
+    queryFn: () => api.appAssistant(app.id),
+    enabled: canHaveAssistant,
+    staleTime: 15_000,
+  });
+  const appAssistant = appAssistantQ.data;
+  const toggleAppAssistant = async (enabled: boolean, preset?: { id: string; name: string }) => {
+    if (!canHaveAssistant) return;
+    try {
+      const saved = await api.saveAppAssistant(app.id, {
+        enabled,
+        ...(preset ? { presetId: preset.id, applyPreset: true } : {}),
+      });
+      qc.setQueryData(['app-assistant', app.id], saved);
+      onAssistantChanged?.();
+      toast(
+        saved.enabled
+          ? `已开启「${saved.name || 'Pallas 应用助手'}」，右侧预览已实时生效`
+          : '已关闭应用内 AI 助手',
+      );
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+  const ecoBadgeCount = ecosystems.length + (appAssistant?.enabled ? 1 : 0);
   // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时工具步骤反馈）
   const [asking, setAsking] = useState<null | {
     q: string;
@@ -1180,8 +1211,15 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 <SourceChips sources={boundSources} onRemove={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')} />
               </div>
             ) : null}
-            {chatAssets.length || composer.pending.length || chatSkills.length || ecosystems.length ? (
+            {chatAssets.length || composer.pending.length || chatSkills.length || ecosystems.length || appAssistant?.enabled ? (
               <div className="attachments chat-attachments">
+                {appAssistant?.enabled ? (
+                  <AssistantChip
+                    name={appAssistant.name}
+                    onConfigure={() => setAssistantModalOpen(true)}
+                    onRemove={() => void toggleAppAssistant(false)}
+                  />
+                ) : null}
                 <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
                 <SkillChips skills={chatSkills} onRemove={(id) => saveSkills(chatSkills.filter((x) => x.id !== id))} />
                 <ComposerAttachmentList
@@ -1278,16 +1316,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   <button
                     ref={ecoBtn}
                     type="button"
-                    className={`skill-button eco-chip${ecosystems.length ? ' on' : ''}`}
+                    className={`skill-button eco-chip${ecoBadgeCount ? ' on' : ''}`}
                     aria-label="选择企业生态能力"
                     aria-expanded={ecoOpen}
-                    title="一键勾选飞书机器人、多维表格、企业知识 MCP 或 AGW 接口"
-                    data-tip={ecosystems.length ? `生态 · 已选 ${ecosystems.length} 项` : '生态能力'}
+                    title="一键开启应用 AI 助手，或勾选飞书机器人、多维表格、企业知识 MCP 与 AGW 接口"
+                    data-tip={ecoBadgeCount ? `生态 · 已启用 ${ecoBadgeCount} 项` : '生态能力'}
                     onClick={() => setEcoOpen((v) => !v)}
                   >
                     <Icon name="globe" />
-                    <span className="chip-label">{ecosystems.length ? `生态 · ${ecosystems.length}` : '生态'}</span>
-                    {ecosystems.length ? <span className="chip-badge">{ecosystems.length}</span> : null}
+                    <span className="chip-label">{ecoBadgeCount ? `生态 · ${ecoBadgeCount}` : '生态'}</span>
+                    {ecoBadgeCount ? <span className="chip-badge">{ecoBadgeCount}</span> : null}
                   </button>
                 ) : null}
                 <EcosystemPickerModal
@@ -1302,6 +1340,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     const found = boundSources.find((x) => x.id === sid);
                     void changeSource('unbind', sid, found?.name ?? sid);
                   }}
+                  assistantEnabled={Boolean(appAssistant?.enabled)}
+                  assistantPresetId={appAssistant?.presetId}
+                  onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}
+                  onConfigureAssistant={canHaveAssistant ? () => setAssistantModalOpen(true) : undefined}
                 />
                 <SkillPicker
                   open={picker !== null}
@@ -1428,8 +1470,15 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 <SourceChips sources={boundSources} onRemove={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')} />
               </div>
             ) : null}
-            {chatAssets.length || composer.pending.length || ecosystems.length ? (
+            {chatAssets.length || composer.pending.length || ecosystems.length || appAssistant?.enabled ? (
               <div className="attachments chat-attachments">
+                {appAssistant?.enabled ? (
+                  <AssistantChip
+                    name={appAssistant.name}
+                    onConfigure={() => setAssistantModalOpen(true)}
+                    onRemove={() => void toggleAppAssistant(false)}
+                  />
+                ) : null}
                 <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
                 <ComposerAttachmentList
                   assets={chatAssets}
@@ -1484,16 +1533,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   <button
                     ref={ecoBtn}
                     type="button"
-                    className={`skill-button eco-chip${ecosystems.length ? ' on' : ''}`}
+                    className={`skill-button eco-chip${ecoBadgeCount ? ' on' : ''}`}
                     aria-label="选择企业生态能力"
                     aria-expanded={ecoOpen}
-                    title="计划阶段也可勾选飞书、知识库 MCP 或 AGW 接口查证或纳入计划"
-                    data-tip={ecosystems.length ? `生态 · 已选 ${ecosystems.length} 项` : '生态能力'}
+                    title="计划阶段也可开启应用 AI 助手或勾选飞书、知识库 MCP、AGW 接口"
+                    data-tip={ecoBadgeCount ? `生态 · 已启用 ${ecoBadgeCount} 项` : '生态能力'}
                     onClick={() => setEcoOpen((v) => !v)}
                   >
                     <Icon name="globe" />
-                    <span className="chip-label">{ecosystems.length ? `生态 · ${ecosystems.length}` : '生态'}</span>
-                    {ecosystems.length ? <span className="chip-badge">{ecosystems.length}</span> : null}
+                    <span className="chip-label">{ecoBadgeCount ? `生态 · ${ecoBadgeCount}` : '生态'}</span>
+                    {ecoBadgeCount ? <span className="chip-badge">{ecoBadgeCount}</span> : null}
                   </button>
                 ) : null}
                 <EcosystemPickerModal
@@ -1508,6 +1557,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     const found = boundSources.find((x) => x.id === sid);
                     void changeSource('unbind', sid, found?.name ?? sid);
                   }}
+                  assistantEnabled={Boolean(appAssistant?.enabled)}
+                  assistantPresetId={appAssistant?.presetId}
+                  onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}
+                  onConfigureAssistant={canHaveAssistant ? () => setAssistantModalOpen(true) : undefined}
                 />
                 {!skill && !planInView ? (
                   <button type="button" className="plan-jump-btn" onClick={scrollToPlan}>
@@ -1677,6 +1730,15 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           </span>
         )}
       </div>
+      {assistantModalOpen && canHaveAssistant ? (
+        <AppAssistantModal
+          appId={app.id}
+          appName={app.name}
+          initial={appAssistant}
+          onClose={() => setAssistantModalOpen(false)}
+          onSaved={() => onAssistantChanged?.()}
+        />
+      ) : null}
     </section>
   );
 }

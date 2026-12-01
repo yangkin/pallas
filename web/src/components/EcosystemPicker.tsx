@@ -19,6 +19,7 @@ export interface EcosystemPrefillState {
   prefillPrompt?: string;
   prefillEcosystem?: EcosystemItem;
   prefillSource?: { id: string; name: string };
+  prefillAssistant?: { presetId: string; name: string };
 }
 
 /** 将用户勾选的生态能力自动组装成结构化要求附加到 prompt，用户无需手动复制粘贴指令或记 connectorId。 */
@@ -122,6 +123,43 @@ export function EcosystemChips({
   );
 }
 
+export function AssistantChip({
+  name,
+  onConfigure,
+  onRemove,
+}: {
+  name?: string;
+  onConfigure?: () => void;
+  onRemove: () => void;
+}) {
+  const label = name && name.trim() ? name.trim() : 'Pallas 应用助手';
+  return (
+    <span
+      style={{
+        background: '#eff4ff',
+        borderColor: '#bcd3ff',
+        color: '#165dff',
+        cursor: onConfigure ? 'pointer' : undefined,
+      }}
+      title={onConfigure ? '已开启应用内悬浮 AI 助手，点击配置人设、知识库与导出能力' : '创建应用时将自动开启应用内悬浮 AI 助手'}
+      onClick={onConfigure}
+    >
+      <Icon name="spark" />
+      AI 助手 · {label}
+      <button
+        type="button"
+        aria-label="关闭应用 AI 助手"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+      >
+        <Icon name="close" />
+      </button>
+    </span>
+  );
+}
+
 /**
  * 聊天/创造栏极简「生态」选择器（只管选用，不塞任何配置表单；所有维护统一收口在左侧主菜单「生态」页面 /ecosystem）。
  */
@@ -134,6 +172,10 @@ export function EcosystemPickerModal({
   pickedSourceIds,
   onPickSource,
   onRemoveSource,
+  assistantEnabled,
+  assistantPresetId,
+  onToggleAssistant,
+  onConfigureAssistant,
 }: {
   open: boolean;
   anchor: RefObject<HTMLElement | null>;
@@ -143,14 +185,18 @@ export function EcosystemPickerModal({
   pickedSourceIds?: string[];
   onPickSource?: (source: DataSourceInfo) => void;
   onRemoveSource?: (sourceId: string) => void;
+  assistantEnabled?: boolean;
+  assistantPresetId?: string | null;
+  onToggleAssistant?: (enabled: boolean, preset?: { id: string; name: string }) => void;
+  onConfigureAssistant?: () => void;
 }) {
   const navigate = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
 
-  const pos = useAnchoredPosition(anchor, open, 336, 340, box);
-  // 生态弹层支持多选（连续勾选 AGW/飞书/MCP），且 useAnchoredPosition 会跟随按钮动态重排，因此不由布局滚动误关
+  const pos = useAnchoredPosition(anchor, open, 356, 390, box);
+  // 生态弹层支持多选（连续勾选 AI 助手/AGW/飞书/MCP），且 useAnchoredPosition 会跟随按钮动态重排，因此不由布局滚动误关
   useOutside(open, [box, anchor], onClose, { closeOnScroll: false });
 
   useEffect(() => {
@@ -161,6 +207,12 @@ export function EcosystemPickerModal({
     requestAnimationFrame(() => searchRef.current?.focus());
   }, [open]);
 
+  const presetsQ = useQuery({
+    queryKey: ['workspace-assistant-presets'],
+    queryFn: api.assistantPresets,
+    enabled: open && Boolean(onToggleAssistant),
+    staleTime: 20_000,
+  });
   const connQ = useQuery({
     queryKey: ['workspace-connectors'],
     queryFn: api.connectorsList,
@@ -176,6 +228,13 @@ export function EcosystemPickerModal({
   const sourcesQ = useSources(open);
 
   const kw = q.trim().toLowerCase();
+  const presets = useMemo(
+    () =>
+      (presetsQ.data ?? []).filter(
+        (p) => !kw || `${p.name} ${p.description} ai助手 悬浮助手 报告`.toLowerCase().includes(kw),
+      ),
+    [presetsQ.data, kw],
+  );
   const connectors = useMemo(
     () => (connQ.data ?? []).filter((c) => !kw || `${String(c.name ?? '')} ${String(c.id ?? '')}`.toLowerCase().includes(kw)),
     [connQ.data, kw],
@@ -193,6 +252,7 @@ export function EcosystemPickerModal({
 
   const selectedIds = new Set(selected.map((x) => x.id));
   const pickedSrcSet = new Set(pickedSourceIds ?? []);
+  const activePresetId = assistantEnabled ? (assistantPresetId || 'builtin-default') : null;
 
   const groupHeadStyle = {
     fontSize: 11,
@@ -203,7 +263,7 @@ export function EcosystemPickerModal({
     background: 'transparent',
   } as const;
 
-  const hasAny = connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
+  const hasAny = (onToggleAssistant && presets.length > 0) || connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
 
   return createPortal(
     <div
@@ -211,22 +271,74 @@ export function EcosystemPickerModal({
       role="dialog"
       aria-label="生态"
       ref={box}
-      style={{ ...pos, width: 336, maxHeight: 356, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+      style={{ ...pos, width: 356, maxHeight: 410, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
     >
       <label className="skill-picker-search" style={{ flex: 'none' }}>
         <Icon name="search" />
         <input
           ref={searchRef}
-          placeholder="搜索飞书、MCP 或 AGW 接口"
+          placeholder="搜索 AI 助手、飞书、MCP 或 AGW 接口"
           aria-label="搜索生态能力"
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
       </label>
 
-      <ul className="skill-picker-list" role="listbox" aria-label="选用企业生态" style={{ flex: 1, minHeight: 0, maxHeight: 260 }}>
-        {!hasAny && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
+      <ul className="skill-picker-list" role="listbox" aria-label="选用企业生态" style={{ flex: 1, minHeight: 0, maxHeight: 312 }}>
+        {!hasAny && !presetsQ.isLoading && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
           <li className="skill-picker-empty">没有匹配的生态能力，点击下方前往「生态」页面添加。</li>
+        ) : null}
+
+        {onToggleAssistant && presets.length > 0 ? (
+          <>
+            <li style={groupHeadStyle} role="presentation">应用 AI 助手 · 悬浮副驾驶 / 数据聚合 / 研报导出</li>
+            {presets.map((p) => {
+              const on = assistantEnabled && (activePresetId === p.id || (p.builtin && !assistantPresetId));
+              return (
+                <li
+                  key={`ast:${p.id}`}
+                  role="option"
+                  aria-selected={Boolean(on)}
+                  className={on ? 'picked' : ''}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (on) onToggleAssistant(false);
+                    else onToggleAssistant(true, { id: p.id, name: p.builtin ? 'Pallas 应用助手' : p.name });
+                  }}
+                >
+                  <Icon name="spark" />
+                  <span>
+                    <b>{p.name}</b>
+                    <small>{p.description || '零侵入嵌入应用右下角，支持多源查数、图表与 Word/PDF 研报'}</small>
+                  </span>
+                  {on && onConfigureAssistant ? (
+                    <button
+                      type="button"
+                      style={{
+                        border: '1px solid #bcd3ff',
+                        background: '#eff4ff',
+                        color: '#165dff',
+                        borderRadius: 999,
+                        padding: '2px 8px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        flex: 'none',
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClose();
+                        onConfigureAssistant();
+                      }}
+                    >
+                      配置
+                    </button>
+                  ) : null}
+                  {on ? <Icon name="check" /> : null}
+                </li>
+              );
+            })}
+          </>
         ) : null}
 
         {connectors.length > 0 ? (

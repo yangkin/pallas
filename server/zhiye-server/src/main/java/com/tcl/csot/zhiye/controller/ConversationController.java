@@ -190,7 +190,9 @@ public class ConversationController {
         JsonNode b = body == null ? Json.obj() : body;
         ConversationService.BuildRequest req = new ConversationService.BuildRequest(
                 text(b, "type"), text(b, "mode"), text(b, "model"),
-                list(b, "assetIds"), list(b, "skillAppIds"), list(b, "sourceIds"), text(b, "billingType"));
+                list(b, "assetIds"), list(b, "skillAppIds"), list(b, "sourceIds"), text(b, "billingType"),
+                b.has("assistantEnabled") ? b.path("assistantEnabled").asBoolean(false) : null,
+                text(b, "assistantPresetId"));
         return conversations.build(principal.workspaceId(), id, req, key);
     }
 

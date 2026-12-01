@@ -384,7 +384,7 @@ export const api = {
     id: string,
     input: {
       type: AppType; mode: Mode; model: string; assetIds?: string[]; skillAppIds?: string[]; sourceIds?: string[];
-      billingType?: 'FREE' | 'PAID';
+      billingType?: 'FREE' | 'PAID'; assistantEnabled?: boolean; assistantPresetId?: string;
     },
     idempotencyKey?: string,
   ) => request<AppDetail>(`/api/conversations/${enc(id)}/build`, { method: 'POST', body: input, idempotencyKey }),
@@ -430,7 +430,11 @@ export const api = {
   listApps: (q: AppListQuery = {}) =>
     request<AppSummary[]>('/api/apps' + qs({ ...q, favorite: q.favorite ? true : undefined })),
   createApp: (
-    input: { type: AppType; prompt: string; mode: Mode; model: string; assetIds: string[]; skillAppIds?: string[]; sourceIds?: string[]; billingType?: 'FREE' | 'PAID' },
+    input: {
+      type: AppType; prompt: string; mode: Mode; model: string; assetIds: string[];
+      skillAppIds?: string[]; sourceIds?: string[]; billingType?: 'FREE' | 'PAID';
+      assistantEnabled?: boolean; assistantPresetId?: string;
+    },
     idempotencyKey?: string,
   ) => request<AppDetail>('/api/apps', { method: 'POST', body: input, idempotencyKey }),
   appsSummary: () => request<AppsSummary>('/api/apps/summary'),
@@ -1105,6 +1109,19 @@ export const api = {
       command: string;
     }>(`/api/apps/${enc(appId)}/live-workspace/exec`, { method: 'POST', body: { command } }),
   liveWorkspaceLogsUrl: (appId: string) => `/api/apps/${enc(appId)}/live-workspace/logs/stream`,
+
+  // ---- 生态级「应用 AI 助手」 ----
+  assistantPresets: () => request<import('./types').AssistantPreset[]>('/api/assistant-presets'),
+  assistantPresetCreate: (body: import('./types').AssistantPresetInput) =>
+    request<import('./types').AssistantPreset>('/api/assistant-presets', { method: 'POST', body }),
+  assistantPresetUpdate: (id: string, body: import('./types').AssistantPresetInput) =>
+    request<import('./types').AssistantPreset>(`/api/assistant-presets/${enc(id)}`, { method: 'PUT', body }),
+  assistantPresetDelete: (id: string) =>
+    request<{ ok: boolean }>(`/api/assistant-presets/${enc(id)}`, { method: 'DELETE' }),
+  appAssistant: (appId: string) =>
+    request<import('./types').AppAssistantConfig>(`/api/apps/${enc(appId)}/assistant`),
+  saveAppAssistant: (appId: string, body: import('./types').AppAssistantSaveInput) =>
+    request<import('./types').AppAssistantConfig>(`/api/apps/${enc(appId)}/assistant`, { method: 'PUT', body }),
 };
 
 export const errorMessage = (error: unknown, fallback = '操作未完成，请重试。') =>

@@ -84,6 +84,31 @@
       return call('POST', '/feishu/send-card', opts || {});
     },
   };
+  /* 应用内悬浮 AI 助手扩展口：高级应用可主动注册结构化上下文提供器，或以代码唤起助手提问 */
+  var assistantProviders = [];
+  window.__ZHIYE_ASSISTANT_HOOKS__ = {
+    providers: assistantProviders,
+    controller: null,
+  };
+  window.zhiye.assistant = {
+    registerContext: function (provider) {
+      if (typeof provider === 'function' && assistantProviders.indexOf(provider) < 0) {
+        assistantProviders.push(provider);
+      }
+      return function unregister() {
+        var idx = assistantProviders.indexOf(provider);
+        if (idx >= 0) assistantProviders.splice(idx, 1);
+      };
+    },
+    open: function (prompt) {
+      var ctrl = window.__ZHIYE_ASSISTANT_HOOKS__ && window.__ZHIYE_ASSISTANT_HOOKS__.controller;
+      if (ctrl && typeof ctrl.open === 'function') ctrl.open(prompt);
+    },
+    close: function () {
+      var ctrl = window.__ZHIYE_ASSISTANT_HOOKS__ && window.__ZHIYE_ASSISTANT_HOOKS__.controller;
+      if (ctrl && typeof ctrl.close === 'function') ctrl.close();
+    },
+  };
   if (cfg.cloud === false || (!site && !cfg.token)) return;
   window.zhiye.cloud = {
     appId: cfg.appId,

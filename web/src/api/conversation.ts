@@ -205,7 +205,7 @@ export const api = {
     id: string,
     input: {
       type: AppType; mode: Mode; model: string; assetIds?: string[]; skillAppIds?: string[]; sourceIds?: string[];
-      billingType?: 'FREE' | 'PAID';
+      billingType?: 'FREE' | 'PAID'; assistantEnabled?: boolean; assistantPresetId?: string;
     },
   ) => request<AppDetail>(`/api/conversations/${enc(id)}/build`, { method: 'POST', body: input }),
   deleteConversation: (id: string) => request<void>(`/api/conversations/${enc(id)}`, { method: 'DELETE' }),

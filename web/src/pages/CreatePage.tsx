@@ -19,7 +19,7 @@ import { AddMenuButton, SourceChips } from '../components/AddMenu';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
 import { ModelModeButton, PolishButton, SkillChips, SkillPicker, mentionAt, useModelList } from '../components/ComposerPopovers';
-import { EcosystemChips, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
+import { AssistantChip, EcosystemChips, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
 import { Modal } from '../components/Modal';
 import { loadDraft, saveDraft } from '../lib/drafts';
 
@@ -184,8 +184,10 @@ export function CreatePage() {
   const [picker, setPicker] = useState<null | { via: 'button' } | { via: 'mention'; start: number; query: string }>(null);
   const [ecoOpen, setEcoOpen] = useState(false);
   const [ecosystems, setEcosystems] = useState<EcosystemItem[]>([]);
+  const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(null);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
+  const ecoBadgeCount = ecosystems.length + (assistantPick ? 1 : 0);
   // 默认不选类型：直接进对话，类型由模型在构建时判断；也可以手动指定一个类型作为提示
   const typeChosen = f.typeChosen;
   const setTypeChosen = (typeChosen: boolean) => f.set({ typeChosen });
@@ -237,10 +239,10 @@ export function CreatePage() {
     textarea.current?.focus();
   }, []);
 
-  // 从「生态管理」卡片点「去对话调用 / 做成看板」跳转过来：自动带入对应生态能力与预设指令
+  // 从「生态管理」卡片点「去对话调用 / 做成看板 / 带助手去创造应用」跳转过来：自动带入对应生态能力与预设指令
   useEffect(() => {
     const st = location.state as EcosystemPrefillState | null;
-    if (!st || (!st.prefillPrompt && !st.prefillEcosystem && !st.prefillSource)) return;
+    if (!st || (!st.prefillPrompt && !st.prefillEcosystem && !st.prefillSource && !st.prefillAssistant)) return;
     const cur = useCreateForm.getState();
     const patch: Partial<CreateDraft> = {};
     if (st.prefillPrompt) patch.prompt = st.prefillPrompt;
@@ -253,7 +255,15 @@ export function CreatePage() {
       const item = st.prefillEcosystem;
       setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev : [...prev, item]));
     }
-    toast('已带入生态能力，点击发送即可实时调用或生成看板', 'ok');
+    if (st.prefillAssistant) {
+      setAssistantPick(st.prefillAssistant);
+    }
+    toast(
+      st.prefillAssistant
+        ? `已开启「${st.prefillAssistant.name}」，描述你想做的应用即可自动嵌入悬浮 AI 助手`
+        : '已带入生态能力，点击发送即可实时调用或生成看板',
+      'ok',
+    );
     navigate(location.pathname, { replace: true, state: null });
     requestAnimationFrame(() => textarea.current?.focus());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -306,8 +316,10 @@ export function CreatePage() {
         attachments: f.attachments,
         skills: f.skills,
         sources: f.sources,
+        ...(assistantPick ? { assistant: assistantPick } : {}),
       };
       f.set({ type: '开发网站', prompt: '', attachments: [], skills: [], sources: [], typeChosen: false });
+      setAssistantPick(null);
       setEcosystems([]);
       composer.dismissPasteNotice();
       navigate('/chat/' + conv.id, { state });
@@ -563,8 +575,11 @@ export function CreatePage() {
             <SourceChips sources={f.sources} onRemove={(id) => f.set({ sources: f.sources.filter((x) => x.id !== id) })} />
           </div>
         ) : null}
-        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length ? (
+        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length || assistantPick ? (
           <div className="attachments">
+            {assistantPick ? (
+              <AssistantChip name={assistantPick.name} onRemove={() => setAssistantPick(null)} />
+            ) : null}
             <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
             <SkillChips skills={f.skills} onRemove={(id) => f.set({ skills: f.skills.filter((x) => x.id !== id) })} />
             <ComposerAttachmentList
@@ -621,14 +636,14 @@ export function CreatePage() {
             <button
               ref={ecoBtn}
               type="button"
-              className={`skill-button${ecosystems.length ? ' on' : ''}`}
+              className={`skill-button${ecoBadgeCount ? ' on' : ''}`}
               aria-label="选择企业生态能力"
               aria-expanded={ecoOpen}
-              title="一键接入飞书机器人、多维表格、企业知识 MCP 或 AGW 接口"
+              title="一键开启应用 AI 助手，或接入飞书机器人、多维表格、企业知识 MCP 与 AGW 接口"
               onClick={() => setEcoOpen((v) => !v)}
             >
               <Icon name="globe" />
-              {ecosystems.length ? `生态 · ${ecosystems.length}` : '生态'}
+              {ecoBadgeCount ? `生态 · ${ecoBadgeCount}` : '生态'}
             </button>
           </div>
           <div className="composer-actions">
@@ -950,6 +965,12 @@ export function CreatePage() {
         pickedSourceIds={f.sources.map((s) => s.id)}
         onPickSource={(s) => f.set({ sources: [...useCreateForm.getState().sources, { id: s.id, name: s.name }] })}
         onRemoveSource={(sid) => f.set({ sources: useCreateForm.getState().sources.filter((x) => x.id !== sid) })}
+        assistantEnabled={Boolean(assistantPick)}
+        assistantPresetId={assistantPick?.presetId}
+        onToggleAssistant={(enabled, preset) => {
+          if (!enabled) setAssistantPick(null);
+          else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
+        }}
       />
     </div>
   );

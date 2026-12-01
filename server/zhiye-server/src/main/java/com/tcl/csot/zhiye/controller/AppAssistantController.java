@@ -1,0 +1,147 @@
+package com.tcl.csot.zhiye.controller;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.tcl.csot.zhiye.entity.SsoUser;
+import com.tcl.csot.zhiye.exception.ApiException;
+import com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService;
+import com.tcl.csot.zhiye.service.assistant.AppAssistantService;
+import com.tcl.csot.zhiye.service.cloud.AccessService;
+import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
+import com.tcl.csot.zhiye.service.cloud.CloudService;
+import com.tcl.csot.zhiye.util.Json;
+import com.tcl.csot.zhiye.util.Threads;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 应用内悬浮 AI 助手数据面接口（无 @Profile 限制，api 与 site 双进程共享）：
+ * - 预览态：/cloud/{appId}/assistant/*（Bearer 应用令牌）
+ * - 发布态：/__zhiye/assistant/*（SiteFilter 已核对站点域名、访问权限、X-Zhiye-Request 与访客 SSO 会话）
+ */
+@RestController
+@RequestMapping({"/cloud/{appId}/assistant", "/__zhiye/assistant"})
+public class AppAssistantController {
+    public static final String ATTR_USER = "zhiye.site.user";
+
+    private final AppAssistantService assistant;
+    private final AppAssistantConfigService configs;
+    private final CloudService cloud;
+    private final AccessService access;
+    private final ConcurrentHashMap<String, AtomicBoolean> activeRuns = new ConcurrentHashMap<>();
+
+    public AppAssistantController(AppAssistantService assistant, AppAssistantConfigService configs, CloudService cloud, AccessService access) {
+        this.assistant = assistant;
+        this.configs = configs;
+        this.cloud = cloud;
+        this.access = access;
+    }
+
+    private record Caller(String appId, CloudPolicy.Who who, String origin) {}
+
+    private Caller resolve(String appId, HttpServletRequest req) {
+        if (appId == null) {
+            if (!(req.getAttribute(CloudDataController.ATTR_APP) instanceof String siteApp)) {
+                throw ApiException.notFound("应用");
+            }
+            CloudPolicy.Who who = (CloudPolicy.Who) req.getAttribute(CloudDataController.ATTR_WHO);
+            if (who == null && req.getAttribute(ATTR_USER) instanceof SsoUser u) {
+                who = access.who(siteApp, u);
+            }
+            return new Caller(siteApp, who == null ? CloudPolicy.Who.ANON : who, "site_assistant");
+        }
+        String header = req.getHeader("Authorization");
+        String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : header;
+        if (!cloud.verifyToken(token).equals(appId)) throw ApiException.notFound("应用");
+        String role = cloud.tokenRole(token);
+        CloudPolicy.Who who = access.previewWho(appId, role);
+        String origin = "anon".equals(role) ? "preview_assistant_anon" : "preview_assistant";
+        return new Caller(appId, who, origin);
+    }
+
+    @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter chat(@PathVariable(required = false) String appId,
+                           @RequestBody JsonNode body,
+                           HttpServletRequest req) {
+        Caller caller = resolve(appId, req);
+        if (!configs.isEnabled(caller.appId())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ASSISTANT_DISABLED", "当前应用未开启 AI 助手");
+        }
+        String runId = body == null ? "" : body.path("runId").asText("").trim();
+        String runKey = caller.appId() + ":" + (runId.isEmpty() ? java.util.UUID.randomUUID().toString() : runId);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        AtomicBoolean prev = activeRuns.put(runKey, cancelled);
+        if (prev != null) prev.set(true);
+
+        SseEmitter emitter = new SseEmitter(0L);
+        emitter.onTimeout(() -> cancelled.set(true));
+        emitter.onError(ex -> cancelled.set(true));
+
+        Threads.start("app-assistant", () -> {
+            try {
+                assistant.chatStream(caller.appId(), caller.who(), caller.origin(), body, cancelled::get,
+                        (name, data) -> {
+                            if (cancelled.get()) throw new IOException("访客已停止分析");
+                            try {
+                                emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+                            } catch (Exception sendErr) {
+                                cancelled.set(true);
+                                throw sendErr;
+                            }
+                        });
+                emitter.complete();
+            } catch (ApiException e) {
+                if (!cancelled.get()) {
+                    try {
+                        emitter.send(SseEmitter.event().name("error")
+                                .data(Json.write(Map.of("code", e.code(), "message", e.getMessage())), MediaType.APPLICATION_JSON));
+                    } catch (Exception ignored) { }
+                }
+                try { emitter.complete(); } catch (Exception ignored) { }
+            } catch (Exception e) {
+                if (cancelled.get()) {
+                    try { emitter.complete(); } catch (Exception ignored) { }
+                } else {
+                    try {
+                        emitter.send(SseEmitter.event().name("error")
+                                .data(Json.write(Map.of("code", "AI_UNAVAILABLE", "message", "分析服务暂时不可用，请稍后重试。")), MediaType.APPLICATION_JSON));
+                    } catch (Exception ignored) { }
+                    try { emitter.complete(); } catch (Exception ignored) { }
+                }
+            } finally {
+                activeRuns.remove(runKey, cancelled);
+            }
+        });
+        return emitter;
+    }
+
+    @PostMapping("/stop")
+    public Map<String, Object> stop(@PathVariable(required = false) String appId,
+                                    @RequestBody(required = false) JsonNode body,
+                                    HttpServletRequest req) {
+        Caller caller = resolve(appId, req);
+        String runId = body == null ? "" : body.path("runId").asText("").trim();
+        if (runId.isEmpty()) return Map.of("stopped", false);
+        AtomicBoolean flag = activeRuns.remove(caller.appId() + ":" + runId);
+        if (flag != null) {
+            flag.set(true);
+            return Map.of("stopped", true);
+        }
+        return Map.of("stopped", false);
+    }
+
+    @PostMapping("/push-feishu")
+    public Map<String, Object> pushFeishu(@PathVariable(required = false) String appId,
+                                          @RequestBody JsonNode body,
+                                          HttpServletRequest req) {
+        Caller caller = resolve(appId, req);
+        return assistant.pushReportToFeishu(caller.appId(), caller.who(), body);
+    }
+}

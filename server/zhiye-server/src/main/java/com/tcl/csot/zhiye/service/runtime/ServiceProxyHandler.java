@@ -65,6 +65,12 @@ public class ServiceProxyHandler {
     /** 反向代理请求到单体服务；previewMode=true 时剥离上游 X-Frame-Options 以确保工作台预览 iframe 正常渲染。 */
     public String proxy(AppRow app, String targetPath, HttpServletRequest req, HttpServletResponse res,
                         SsoUser user, boolean isAdmin, boolean previewMode) throws IOException {
+        return proxy(app, targetPath, req, res, user, isAdmin, previewMode, null);
+    }
+
+    /** 反向代理请求到单体服务；支持按需在 text/html 响应头部热注入平台脚本（如生态「应用 AI 助手」）。 */
+    public String proxy(AppRow app, String targetPath, HttpServletRequest req, HttpServletResponse res,
+                        SsoUser user, boolean isAdmin, boolean previewMode, String extraHeadHtml) throws IOException {
         String cleanPath = (targetPath == null || targetPath.isEmpty()) ? "/" : (targetPath.startsWith("/") ? targetPath : "/" + targetPath);
 
         String previewToken = previewMode && req.getAttribute("zhiye.preview.token") instanceof String s ? s : null;
@@ -74,7 +80,7 @@ public class ServiceProxyHandler {
                 && ("GET".equalsIgnoreCase(req.getMethod()) || "HEAD".equalsIgnoreCase(req.getMethod()))
                 && !cleanPath.startsWith("/api/") && !cleanPath.equals("/api")) {
             Path staticDir = local.staticDir(app.id(), previewMode);
-            if (Files.isDirectory(staticDir) && tryServeStatic(staticDir, cleanPath, res, "HEAD".equalsIgnoreCase(req.getMethod()), previewToken)) {
+            if (Files.isDirectory(staticDir) && tryServeStatic(staticDir, cleanPath, res, "HEAD".equalsIgnoreCase(req.getMethod()), previewToken, extraHeadHtml)) {
                 manager.recordAccess(app.id());
                 return res.getContentType();
             }
@@ -178,13 +184,14 @@ public class ServiceProxyHandler {
                 res.setStatus(200);
                 res.setContentType("text/html; charset=utf-8");
                 res.setHeader("Cache-Control", "no-cache");
-                writeHtmlWithPreviewShim(Files.readAllBytes(index), previewToken, res);
+                writeHtmlWithInjections(Files.readAllBytes(index), previewToken, extraHeadHtml, res);
                 return "text/html; charset=utf-8";
             }
         }
 
         String upContentType = up.headers().firstValue("content-type").orElse("");
-        boolean injectHtmlShim = previewToken != null && !"HEAD".equals(method)
+        boolean hasHeadInject = (previewToken != null && !previewToken.isBlank()) || (extraHeadHtml != null && !extraHeadHtml.isBlank());
+        boolean injectHtmlShim = hasHeadInject && !"HEAD".equals(method)
                 && upContentType.toLowerCase(Locale.ROOT).contains("text/html")
                 && up.headers().firstValue("content-encoding").isEmpty();
 
@@ -207,7 +214,7 @@ public class ServiceProxyHandler {
         try (InputStream in = up.body()) {
             if (!"HEAD".equals(method)) {
                 if (injectHtmlShim) {
-                    writeHtmlWithPreviewShim(in.readAllBytes(), previewToken, res);
+                    writeHtmlWithInjections(in.readAllBytes(), previewToken, extraHeadHtml, res);
                 } else {
                     in.transferTo(res.getOutputStream());
                 }
@@ -216,7 +223,7 @@ public class ServiceProxyHandler {
         return up.headers().firstValue("content-type").orElse(null);
     }
 
-    private boolean tryServeStatic(Path staticDir, String cleanPath, HttpServletResponse res, boolean head, String previewToken) throws IOException {
+    private boolean tryServeStatic(Path staticDir, String cleanPath, HttpServletResponse res, boolean head, String previewToken, String extraHeadHtml) throws IOException {
         String rel = cleanPath.replaceFirst("^/+", "");
         if (rel.contains("..")) return false;
         Path target = rel.isEmpty() || rel.endsWith("/") ? staticDir.resolve(rel + "index.html") : staticDir.resolve(rel);
@@ -226,8 +233,9 @@ public class ServiceProxyHandler {
         res.setContentType(ct);
         res.setHeader("X-Content-Type-Options", "nosniff");
         if (!head) {
-            if (previewToken != null && ct.toLowerCase(Locale.ROOT).contains("text/html")) {
-                writeHtmlWithPreviewShim(Files.readAllBytes(target), previewToken, res);
+            boolean hasHeadInject = (previewToken != null && !previewToken.isBlank()) || (extraHeadHtml != null && !extraHeadHtml.isBlank());
+            if (hasHeadInject && ct.toLowerCase(Locale.ROOT).contains("text/html")) {
+                writeHtmlWithInjections(Files.readAllBytes(target), previewToken, extraHeadHtml, res);
             } else {
                 Files.copy(target, res.getOutputStream());
             }
@@ -235,17 +243,23 @@ public class ServiceProxyHandler {
         return true;
     }
 
-    /** 预览模式 HTML 注入轻量 fetch/XHR 令牌头补丁，彻底避免跨端口/子域 iframe 在 Chrome 下因 SameSite Cookie 被拦导致白屏或 API 404。 */
-    private static void writeHtmlWithPreviewShim(byte[] raw, String previewToken, HttpServletResponse res) throws IOException {
-        if (previewToken == null || previewToken.isBlank()) {
+    /** 预览模式 HTML 注入轻量 fetch/XHR 令牌头补丁，并可叠加平台脚本（如应用 AI 助手）。 */
+    private static void writeHtmlWithInjections(byte[] raw, String previewToken, String extraHeadHtml, HttpServletResponse res) throws IOException {
+        StringBuilder inject = new StringBuilder();
+        if (previewToken != null && !previewToken.isBlank()) {
+            String safeTok = previewToken.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "");
+            inject.append("<script>(function(t){try{var f=window.fetch;if(f){window.fetch=function(u,o){o=Object.assign({},o);var h=new Headers(o.headers||{});if(!h.has('X-Zhiye-Preview'))h.set('X-Zhiye-Preview',t);o.headers=h;return f.call(this,u,o);};}var X=XMLHttpRequest.prototype.open,S=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(){this.__zp=1;return X.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){if(this.__zp)try{this.setRequestHeader('X-Zhiye-Preview',t);}catch(e){}return S.apply(this,arguments);};}catch(e){}})(\"").append(safeTok).append("\");</script>");
+        }
+        if (extraHeadHtml != null && !extraHeadHtml.isBlank()) {
+            inject.append(extraHeadHtml);
+        }
+        if (inject.isEmpty()) {
             res.getOutputStream().write(raw);
             return;
         }
         String html = new String(raw, StandardCharsets.UTF_8);
-        String safeTok = previewToken.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "");
-        String shim = "<script>(function(t){try{var f=window.fetch;if(f){window.fetch=function(u,o){o=Object.assign({},o);var h=new Headers(o.headers||{});if(!h.has('X-Zhiye-Preview'))h.set('X-Zhiye-Preview',t);o.headers=h;return f.call(this,u,o);};}var X=XMLHttpRequest.prototype.open,S=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(){this.__zp=1;return X.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){if(this.__zp)try{this.setRequestHeader('X-Zhiye-Preview',t);}catch(e){}return S.apply(this,arguments);};}catch(e){}})(\"" + safeTok + "\");</script>";
         int idx = html.toLowerCase(Locale.ROOT).indexOf("</head>");
-        String out = idx >= 0 ? html.substring(0, idx) + shim + html.substring(idx) : shim + html;
+        String out = idx >= 0 ? html.substring(0, idx) + inject + html.substring(idx) : inject + html;
         byte[] bytes = out.getBytes(StandardCharsets.UTF_8);
         res.setContentLength(bytes.length);
         res.getOutputStream().write(bytes);

@@ -60,6 +60,8 @@ public class SiteFilter extends OncePerRequestFilter {
     private final com.tcl.csot.zhiye.service.cloud.AppAiService ai;
     private com.tcl.csot.zhiye.service.runtime.ServiceProxyHandler serviceProxy;
     private com.tcl.csot.zhiye.service.runtime.ServiceCrypto serviceCrypto;
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs;
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantService appAssistantService;
     private static final Pattern SOURCE = Pattern.compile("^/__zhiye/source/([a-z][a-z0-9_]{1,47})$");
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -70,6 +72,16 @@ public class SiteFilter extends OncePerRequestFilter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setServiceCrypto(com.tcl.csot.zhiye.service.runtime.ServiceCrypto serviceCrypto) {
         this.serviceCrypto = serviceCrypto;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAssistantConfigs(com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs) {
+        this.assistantConfigs = assistantConfigs;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAppAssistantService(com.tcl.csot.zhiye.service.assistant.AppAssistantService appAssistantService) {
+        this.appAssistantService = appAssistantService;
     }
 
     public SiteFilter(ObjectStore store, VersionRepository versions, AppRepository apps, ZhiyeProperties props, PageViewRecorder pageViews,
@@ -144,7 +156,7 @@ public class SiteFilter extends OncePerRequestFilter {
     private static boolean isRead(HttpServletRequest req) { return "GET".equals(req.getMethod()) || "HEAD".equals(req.getMethod()); }
 
     /** 同源预览/社区快照也不能读取主站登录态或操作父页面；CSP sandbox 让文档始终处于 opaque origin。 */
-    private static final String PREVIEW_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+    private static final String PREVIEW_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-downloads allow-modals";
 
     private void servePreview(String buildId, String path, HttpServletResponse res, boolean head, String role) throws IOException {
         res.setHeader("Content-Security-Policy", PREVIEW_SANDBOX);
@@ -178,15 +190,22 @@ public class SiteFilter extends OncePerRequestFilter {
         var build = v.flatMap(x -> versions.build(x.buildId()));
         if (build.isEmpty()) { notFound(res, "站点内容缺失"); return; }
         if (acc.needsLogin()) res.setHeader("Cache-Control", "private, no-cache");
-        // 发布站点不放令牌：云数据库、存储、数据源、飞书卡片都走同源 /__zhiye/*，身份来自站点会话
+        // 发布站点不放令牌：云数据库、存储、数据源、飞书卡片、应用 AI 助手都走同源 /__zhiye/*，身份来自站点会话
         boolean cloudOn = cloud.isOn(appId);
-        String inject = cloudOn || user != null || acc.needsLogin() || sources.hasBindings(appId)
+        Map<String, Object> astCfg = assistantClientCfg(appId, false);
+        boolean needSdk = cloudOn || user != null || acc.needsLogin() || sources.hasBindings(appId)
+                || astCfg != null
                 || ai.usesAi(build.get().publishPrefix())
                 || ai.buildUses(build.get().publishPrefix(), "zhiye.fn")
-                || ai.buildUses(build.get().publishPrefix(), "zhiye.feishu")
-                ? "<script>window.__ZHIYE_CLOUD__=" + Json.write(siteConfig(appId, cloudOn, access.userView(appId, user))) + ";</script>"
-                  + "<script src=\"/__zhiye/sdk.js\"></script>"
-                : null;
+                || ai.buildUses(build.get().publishPrefix(), "zhiye.feishu");
+        String inject = null;
+        if (needSdk) {
+            Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+            if (astCfg != null) cfg.put("assistant", astCfg);
+            inject = "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+                    + "<script src=\"/__zhiye/sdk.js\"></script>"
+                    + (astCfg != null ? "<script src=\"/__zhiye/assistant.js\" defer></script>" : "");
+        }
         String served = serve(build.get().publishPrefix(), null, path, res, head, false, inject, null);
         // 只统计已发布站点的 HTML 文档（不含预览、静态资源、HEAD 和爬虫）
         if (served != null && !head && (served.endsWith(".html") || served.endsWith(".htm")) && !PageViewRecorder.isBot(userAgent))
@@ -217,8 +236,10 @@ public class SiteFilter extends OncePerRequestFilter {
             }
         }
         boolean isAdmin = previewAuthorized || (user != null && access.isAdmin(appId, user));
+        // 若全栈应用开启了「应用 AI 助手」，在 HTML 响应里无侵入热注入悬浮助手脚本（预览走 api 令牌，发布走同源 /__zhiye）
+        String assistantHeadHtml = serviceAssistantHeadHtml(appId, user, previewAuthorized);
         // 仅当携带合法作者预览令牌（previewAuthorized）时切到预览槽位；普通访客（含被外站 iframe 嵌入）严格访问线上已发布槽位
-        String ct = serviceProxy.proxy(app, path, req, res, user, isAdmin, previewAuthorized);
+        String ct = serviceProxy.proxy(app, path, req, res, user, isAdmin, previewAuthorized, assistantHeadHtml);
         if (!previewAuthorized && "GET".equalsIgnoreCase(req.getMethod()) && ct != null && ct.toLowerCase().contains("text/html")
                 && !PageViewRecorder.isBot(req.getHeader("User-Agent"))) {
             pageViews.record(appId);
@@ -357,7 +378,8 @@ public class SiteFilter extends OncePerRequestFilter {
         if (appId == null) return body;
         boolean enabled = jdbc.sql("select count(*) from app_cloud where app_id = ? and status = 'on'")
                 .params(appId).query(Long.class).single() > 0;
-        if (!enabled && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu")) return body;
+        Map<String, Object> astCfg = assistantClientCfg(appId, true);
+        if (!enabled && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu")) return body;
         // publicBaseUrl 结尾可能有斜杠，统一去掉；预览页在站点域，/cloud/* 在 api 域，必须用绝对地址
         String base = props.publicBaseUrl().replaceAll("/+$", "");
         // /cloud/sdk.js 在加载时读取 window.__ZHIYE_CLOUD__，所以配置脚本必须排在它前面
@@ -369,9 +391,44 @@ public class SiteFilter extends OncePerRequestFilter {
         cfg.put("preview", role);
         var who = access.previewWho(appId, role);
         cfg.put("user", who.view());
+        if (astCfg != null) cfg.put("assistant", astCfg);
         String script = "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
-                + "<script src=\"" + base + "/cloud/sdk.js\"></script>";
+                + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
+                + (astCfg != null ? "<script src=\"" + base + "/cloud/assistant.js\" defer></script>" : "");
         return inject(body, script);
+    }
+
+    private Map<String, Object> assistantClientCfg(String appId, boolean fresh) {
+        if (assistantConfigs == null) return null;
+        var cfg = fresh ? assistantConfigs.runtimeConfigFresh(appId) : assistantConfigs.runtimeConfig(appId);
+        if (!cfg.enabled()) return null;
+        boolean hasFeishu = appAssistantService != null && appAssistantService.hasFeishuPushTarget(appId, cfg);
+        return cfg.clientView(hasFeishu);
+    }
+
+    private String serviceAssistantHeadHtml(String appId, SsoUser user, boolean previewAuthorized) {
+        Map<String, Object> astCfg = assistantClientCfg(appId, previewAuthorized);
+        if (astCfg == null) return null;
+        boolean cloudOn = cloud.isOn(appId);
+        if (previewAuthorized) {
+            String base = props.publicBaseUrl().replaceAll("/+$", "");
+            Map<String, Object> cfg = new java.util.LinkedHashMap<>();
+            cfg.put("appId", appId);
+            cfg.put("api", base + "/cloud/" + appId);
+            cfg.put("token", cloud.mint(appId, 1800, "admin"));
+            cfg.put("cloud", cloudOn);
+            cfg.put("preview", "admin");
+            cfg.put("user", access.previewWho(appId, "admin").view());
+            cfg.put("assistant", astCfg);
+            return "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+                    + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
+                    + "<script src=\"" + base + "/cloud/assistant.js\" defer></script>";
+        }
+        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+        cfg.put("assistant", astCfg);
+        return "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+                + "<script src=\"/__zhiye/sdk.js\"></script>"
+                + "<script src=\"/__zhiye/assistant.js\" defer></script>";
     }
 
     private static byte[] inject(byte[] body, String script) {
@@ -391,8 +448,9 @@ public class SiteFilter extends OncePerRequestFilter {
             throws IOException, ServletException {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Content-Type-Options", "nosniff");
-        if (uri.equals("/__zhiye/sdk.js") && isRead(req)) {
-            var f = props.webDistPath().resolve("cloud/sdk.js");
+        if ((uri.equals("/__zhiye/sdk.js") || uri.equals("/__zhiye/assistant.js")) && isRead(req)) {
+            String fileName = uri.endsWith("assistant.js") ? "cloud/assistant.js" : "cloud/sdk.js";
+            var f = props.webDistPath().resolve(fileName);
             if (!java.nio.file.Files.isRegularFile(f)) { res.sendError(404); return; }
             res.setContentType("text/javascript; charset=utf-8");
             res.setHeader("Cache-Control", "public, max-age=300");
@@ -448,6 +506,11 @@ public class SiteFilter extends OncePerRequestFilter {
                 // 只有构建产物里确实调用了 zhiye.ai 的应用才开放，避免任何发布站点都能被拿来白用模型
                 String pp = versions.find(app.get().publishedVersionId()).flatMap(x -> versions.build(x.buildId())).map(b -> b.publishPrefix()).orElse(null);
                 if (!ai.usesAi(pp)) throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "AI_NOT_USED", "这个应用没有用到应用内 AI");
+            } else if (uri.equals("/__zhiye/assistant/chat") || uri.equals("/__zhiye/assistant/stop") || uri.equals("/__zhiye/assistant/push-feishu")) {
+                if (!"POST".equals(req.getMethod())) throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
+                if (assistantConfigs == null || !assistantConfigs.isEnabled(appId)) {
+                    throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "ASSISTANT_DISABLED", "该应用未开启 AI 助手");
+                }
             } else if (uri.equals("/__zhiye/feishu/send-card")) {
                 if (!"POST".equals(req.getMethod())) throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
                 String pp = versions.find(app.get().publishedVersionId()).flatMap(x -> versions.build(x.buildId())).map(b -> b.publishPrefix()).orElse(null);
@@ -458,6 +521,7 @@ public class SiteFilter extends OncePerRequestFilter {
                 throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
             req.setAttribute(CloudDataController.ATTR_APP, appId);
             req.setAttribute(CloudDataController.ATTR_WHO, access.who(appId, user));
+            req.setAttribute(com.tcl.csot.zhiye.controller.AppAssistantController.ATTR_USER, user);
             chain.doFilter(req, res);
         } catch (com.tcl.csot.zhiye.exception.ApiException e) {
             json(res, e.status().value(), Map.of("code", e.code(), "message", e.getMessage()));

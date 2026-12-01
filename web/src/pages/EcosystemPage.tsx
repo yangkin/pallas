@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import { qk } from '../api/queries';
-import type { DataSourceInfo } from '../api/types';
+import type { AssistantCapabilities, AssistantPreset, DataSourceInfo } from '../api/types';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 import { Modal } from '../components/Modal';
@@ -12,10 +12,10 @@ import { AgwCatalog } from '../components/AgwCatalog';
 import { SourceForm, SourceTest, useSources } from '../components/DataSourceDialog';
 import type { EcosystemPrefillState } from '../components/EcosystemPicker';
 
-type EcoTab = 'feishu' | 'agw' | 'mcp';
+type EcoTab = 'feishu' | 'agw' | 'mcp' | 'assistant';
 type AgwModal = null | { kind: 'catalog' } | { kind: 'edit'; source: DataSourceInfo | null } | { kind: 'test'; source: DataSourceInfo };
 
-/** 独立一级页面：生态管理（统一维护飞书连接器、AGW 企业接口与企业知识 MCP；聊天栏只管一键勾选使用）。 */
+/** 独立一级页面：生态管理（统一维护飞书连接器、AGW 企业接口、企业知识 MCP 与应用 AI 助手预设；聊天栏只管一键勾选使用）。 */
 export function EcosystemPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -26,6 +26,7 @@ export function EcosystemPage() {
   const [feishuTestModal, setFeishuTestModal] = useState<null | { id: string; name: string; keyword?: string }>(null);
   const [mcpModal, setMcpModal] = useState<null | { existing: Record<string, unknown> | null }>(null);
   const [agwModal, setAgwModal] = useState<AgwModal>(null);
+  const [assistantModal, setAssistantModal] = useState<null | { existing: AssistantPreset | null }>(null);
 
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -35,6 +36,7 @@ export function EcosystemPage() {
   const connQ = useQuery({ queryKey: ['workspace-connectors'], queryFn: api.connectorsList, staleTime: 15_000 });
   const sourcesQ = useSources(true);
   const mcpQ = useQuery({ queryKey: ['workspace-mcp-servers'], queryFn: api.mcpServersList, staleTime: 30_000 });
+  const presetsQ = useQuery({ queryKey: ['workspace-assistant-presets'], queryFn: api.assistantPresets, staleTime: 20_000 });
 
   const kw = query.trim().toLowerCase();
   const connectors = useMemo(
@@ -48,6 +50,10 @@ export function EcosystemPage() {
   const mcpServers = useMemo(
     () => (mcpQ.data ?? []).filter((m) => !kw || `${String(m.name ?? '')} ${String(m.serverKey ?? '')} ${String(m.description ?? '')}`.toLowerCase().includes(kw)),
     [mcpQ.data, kw],
+  );
+  const assistantPresets = useMemo(
+    () => (presetsQ.data ?? []).filter((p) => !kw || `${p.name} ${p.description} ${p.systemPersona} ${p.knowledgeText}`.toLowerCase().includes(kw)),
+    [presetsQ.data, kw],
   );
 
   const handleTestConnector = async (id: string) => {
@@ -120,12 +126,23 @@ export function EcosystemPage() {
     }
   };
 
+  const handleDeletePreset = async (p: AssistantPreset) => {
+    if (!(await confirmDialog({ title: `删除助手预设「${p.name}」？`, message: '已绑定该预设的应用不受影响，仍保留当前生效配置。', confirmLabel: '删除', danger: true }))) return;
+    try {
+      await api.assistantPresetDelete(p.id);
+      await qc.invalidateQueries({ queryKey: ['workspace-assistant-presets'] });
+      toast(`已删除预设「${p.name}」`);
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  };
+
   return (
     <div className="content-page eco-page">
       <div className="page-heading">
         <div>
           <h1>生态管理</h1>
-          <p>统一维护飞书机器人、多维表格、AGW 企业接口与知识库 MCP；配好后既可在对话中随时直接调用查数，也能一键做成交互式数据看板与应用。</p>
+          <p>统一维护飞书机器人、多维表格、AGW 企业接口、知识库 MCP 与应用 AI 助手预设；配好后可在任意应用一键热开启。</p>
         </div>
         {tab === 'feishu' ? (
           <button type="button" className="primary-button" onClick={() => setFeishuModal({ existing: null })}>
@@ -137,15 +154,20 @@ export function EcosystemPage() {
             <Icon name="plus" />
             从 AGW 目录添加接口
           </button>
-        ) : (
+        ) : tab === 'mcp' ? (
           <button type="button" className="primary-button" onClick={() => setMcpModal({ existing: null })}>
             <Icon name="plus" />
             添加知识库 / MCP
           </button>
+        ) : (
+          <button type="button" className="primary-button" onClick={() => setAssistantModal({ existing: null })}>
+            <Icon name="plus" />
+            新建助手预设
+          </button>
         )}
       </div>
 
-      {/* 三大生态概览卡片（唯一分类切换入口，同时展示能力说明与实时数量） */}
+      {/* 四大生态概览卡片（唯一分类切换入口，同时展示能力说明与实时数量） */}
       <div className="eco-stats" role="tablist" aria-label="生态类型">
         <button
           type="button"
@@ -191,6 +213,21 @@ export function EcosystemPage() {
           </span>
           <span className="eco-stat-num">{mcpQ.data?.length ?? 0}</span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'assistant'}
+          className={`eco-stat-card ${tab === 'assistant' ? 'active' : ''}`}
+          onClick={() => { setTab('assistant'); setQuery(''); }}
+        >
+          <span className="eco-stat-orb is-ai"><Icon name="spark" /></span>
+          <span className="eco-stat-meta">
+            <b>AI 助手</b>
+            <small>应用右下角悬浮副驾驶 · 图表与研报</small>
+          </span>
+          <span className="eco-stat-num">{presetsQ.data?.length ?? 1}</span>
+        </button>
       </div>
 
       {/* 只保留搜索；分类由顶部卡片切换，不再单独放小标题/计数 */}
@@ -199,7 +236,15 @@ export function EcosystemPage() {
           <label className="search-field">
             <Icon name="search" />
             <input
-              placeholder={tab === 'feishu' ? '搜索飞书连接器…' : tab === 'agw' ? '搜索接口名称或地址…' : '搜索 MCP 名称或工具…'}
+              placeholder={
+                tab === 'feishu'
+                  ? '搜索飞书连接器…'
+                  : tab === 'agw'
+                    ? '搜索接口名称或地址…'
+                    : tab === 'mcp'
+                      ? '搜索 MCP 名称或工具…'
+                      : '搜索 AI 助手预设名称或口径…'
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -534,6 +579,110 @@ export function EcosystemPage() {
             })}
           </div>
         )
+      ) : null}
+
+      {/* Tab 4: 应用 AI 助手预设 */}
+      {tab === 'assistant' ? (
+        assistantPresets.length === 0 && !presetsQ.isLoading ? (
+          <div className="eco-empty-card">
+            <Icon name="spark" />
+            <h3>没有匹配的 AI 助手预设</h3>
+            <p>内置标准版开箱即用，你也可以按业务线定制专属分析人设、指标口径、推荐问题与知识库组合，随时在任意应用里热开启。</p>
+            <button type="button" className="primary-button" onClick={() => setAssistantModal({ existing: null })}>
+              <Icon name="plus" /> 新建助手预设
+            </button>
+          </div>
+        ) : (
+          <div className="eco-grid">
+            {assistantPresets.map((p) => (
+              <article key={p.id} className="eco-card">
+                <div className="eco-card-head">
+                  <span className="eco-card-icon" style={{ background: 'linear-gradient(135deg,#165dff,#3b82f6)', color: '#fff' }}>
+                    <Icon name="spark" />
+                  </span>
+                  <div className="eco-card-title">
+                    <h3>{p.name}</h3>
+                    <div className="eco-badges">
+                      <span className={`eco-pill ${p.builtin ? 'is-live' : 'is-owned'}`}>
+                        {p.builtin ? '内置标准 · 零配置可用' : '自定义预设'}
+                      </span>
+                      {p.capabilities?.dataSources || p.capabilities?.cloudDb ? (
+                        <span className="eco-pill">多源精确聚合</span>
+                      ) : null}
+                      {p.capabilities?.reportExport ? (
+                        <span className="eco-pill">Word / PDF 研报</span>
+                      ) : null}
+                      {p.mcpServerKeys?.length ? (
+                        <span className="eco-pill">MCP · {p.mcpServerKeys.length} 个</span>
+                      ) : null}
+                      {p.feishuConnectorId ? (
+                        <span className="eco-pill is-live">已绑飞书群推送</span>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+                <p className="eco-card-desc">
+                  {p.description || p.welcomeMessage || '零侵入嵌入任意应用右下角，按访客本人权限只读查数、绘制交互图表并导出结构化报告。'}
+                </p>
+                {p.quickPrompts?.length ? (
+                  <div className="eco-tool-pills">
+                    {p.quickPrompts.slice(0, 3).map((qp, idx) => (
+                      <span key={idx} className="eco-tool-pill" title={qp}>
+                        {qp.length > 22 ? `${qp.slice(0, 22)}…` : qp}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="eco-card-use-bar">
+                  <button
+                    type="button"
+                    className="eco-use-btn is-primary"
+                    onClick={() =>
+                      goUse({
+                        prefillAssistant: { presetId: p.id, name: p.builtin ? 'Pallas 应用助手' : p.name },
+                      })
+                    }
+                  >
+                    <Icon name="spark" /> 带助手去创造应用
+                  </button>
+                </div>
+                <div className="eco-card-foot">
+                  <span className="eco-card-id" title={p.id}>{p.builtin ? 'builtin-default' : p.id}</span>
+                  <div className="eco-card-actions">
+                    {!p.builtin ? (
+                      <>
+                        <button type="button" className="subtle-button" onClick={() => setAssistantModal({ existing: p })}>
+                          编辑
+                        </button>
+                        <button type="button" className="subtle-button" style={{ color: '#dc2626' }} onClick={() => void handleDeletePreset(p)}>
+                          删除
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="subtle-button" onClick={() => setAssistantModal({ existing: null })}>
+                        基于此新建预设
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )
+      ) : null}
+
+      {/* 新建 / 编辑 AI 助手预设弹窗 */}
+      {assistantModal ? (
+        <AssistantPresetModal
+          existing={assistantModal.existing}
+          mcpServers={mcpQ.data ?? []}
+          feishuBots={(connQ.data ?? []).filter((c) => String(c.kind ?? 'feishu_bot') === 'feishu_bot')}
+          onClose={() => setAssistantModal(null)}
+          onSaved={async () => {
+            setAssistantModal(null);
+            await qc.invalidateQueries({ queryKey: ['workspace-assistant-presets'] });
+          }}
+        />
       ) : null}
 
       {/* 添加 / 编辑飞书连接器弹窗 */}
@@ -1147,6 +1296,221 @@ function FeishuTestCardModal({
           <div className="eco-feishu-preview">
             <div className={`eco-feishu-preview-head is-${templateColor}`}>{previewTitle}</div>
             <div className="eco-feishu-preview-body">{content || '（无正文内容）'}</div>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+const DEFAULT_PRESET_CAPS: AssistantCapabilities = {
+  pageContext: true,
+  cloudDb: true,
+  dataSources: true,
+  bitable: true,
+  mcp: true,
+  reportExport: true,
+  feishuPush: true,
+};
+
+const PRESET_CAP_ITEMS: Array<{ key: keyof AssistantCapabilities; label: string }> = [
+  { key: 'pageContext', label: '页面上下文感知' },
+  { key: 'cloudDb', label: '云数据库查数' },
+  { key: 'dataSources', label: 'AGW 数据源聚合' },
+  { key: 'bitable', label: '飞书多维表格' },
+  { key: 'mcp', label: '知识库 / MCP' },
+  { key: 'reportExport', label: 'Word / PDF / CSV 导出' },
+  { key: 'feishuPush', label: '推送飞书群卡片' },
+];
+
+function AssistantPresetModal({
+  existing,
+  mcpServers,
+  feishuBots,
+  onClose,
+  onSaved,
+}: {
+  existing: AssistantPreset | null;
+  mcpServers: Record<string, unknown>[];
+  feishuBots: Record<string, unknown>[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [name, setName] = useState(existing?.name ?? '');
+  const [description, setDescription] = useState(existing?.description ?? '');
+  const [welcomeMessage, setWelcomeMessage] = useState(
+    existing?.welcomeMessage ??
+      '你好！我是这个应用的 AI 分析助手，可以帮你查询应用数据、做聚合对比分析、解答页面口径，或一键生成结构化分析报告。',
+  );
+  const [quickText, setQuickText] = useState(
+    (existing?.quickPrompts ?? ['帮我汇总今年的核心指标与总效益', '对比各部门表现并绘制柱状图', '帮我生成一份结构化分析报告']).join('\n'),
+  );
+  const [systemPersona, setSystemPersona] = useState(existing?.systemPersona ?? '');
+  const [knowledgeText, setKnowledgeText] = useState(existing?.knowledgeText ?? '');
+  const [mcpKeys, setMcpKeys] = useState<string[]>(existing?.mcpServerKeys ?? []);
+  const [feishuId, setFeishuId] = useState(existing?.feishuConnectorId ?? '');
+  const [caps, setCaps] = useState<AssistantCapabilities>(existing?.capabilities ?? DEFAULT_PRESET_CAPS);
+  const [saving, setSaving] = useState(false);
+
+  const toggleMcp = (key: string) =>
+    setMcpKeys((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+
+  const handleSave = async () => {
+    if (!name.trim()) {
+      toast('请填写助手预设名称', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      const quickPrompts = quickText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      const body = {
+        name: name.trim(),
+        description: description.trim(),
+        welcomeMessage: welcomeMessage.trim(),
+        systemPersona: systemPersona.trim(),
+        knowledgeText: knowledgeText.trim(),
+        quickPrompts,
+        mcpServerKeys: mcpKeys,
+        feishuConnectorId: feishuId || null,
+        capabilities: caps,
+      };
+      if (existing) {
+        await api.assistantPresetUpdate(existing.id, body);
+        toast(`已更新助手预设「${name.trim()}」`);
+      } else {
+        await api.assistantPresetCreate(body);
+        toast(`已创建助手预设「${name.trim()}」`);
+      }
+      await onSaved();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      overline="生态能力 · 应用 AI 助手预设"
+      title={existing ? `编辑预设 · ${existing.name}` : '新建 AI 助手预设'}
+      wide
+      className="eco-modal"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="subtle-button" onClick={onClose}>取消</button>
+          <button type="button" className="primary-button" disabled={saving || !name.trim()} onClick={() => void handleSave()}>
+            {saving ? '保存中…' : existing ? '保存修改' : '创建预设'}
+          </button>
+        </>
+      }
+    >
+      <div className="eco-form" style={{ maxHeight: '66vh', overflowY: 'auto', paddingRight: 4 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="eco-field">
+            <div className="eco-label-row"><label>预设名称</label></div>
+            <input type="text" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：经营效益分析助手" />
+          </div>
+          <div className="eco-field">
+            <div className="eco-label-row"><label>默认报告推送飞书群（可选）</label></div>
+            <select value={feishuId} onChange={(e) => setFeishuId(e.target.value)}>
+              <option value="">不指定</option>
+              {feishuBots.map((c) => (
+                <option key={String(c.id)} value={String(c.id)}>{String(c.name || c.id)}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>简要描述</label></div>
+          <input type="text" maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="适用于经营看板、产线效益统计类应用，自动聚合数据源并输出管理层简报" />
+        </div>
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>开场欢迎语</label></div>
+          <textarea rows={2} maxLength={400} value={welcomeMessage} onChange={(e) => setWelcomeMessage(e.target.value)} />
+        </div>
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>快捷推荐问题（每行一条，最多 6 条）</label></div>
+          <textarea rows={3} value={quickText} onChange={(e) => setQuickText(e.target.value)} />
+        </div>
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>角色人设与回答风格（可选）</label></div>
+          <textarea rows={2} maxLength={2000} value={systemPersona} onChange={(e) => setSystemPersona(e.target.value)} placeholder="例如：资深经营分析顾问，先给总览 KPI 结论，再用图表展示各厂区对比与异常波动。" />
+        </div>
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>固定业务口径 / 指标说明（可选）</label></div>
+          <textarea rows={3} maxLength={8000} value={knowledgeText} onChange={(e) => setKnowledgeText(e.target.value)} placeholder="例如：总效益 = 降本金额 + 提效折算收益；单位统一为万元。" />
+        </div>
+
+        {mcpServers.length > 0 ? (
+          <div className="eco-field">
+            <div className="eco-label-row"><label>默认授权检索的企业知识库 / MCP</label></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {mcpServers.map((s) => {
+                const key = String(s.serverKey ?? s.id ?? '');
+                const on = mcpKeys.includes(key);
+                return (
+                  <label
+                    key={key}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 10px',
+                      borderRadius: 999,
+                      border: `1px solid ${on ? '#165dff' : '#e2e8f0'}`,
+                      background: on ? '#eff4ff' : '#fff',
+                      color: on ? '#165dff' : '#334155',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input type="checkbox" checked={on} onChange={() => toggleMcp(key)} style={{ accentColor: '#165dff' }} />
+                    {String(s.name ?? key)}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="eco-field">
+          <div className="eco-label-row"><label>默认开放能力（全部只读安全）</label></div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {PRESET_CAP_ITEMS.map((item) => (
+              <label
+                key={item.key}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 10px',
+                  borderRadius: 10,
+                  border: '1px solid #eef0f4',
+                  background: '#fafbfc',
+                  fontSize: 12,
+                  color: '#1e293b',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={caps[item.key]}
+                  onChange={(e) => setCaps((prev) => ({ ...prev, [item.key]: e.target.checked }))}
+                  style={{ accentColor: '#165dff' }}
+                />
+                {item.label}
+              </label>
+            ))}
           </div>
         </div>
       </div>

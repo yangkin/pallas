@@ -70,16 +70,24 @@ public class AppService {
         this.quota = quota;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService appAssistants;
+
     public AppRow require(String ws, String id) {
         return apps.find(ws, id).orElseThrow(() -> ApiException.notFound("应用"));
     }
 
     public record CreateRequest(String type, String prompt, String mode, String model, List<String> assetIds, String name,
                                 List<String> skillAppIds, List<String> sourceIds, String billingType,
-                                Boolean skipPlan, String preferredShape) {
+                                Boolean skipPlan, String preferredShape, Boolean assistantEnabled, String assistantPresetId) {
         public CreateRequest(String type, String prompt, String mode, String model, List<String> assetIds, String name,
                              List<String> skillAppIds, List<String> sourceIds, String billingType) {
-            this(type, prompt, mode, model, assetIds, name, skillAppIds, sourceIds, billingType, null, null);
+            this(type, prompt, mode, model, assetIds, name, skillAppIds, sourceIds, billingType, null, null, null, null);
+        }
+        public CreateRequest(String type, String prompt, String mode, String model, List<String> assetIds, String name,
+                             List<String> skillAppIds, List<String> sourceIds, String billingType,
+                             Boolean skipPlan, String preferredShape) {
+            this(type, prompt, mode, model, assetIds, name, skillAppIds, sourceIds, billingType, skipPlan, preferredShape, null, null);
         }
     }
 
@@ -146,6 +154,9 @@ public class AppService {
         if (!skillAppIds.isEmpty())
             jdbc.sql("update app set skill_app_ids = ?::jsonb where id = ?").params(Json.write(skillAppIds), id).update();
         dataSources.bindAll(id, sourceIds);
+        if (!skill && !script && Boolean.TRUE.equals(req.assistantEnabled()) && appAssistants != null) {
+            appAssistants.enableOnCreate(ws, id, req.assistantPresetId());
+        }
         try {
             if (cleanWorkspace) {
                 git.initCleanWorkspace(id, name);

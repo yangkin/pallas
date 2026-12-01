@@ -78,6 +78,45 @@ public class FakeUpstreamController {
             out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
+        // 应用内悬浮 AI 助手端到端两轮查数+确定性聚合测试脚本：[assistant_agg:<tableName>]
+        var astAggM = java.util.regex.Pattern.compile("\\[assistant_agg:([a-zA-Z0-9_]+)\\]").matcher(bodyStr);
+        if (body.path("stream").asBoolean(false) && astAggM.find() && toolsStr.contains("aggregate_dataset")) {
+            res.setContentType("text/event-stream");
+            var out = res.getOutputStream();
+            String tableName = astAggM.group(1);
+            if (!"tool".equals(last.path("role").asText())) {
+                var tc = Json.obj().put("index", 0).put("id", "ast_q1").put("type", "function");
+                tc.putObject("function").put("name", "cloud_query")
+                        .put("arguments", Json.write(Json.obj().put("table", tableName).put("limit", 100)));
+                String chunk = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().set("tool_calls", Json.M.createArrayNode().add(tc))))));
+                out.write(("data: " + chunk + "\n\n").getBytes(StandardCharsets.UTF_8));
+            } else if ("ast_q1".equals(last.path("tool_call_id").asText())) {
+                String dsId = Json.read(last.path("content").asText()).path("datasetId").asText("ds_1");
+                var spec = Json.obj().put("datasetId", dsId);
+                spec.putArray("groupBy").add("dept");
+                var metrics = spec.putArray("metrics");
+                metrics.addObject().put("field", "benefit").put("op", "sum").put("alias", "total_benefit");
+                spec.put("shareOf", "total_benefit").put("sortBy", "total_benefit").put("sortDir", "desc");
+                var tc = Json.obj().put("index", 0).put("id", "ast_a2").put("type", "function");
+                tc.putObject("function").put("name", "aggregate_dataset").put("arguments", Json.write(spec));
+                String chunk = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().set("tool_calls", Json.M.createArrayNode().add(tc))))));
+                out.write(("data: " + chunk + "\n\n").getBytes(StandardCharsets.UTF_8));
+            } else {
+                JsonNode aggRes = Json.read(last.path("content").asText());
+                double sumAll = 0;
+                for (JsonNode r : aggRes.path("rows")) sumAll += r.path("total_benefit").asDouble(0);
+                String reply = "已基于云表 `" + tableName + "` 完成精确汇总（总效益 **" + String.format(java.util.Locale.ROOT, "%.2f", sumAll) + "** 万元）：\n\n"
+                        + ":::kpi\n{\"items\":[{\"label\":\"今年总效益\",\"value\":\"" + String.format(java.util.Locale.ROOT, "%.2f", sumAll) + "\",\"unit\":\"万元\",\"trend\":\"up\"}]}\n:::\n\n"
+                        + ":::chart\n{\"type\":\"bar\",\"title\":\"各厂区效益对比\",\"xKey\":\"dept\",\"yKey\":\"total_benefit\",\"unit\":\"万元\",\"data\":" + Json.write(aggRes.path("rows")) + "}\n:::\n";
+                String chunk = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .set("delta", Json.obj().put("content", reply)))));
+                out.write(("data: " + chunk + "\n\n").getBytes(StandardCharsets.UTF_8));
+            }
+            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         boolean wantsSkill = bodyStr.contains("[read_skill]") && toolsStr.contains("read_skill");
         var mcpMatcher = java.util.regex.Pattern.compile("\\[mcp_call:([^:\\]]+):([^:\\]]*):([^\\]]*)\\]").matcher(bodyStr);
         boolean wantsMcp = mcpMatcher.find() && toolsStr.contains("mcp_call");
