@@ -6,12 +6,12 @@ import { errorMessage } from '../api/client';
 import { api, type ConversationMessage } from '../api/conversation';
 import { useActiveTask, useMeta } from '../api/queries';
 import type { AppType, Asset, Mode } from '../api/types';
-import { AddMenuButton, SourceChips } from '../components/AddMenu';
+import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
-import { ModelModeButton, SkillChips, SkillPicker, billingOf, mentionAt, useModelList, type SkillRef } from '../components/ComposerPopovers';
-import { AssistantChip, EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
+import { ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, type SkillRef } from '../components/ComposerPopovers';
+import { ComposerCapabilityTray, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { ErrorState, LoadingState } from '../components/EmptyState';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
@@ -124,7 +124,7 @@ export function ChatPage() {
   const [sourceTouched, setSourceTouched] = useState(false);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
-  const ecoBadgeCount = ecosystems.length + (assistantPick ? 1 : 0);
+  const ecoBadgeCount = ecosystems.length + sources.length + (assistantPick ? 1 : 0);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
@@ -686,19 +686,18 @@ export function ChatPage() {
                 }
               }}
             />
-            {sources.length ? (
-              <div className="source-context" aria-label="本会话的应用数据源">
-                <span className="source-context-label"><Icon name="database" /> 应用数据源 <small>对话可直调 · 创建后持续可用</small></span>
-                <SourceChips sources={sources} onRemove={(sid) => void changeSources(sources.filter((s) => s.id !== sid))} />
-              </div>
-            ) : null}
-            {attachments.length || composer.pending.length || skills.length || ecosystems.length || assistantPick ? (
+            {attachments.length || composer.pending.length || skills.length || ecosystems.length || sources.length || assistantPick ? (
               <div className="attachments">
-                {assistantPick ? (
-                  <AssistantChip name={assistantPick.name} onRemove={() => setAssistantPick(null)} />
-                ) : null}
-                <EcosystemChips items={ecosystems} onRemove={(eid) => setEcosystems((prev) => prev.filter((x) => x.id !== eid))} />
-                <SkillChips skills={skills} onRemove={(skillId) => setSkills((list) => list.filter((s) => s.id !== skillId))} />
+                <ComposerCapabilityTray
+                  assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
+                  sources={sources}
+                  onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
+                  ecosystems={ecosystems}
+                  onRemoveEcosystem={(eid) => setEcosystems((prev) => prev.filter((x) => x.id !== eid))}
+                  skills={skills}
+                  onRemoveSkill={(skillId) => setSkills((list) => list.filter((s) => s.id !== skillId))}
+                  maxCollapsed={3}
+                />
                 <ComposerAttachmentList
                   assets={attachments}
                   pending={composer.pending}

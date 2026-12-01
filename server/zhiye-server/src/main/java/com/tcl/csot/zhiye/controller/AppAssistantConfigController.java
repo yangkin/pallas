@@ -47,6 +47,11 @@ public class AppAssistantConfigController {
         return Map.of("ok", true);
     }
 
+    @GetMapping("/assistant/apps")
+    public Map<String, Map<String, Object>> listAppStates() {
+        return configs.listWorkspaceAppStates(principal.workspaceId());
+    }
+
     @GetMapping("/apps/{id}/assistant")
     public Map<String, Object> getAppAssistant(@PathVariable String id) {
         return configs.getForOwner(principal.workspaceId(), id);

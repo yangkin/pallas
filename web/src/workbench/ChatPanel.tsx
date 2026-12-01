@@ -9,12 +9,12 @@ import { isScriptApp, isServiceApp, isTerminal, type AppDetail, type ElementCont
 import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
-import { AddMenuButton, SourceChips } from '../components/AddMenu';
+import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
-import { MAX_SKILLS, ModelModeButton, SkillChips, SkillPicker, billingOf, mentionAt, useModelList, useMySkills } from '../components/ComposerPopovers';
-import { AssistantChip, EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
+import { MAX_SKILLS, ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, useMySkills } from '../components/ComposerPopovers';
+import { ComposerCapabilityTray, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { AppAssistantModal } from './AppAssistantModal';
 import { styleFor } from '../components/Thumbnail';
 import { PlanCard } from './PlanCard';
@@ -283,6 +283,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         ...(preset ? { presetId: preset.id, applyPreset: true } : {}),
       });
       qc.setQueryData(['app-assistant', app.id], saved);
+      void qc.invalidateQueries({ queryKey: ['workspace-assistant-apps'] });
       onAssistantChanged?.();
       toast(
         saved.enabled
@@ -293,7 +294,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       toast(errorMessage(err), 'error');
     }
   };
-  const ecoBadgeCount = ecosystems.length + (appAssistant?.enabled ? 1 : 0);
   // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时工具步骤反馈）
   const [asking, setAsking] = useState<null | {
     q: string;
@@ -317,6 +317,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   // 数据源绑定在应用上：选中即绑定，之后的修改、预览和发布站点都能调用
   const appSources = useQuery({ queryKey: qk.appSources(app.id), queryFn: () => api.appSources(app.id), enabled: !skill });
   const boundSources = appSources.data ?? [];
+  const ecoBadgeCount = ecosystems.length + boundSources.length + (appAssistant?.enabled ? 1 : 0);
   const changeSource = async (op: 'bind' | 'unbind', id: string, name: string) => {
     try {
       const next = op === 'bind' ? await api.bindSource(app.id, id) : await api.unbindSource(app.id, id);
@@ -1205,23 +1206,26 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 </button>
               </div>
             ) : null}
-            {boundSources.length ? (
-              <div className="source-context" aria-label="当前应用的数据源">
-                <span className="source-context-label"><Icon name="database" /> 应用数据源 <small>预览和发布持续可用</small></span>
-                <SourceChips sources={boundSources} onRemove={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')} />
-              </div>
-            ) : null}
-            {chatAssets.length || composer.pending.length || chatSkills.length || ecosystems.length || appAssistant?.enabled ? (
+            {chatAssets.length || composer.pending.length || chatSkills.length || ecosystems.length || boundSources.length || appAssistant?.enabled ? (
               <div className="attachments chat-attachments">
-                {appAssistant?.enabled ? (
-                  <AssistantChip
-                    name={appAssistant.name}
-                    onConfigure={() => setAssistantModalOpen(true)}
-                    onRemove={() => void toggleAppAssistant(false)}
-                  />
-                ) : null}
-                <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
-                <SkillChips skills={chatSkills} onRemove={(id) => saveSkills(chatSkills.filter((x) => x.id !== id))} />
+                <ComposerCapabilityTray
+                  assistant={
+                    appAssistant?.enabled
+                      ? {
+                          name: appAssistant.name,
+                          onConfigure: () => setAssistantModalOpen(true),
+                          onRemove: () => void toggleAppAssistant(false),
+                        }
+                      : null
+                  }
+                  sources={boundSources}
+                  onRemoveSource={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')}
+                  ecosystems={ecosystems}
+                  onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+                  skills={chatSkills}
+                  onRemoveSkill={(id) => saveSkills(chatSkills.filter((x) => x.id !== id))}
+                  maxCollapsed={2}
+                />
                 <ComposerAttachmentList
                   assets={chatAssets}
                   pending={composer.pending}
@@ -1464,22 +1468,24 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           </>
         ) : phase === 'plan' ? (
           <>
-            {boundSources.length ? (
-              <div className="source-context" aria-label="当前应用的数据源">
-                <span className="source-context-label"><Icon name="database" /> 应用数据源 <small>计划问答可直调 · 生成后持续可用</small></span>
-                <SourceChips sources={boundSources} onRemove={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')} />
-              </div>
-            ) : null}
-            {chatAssets.length || composer.pending.length || ecosystems.length || appAssistant?.enabled ? (
+            {chatAssets.length || composer.pending.length || ecosystems.length || boundSources.length || appAssistant?.enabled ? (
               <div className="attachments chat-attachments">
-                {appAssistant?.enabled ? (
-                  <AssistantChip
-                    name={appAssistant.name}
-                    onConfigure={() => setAssistantModalOpen(true)}
-                    onRemove={() => void toggleAppAssistant(false)}
-                  />
-                ) : null}
-                <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
+                <ComposerCapabilityTray
+                  assistant={
+                    appAssistant?.enabled
+                      ? {
+                          name: appAssistant.name,
+                          onConfigure: () => setAssistantModalOpen(true),
+                          onRemove: () => void toggleAppAssistant(false),
+                        }
+                      : null
+                  }
+                  sources={boundSources}
+                  onRemoveSource={(id) => void changeSource('unbind', id, boundSources.find((s) => s.id === id)?.name ?? '')}
+                  ecosystems={ecosystems}
+                  onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+                  maxCollapsed={2}
+                />
                 <ComposerAttachmentList
                   assets={chatAssets}
                   pending={composer.pending}

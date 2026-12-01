@@ -89,79 +89,200 @@ export function MessageEcosystemBadges({ items }: { items: EcosystemItem[] }) {
   );
 }
 
-export function EcosystemChips({
-  items,
-  onRemove,
+/**
+ * Kimi 风格输入框单行能力胶囊条（统一收纳 AI 助手 + 数据源 + 飞书/MCP + 技能）：
+ * - 永远保持单行 26px 紧凑高度，单条 max-width 省略号截断；
+ * - 超出 maxCollapsed 时自动折叠为 `+N` 胶囊，点击弹出悬浮管理清单（逐项删除 / 一键清空），绝不撑高输入框。
+ */
+export function ComposerCapabilityTray({
+  assistant,
+  sources = [],
+  onRemoveSource,
+  ecosystems,
+  onRemoveEcosystem,
+  skills = [],
+  onRemoveSkill,
+  maxCollapsed = 3,
 }: {
-  items: EcosystemItem[];
-  onRemove: (id: string) => void;
+  assistant?: { name?: string; onConfigure?: () => void; onRemove: () => void } | null;
+  sources?: { id: string; name: string }[];
+  onRemoveSource?: (id: string) => void;
+  ecosystems: EcosystemItem[];
+  onRemoveEcosystem: (id: string) => void;
+  skills?: { id: string; name: string }[];
+  onRemoveSkill?: (id: string) => void;
+  maxCollapsed?: number;
 }) {
-  if (!items.length) return null;
+  const [popOpen, setPopOpen] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement>(null);
+  const popBox = useRef<HTMLDivElement>(null);
+  const pos = useAnchoredPosition(moreBtn, popOpen, 316, 260, popBox);
+  useOutside(popOpen, [popBox, moreBtn], () => setPopOpen(false), { closeOnScroll: false });
+
+  type CapEntry = {
+    key: string;
+    kind: 'assistant' | 'source' | 'feishu' | 'mcp' | 'skill';
+    tag: string;
+    label: string;
+    icon: 'spark' | 'database' | 'globe' | 'book';
+    onClick?: () => void;
+    onRemove?: () => void;
+  };
+
+  const entries: CapEntry[] = [];
+  if (assistant) {
+    const n = assistant.name?.trim() || '应用 AI 助手';
+    entries.push({
+      key: 'ast',
+      kind: 'assistant',
+      tag: 'AI 助手',
+      label: n === 'Pallas 应用助手' ? '应用 AI 助手' : n,
+      icon: 'spark',
+      onClick: assistant.onConfigure,
+      onRemove: assistant.onRemove,
+    });
+  }
+  for (const s of sources) {
+    entries.push({
+      key: `src:${s.id}`,
+      kind: 'source',
+      tag: '数据源',
+      label: s.name,
+      icon: 'database',
+      onRemove: onRemoveSource ? () => onRemoveSource(s.id) : undefined,
+    });
+  }
+  for (const it of ecosystems) {
+    entries.push({
+      key: `eco:${it.category}:${it.id}`,
+      kind: it.category === 'mcp' ? 'mcp' : 'feishu',
+      tag: it.category === 'mcp' ? 'MCP' : it.category === 'feishu_bitable' ? '多维表格' : '飞书',
+      label: it.name,
+      icon: it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe',
+      onRemove: () => onRemoveEcosystem(it.id),
+    });
+  }
+  for (const sk of skills) {
+    entries.push({
+      key: `sk:${sk.id}`,
+      kind: 'skill',
+      tag: '技能',
+      label: sk.name,
+      icon: 'book',
+      onRemove: onRemoveSkill ? () => onRemoveSkill(sk.id) : undefined,
+    });
+  }
+
+  useEffect(() => {
+    if (entries.length <= maxCollapsed) setPopOpen(false);
+  }, [entries.length, maxCollapsed]);
+
+  if (!entries.length) return null;
+
+  const hasOverflow = entries.length > maxCollapsed;
+  const visible = hasOverflow ? entries.slice(0, maxCollapsed) : entries;
+  const hiddenCount = entries.length - maxCollapsed;
+
+  const clearAll = () => {
+    if (assistant) assistant.onRemove();
+    sources.forEach((s) => onRemoveSource?.(s.id));
+    ecosystems.forEach((e) => onRemoveEcosystem(e.id));
+    skills.forEach((sk) => onRemoveSkill?.(sk.id));
+    setPopOpen(false);
+  };
+
   return (
-    <>
-      {items.map((it) => (
+    <div className="composer-caps-strip" aria-label="已选能力与数据源">
+      {visible.map((e) => (
         <span
-          key={`${it.category}:${it.id}`}
-          style={{
-            background: it.category === 'mcp' ? '#eef2ff' : '#ecfdf5',
-            borderColor: it.category === 'mcp' ? '#c7d2fe' : '#a7f3d0',
-            color: it.category === 'mcp' ? '#0e42d2' : '#047857',
-          }}
+          key={e.key}
+          className={`cap-pill is-${e.kind}`}
+          title={e.onClick ? `${e.tag} · ${e.label}（点击自定义）` : `${e.tag} · ${e.label}`}
+          style={e.onClick ? { cursor: 'pointer' } : undefined}
+          onClick={e.onClick}
         >
-          <Icon name={it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe'} />
-          {it.name}
-          <button
-            type="button"
-            aria-label={`移除生态能力 ${it.name}`}
-            onClick={() => onRemove(it.id)}
-          >
-            <Icon name="close" />
-          </button>
+          <Icon name={e.icon} />
+          <span className="cap-pill-text">{e.label}</span>
+          {e.onRemove ? (
+            <button
+              type="button"
+              className="cap-pill-x"
+              aria-label={`移除 ${e.label}`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                e.onRemove?.();
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          ) : null}
         </span>
       ))}
-    </>
+      {hasOverflow ? (
+        <button
+          ref={moreBtn}
+          type="button"
+          className={`chip-overflow-toggle${popOpen ? ' is-open' : ''}`}
+          aria-expanded={popOpen}
+          title={`查看全部 ${entries.length} 项已选生态、数据源与技能`}
+          onClick={() => setPopOpen((v) => !v)}
+        >
+          +{hiddenCount}
+        </button>
+      ) : null}
+      {popOpen
+        ? createPortal(
+            <div ref={popBox} className="cap-overflow-pop" role="dialog" aria-label="已选能力清单" style={pos}>
+              <div className="cap-overflow-head">
+                <span>已选能力（{entries.length} 项）</span>
+                <button type="button" className="eco-pop-clear" onClick={clearAll}>
+                  清空全部
+                </button>
+              </div>
+              <div className="cap-overflow-list">
+                {entries.map((e) => (
+                  <div key={e.key} className="cap-overflow-row">
+                    <span className={`cap-overflow-tag is-${e.kind}`}>{e.tag}</span>
+                    <span
+                      className="cap-overflow-name"
+                      title={e.label}
+                      style={e.onClick ? { cursor: 'pointer', color: '#165dff' } : undefined}
+                      onClick={() => {
+                        if (e.onClick) {
+                          setPopOpen(false);
+                          e.onClick();
+                        }
+                      }}
+                    >
+                      {e.label}
+                    </span>
+                    {e.onRemove ? (
+                      <button
+                        type="button"
+                        className="cap-pill-x"
+                        aria-label={`移除 ${e.label}`}
+                        onClick={e.onRemove}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
   );
 }
 
-export function AssistantChip({
-  name,
-  onConfigure,
-  onRemove,
-}: {
-  name?: string;
-  onConfigure?: () => void;
-  onRemove: () => void;
-}) {
-  const label = name && name.trim() ? name.trim() : 'Pallas 应用助手';
-  return (
-    <span
-      style={{
-        background: '#eff4ff',
-        borderColor: '#bcd3ff',
-        color: '#165dff',
-        cursor: onConfigure ? 'pointer' : undefined,
-      }}
-      title={onConfigure ? '已开启应用内悬浮 AI 助手，点击配置人设、知识库与导出能力' : '创建应用时将自动开启应用内悬浮 AI 助手'}
-      onClick={onConfigure}
-    >
-      <Icon name="spark" />
-      AI 助手 · {label}
-      <button
-        type="button"
-        aria-label="关闭应用 AI 助手"
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove();
-        }}
-      >
-        <Icon name="close" />
-      </button>
-    </span>
-  );
-}
+type PopCat = 'all' | 'feishu' | 'mcp' | 'source';
 
 /**
- * 聊天/创造栏极简「生态」选择器（只管选用，不塞任何配置表单；所有维护统一收口在左侧主菜单「生态」页面 /ecosystem）。
+ * 独立高质感「生态」选择弹框（Kimi / Linear 风格，完全脱离 .skill-picker 样式）：
+ * - 顶部固定内置单开关「应用 AI 助手」（零配置，不列预设）
+ * - 支持搜索 + 分类胶囊筛选 + 右侧统一精致 Toggle 开关 + 底部计数/清空/管理入口
  */
 export function EcosystemPickerModal({
   open,
@@ -173,7 +294,6 @@ export function EcosystemPickerModal({
   onPickSource,
   onRemoveSource,
   assistantEnabled,
-  assistantPresetId,
   onToggleAssistant,
   onConfigureAssistant,
 }: {
@@ -194,25 +314,20 @@ export function EcosystemPickerModal({
   const box = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
+  const [cat, setCat] = useState<PopCat>('all');
 
-  const pos = useAnchoredPosition(anchor, open, 356, 390, box);
-  // 生态弹层支持多选（连续勾选 AI 助手/AGW/飞书/MCP），且 useAnchoredPosition 会跟随按钮动态重排，因此不由布局滚动误关
+  const pos = useAnchoredPosition(anchor, open, 372, 430, box);
   useOutside(open, [box, anchor], onClose, { closeOnScroll: false });
 
   useEffect(() => {
     if (!open) {
       setQ('');
+      setCat('all');
       return;
     }
     requestAnimationFrame(() => searchRef.current?.focus());
   }, [open]);
 
-  const presetsQ = useQuery({
-    queryKey: ['workspace-assistant-presets'],
-    queryFn: api.assistantPresets,
-    enabled: open && Boolean(onToggleAssistant),
-    staleTime: 20_000,
-  });
   const connQ = useQuery({
     queryKey: ['workspace-connectors'],
     queryFn: api.connectorsList,
@@ -228,143 +343,163 @@ export function EcosystemPickerModal({
   const sourcesQ = useSources(open);
 
   const kw = q.trim().toLowerCase();
-  const presets = useMemo(
-    () =>
-      (presetsQ.data ?? []).filter(
-        (p) => !kw || `${p.name} ${p.description} ai助手 悬浮助手 报告`.toLowerCase().includes(kw),
-      ),
-    [presetsQ.data, kw],
-  );
+  const allConnectors = connQ.data ?? [];
+  const allMcp = mcpQ.data ?? [];
+  const allSources = onPickSource ? (sourcesQ.data ?? []) : [];
+
   const connectors = useMemo(
-    () => (connQ.data ?? []).filter((c) => !kw || `${String(c.name ?? '')} ${String(c.id ?? '')}`.toLowerCase().includes(kw)),
-    [connQ.data, kw],
+    () =>
+      cat !== 'all' && cat !== 'feishu'
+        ? []
+        : allConnectors.filter((c) => !kw || `${String(c.name ?? '')} ${String(c.id ?? '')}`.toLowerCase().includes(kw)),
+    [allConnectors, cat, kw],
   );
   const mcpServers = useMemo(
-    () => (mcpQ.data ?? []).filter((s) => !kw || `${String(s.name ?? '')} ${String(s.serverKey ?? '')} ${String(s.description ?? '')}`.toLowerCase().includes(kw)),
-    [mcpQ.data, kw],
+    () =>
+      cat !== 'all' && cat !== 'mcp'
+        ? []
+        : allMcp.filter((s) => !kw || `${String(s.name ?? '')} ${String(s.serverKey ?? '')} ${String(s.description ?? '')}`.toLowerCase().includes(kw)),
+    [allMcp, cat, kw],
   );
   const sources = useMemo(
-    () => (sourcesQ.data ?? []).filter((s) => !kw || `${s.name} ${s.description ?? ''}`.toLowerCase().includes(kw)),
-    [sourcesQ.data, kw],
+    () =>
+      cat !== 'all' && cat !== 'source'
+        ? []
+        : allSources.filter((s) => !kw || `${s.name} ${s.description ?? ''}`.toLowerCase().includes(kw)),
+    [allSources, cat, kw],
   );
 
   if (!open) return null;
 
   const selectedIds = new Set(selected.map((x) => x.id));
   const pickedSrcSet = new Set(pickedSourceIds ?? []);
-  const activePresetId = assistantEnabled ? (assistantPresetId || 'builtin-default') : null;
+  const showAssistant = Boolean(onToggleAssistant) && cat === 'all' && (!kw || '应用 ai 助手 悬浮 副驾驶 图表 统计 研报 word pdf'.includes(kw));
+  const hasAnyList = connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
+  const totalPicked = (assistantEnabled ? 1 : 0) + selected.length + pickedSrcSet.size;
+  const showTabs = [allConnectors.length > 0, allMcp.length > 0, allSources.length > 0].filter(Boolean).length >= 2;
 
-  const groupHeadStyle = {
-    fontSize: 11,
-    fontWeight: 600,
-    color: 'var(--st-faint, #94a3b8)',
-    padding: '6px 8px 3px',
-    cursor: 'default',
-    background: 'transparent',
-  } as const;
-
-  const hasAny = (onToggleAssistant && presets.length > 0) || connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
+  const handleClearAll = () => {
+    if (assistantEnabled && onToggleAssistant) onToggleAssistant(false);
+    selected.forEach((it) => onToggle(it));
+    (pickedSourceIds ?? []).forEach((sid) => onRemoveSource?.(sid));
+  };
 
   return createPortal(
-    <div
-      className="skill-picker"
-      role="dialog"
-      aria-label="生态"
-      ref={box}
-      style={{ ...pos, width: 356, maxHeight: 410, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-    >
-      <label className="skill-picker-search" style={{ flex: 'none' }}>
-        <Icon name="search" />
-        <input
-          ref={searchRef}
-          placeholder="搜索 AI 助手、飞书、MCP 或 AGW 接口"
-          aria-label="搜索生态能力"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-      </label>
-
-      <ul className="skill-picker-list" role="listbox" aria-label="选用企业生态" style={{ flex: 1, minHeight: 0, maxHeight: 312 }}>
-        {!hasAny && !presetsQ.isLoading && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
-          <li className="skill-picker-empty">没有匹配的生态能力，点击下方前往「生态」页面添加。</li>
+    <div className="eco-popover" role="dialog" aria-label="生态能力" ref={box} style={pos}>
+      <div className="eco-pop-head">
+        <label className="eco-pop-search">
+          <Icon name="search" />
+          <input
+            ref={searchRef}
+            placeholder="搜索 AI 助手、飞书、MCP 或 AGW 接口"
+            aria-label="搜索生态能力"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </label>
+        {showTabs ? (
+          <div className="eco-pop-tabs" role="tablist" aria-label="生态分类筛选">
+            <button type="button" className={`eco-pop-tab${cat === 'all' ? ' active' : ''}`} onClick={() => setCat('all')}>
+              全部
+            </button>
+            {allConnectors.length > 0 ? (
+              <button type="button" className={`eco-pop-tab${cat === 'feishu' ? ' active' : ''}`} onClick={() => setCat('feishu')}>
+                飞书 ({allConnectors.length})
+              </button>
+            ) : null}
+            {allMcp.length > 0 ? (
+              <button type="button" className={`eco-pop-tab${cat === 'mcp' ? ' active' : ''}`} onClick={() => setCat('mcp')}>
+                知识 / MCP ({allMcp.length})
+              </button>
+            ) : null}
+            {allSources.length > 0 ? (
+              <button type="button" className={`eco-pop-tab${cat === 'source' ? ' active' : ''}`} onClick={() => setCat('source')}>
+                数据源 ({allSources.length})
+              </button>
+            ) : null}
+          </div>
         ) : null}
+      </div>
 
-        {onToggleAssistant && presets.length > 0 ? (
-          <>
-            <li style={groupHeadStyle} role="presentation">应用 AI 助手 · 悬浮副驾驶 / 数据聚合 / 研报导出</li>
-            {presets.map((p) => {
-              const on = assistantEnabled && (activePresetId === p.id || (p.builtin && !assistantPresetId));
-              return (
-                <li
-                  key={`ast:${p.id}`}
-                  role="option"
-                  aria-selected={Boolean(on)}
-                  className={on ? 'picked' : ''}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (on) onToggleAssistant(false);
-                    else onToggleAssistant(true, { id: p.id, name: p.builtin ? 'Pallas 应用助手' : p.name });
-                  }}
-                >
-                  <Icon name="spark" />
-                  <span>
-                    <b>{p.name}</b>
-                    <small>{p.description || '零侵入嵌入应用右下角，支持多源查数、图表与 Word/PDF 研报'}</small>
-                  </span>
-                  {on && onConfigureAssistant ? (
-                    <button
-                      type="button"
-                      style={{
-                        border: '1px solid #bcd3ff',
-                        background: '#eff4ff',
-                        color: '#165dff',
-                        borderRadius: 999,
-                        padding: '2px 8px',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        flex: 'none',
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClose();
-                        onConfigureAssistant();
-                      }}
-                    >
-                      配置
-                    </button>
-                  ) : null}
-                  {on ? <Icon name="check" /> : null}
-                </li>
-              );
-            })}
-          </>
+      {showAssistant && onToggleAssistant ? (
+        <div
+          className={`eco-pop-assistant${assistantEnabled ? ' is-on' : ''}`}
+          role="button"
+          tabIndex={0}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onToggleAssistant(!assistantEnabled)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onToggleAssistant(!assistantEnabled);
+            }
+          }}
+        >
+          <div className="eco-pop-ai-icon">
+            <Icon name="spark" />
+          </div>
+          <div className="eco-pop-item-copy">
+            <div className="eco-pop-item-title">应用 AI 助手</div>
+            <div className="eco-pop-item-desc">自动适配本应用与多数据源 · 图表 / Word 研报</div>
+          </div>
+          {assistantEnabled && onConfigureAssistant ? (
+            <button
+              type="button"
+              className="eco-picker-cfg-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+                onConfigureAssistant();
+              }}
+            >
+              配置
+            </button>
+          ) : null}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(assistantEnabled)}
+            aria-label="开启或关闭应用 AI 助手"
+            className={`eco-switch${assistantEnabled ? ' on' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleAssistant(!assistantEnabled);
+            }}
+          />
+        </div>
+      ) : null}
+
+      <div className="eco-pop-body" role="listbox" aria-label="选用企业生态">
+        {!hasAnyList && !showAssistant && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
+          <div className="eco-pop-empty">没有匹配的生态能力，点击右下角前往「生态」管理与添加。</div>
         ) : null}
 
         {connectors.length > 0 ? (
           <>
-            <li style={groupHeadStyle} role="presentation">飞书与多维表格 · 对话直调 / 应用同步</li>
+            <div className="eco-pop-group">飞书与多维表格</div>
             {connectors.map((c) => {
               const id = String(c.id ?? '');
               const name = String(c.name ?? id);
               const kind = String(c.kind ?? 'feishu_bot') === 'feishu_bitable' ? 'feishu_bitable' : 'feishu_bot';
               const on = selectedIds.has(id);
               return (
-                <li
+                <div
                   key={id}
                   role="option"
                   aria-selected={on}
-                  className={on ? 'picked' : ''}
+                  className={`eco-pop-item${on ? ' is-on' : ''}`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onToggle({ id, category: kind, name })}
                 >
-                  <Icon name={kind === 'feishu_bitable' ? 'database' : 'globe'} />
-                  <span>
-                    <b>{name}</b>
-                    <small>{kind === 'feishu_bitable' ? '飞书多维表格 · 查字段/做看板/同步写入' : '飞书群机器人 · 发通知/审批卡片'}</small>
-                  </span>
-                  {on ? <Icon name="check" /> : null}
-                </li>
+                  <div className="eco-pop-item-icon is-feishu">
+                    <Icon name={kind === 'feishu_bitable' ? 'database' : 'globe'} />
+                  </div>
+                  <div className="eco-pop-item-copy">
+                    <div className="eco-pop-item-title">{name}</div>
+                    <div className="eco-pop-item-desc">{kind === 'feishu_bitable' ? '飞书多维表格 · 查字段/做看板/同步写入' : '飞书群机器人 · 发通知/审批卡片'}</div>
+                  </div>
+                  <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
+                </div>
               );
             })}
           </>
@@ -372,28 +507,30 @@ export function EcosystemPickerModal({
 
         {mcpServers.length > 0 ? (
           <>
-            <li style={groupHeadStyle} role="presentation">企业知识与工具 (MCP) · 对话与开发直调</li>
+            <div className="eco-pop-group">企业知识与工具 (MCP)</div>
             {mcpServers.map((s) => {
               const key = String(s.serverKey ?? s.id ?? '');
               const name = String(s.name ?? key);
               const desc = String(s.description ?? '');
               const on = selectedIds.has(key);
               return (
-                <li
+                <div
                   key={key}
                   role="option"
                   aria-selected={on}
-                  className={on ? 'picked' : ''}
+                  className={`eco-pop-item${on ? ' is-on' : ''}`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onToggle({ id: key, category: 'mcp', name, subtitle: desc })}
                 >
-                  <Icon name="spark" />
-                  <span>
-                    <b>{name}</b>
-                    {desc ? <small>{desc}</small> : null}
-                  </span>
-                  {on ? <Icon name="check" /> : null}
-                </li>
+                  <div className="eco-pop-item-icon is-mcp">
+                    <Icon name="spark" />
+                  </div>
+                  <div className="eco-pop-item-copy">
+                    <div className="eco-pop-item-title">{name}</div>
+                    {desc ? <div className="eco-pop-item-desc">{desc}</div> : null}
+                  </div>
+                  <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
+                </div>
               );
             })}
           </>
@@ -401,45 +538,56 @@ export function EcosystemPickerModal({
 
         {onPickSource && sources.length > 0 ? (
           <>
-            <li style={groupHeadStyle} role="presentation">AGW 企业接口 · 对话查数 / 一键看板</li>
+            <div className="eco-pop-group">AGW 企业数据源</div>
             {sources.map((s) => {
               const on = pickedSrcSet.has(s.id);
               return (
-                <li
+                <div
                   key={s.id}
                   role="option"
                   aria-selected={on}
-                  className={on ? 'picked' : ''}
+                  className={`eco-pop-item${on ? ' is-on' : ''}`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (on) onRemoveSource?.(s.id);
                     else onPickSource(s);
                   }}
                 >
-                  <Icon name="database" />
-                  <span>
-                    <b>{s.name}</b>
-                    {s.description ? <small>{s.description}</small> : null}
-                  </span>
-                  {on ? <Icon name="check" /> : null}
-                </li>
+                  <div className="eco-pop-item-icon is-source">
+                    <Icon name="database" />
+                  </div>
+                  <div className="eco-pop-item-copy">
+                    <div className="eco-pop-item-title">{s.name}</div>
+                    {s.description ? <div className="eco-pop-item-desc">{s.description}</div> : null}
+                  </div>
+                  <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
+                </div>
               );
             })}
           </>
         ) : null}
-      </ul>
+      </div>
 
-      <button
-        type="button"
-        className="skill-picker-more"
-        style={{ flex: 'none' }}
-        onClick={() => {
-          onClose();
-          navigate('/ecosystem');
-        }}
-      >
-        前往「生态」管理与添加 →
-      </button>
+      <div className="eco-pop-foot">
+        <div className="eco-pop-foot-left">
+          <span>{totalPicked > 0 ? `已启用 ${totalPicked} 项` : '按需拨动开关即刻生效'}</span>
+          {totalPicked > 0 ? (
+            <button type="button" className="eco-pop-clear" onClick={handleClearAll}>
+              清空
+            </button>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="eco-pop-manage"
+          onClick={() => {
+            onClose();
+            navigate('/ecosystem');
+          }}
+        >
+          管理生态 →
+        </button>
+      </div>
     </div>,
     document.body,
   );

@@ -236,18 +236,39 @@ export function AddMenuButton({
 }
 
 /** 输入框里显示已添加的数据源 */
-export function SourceChips({ sources, onRemove }: { sources: { id: string; name: string }[]; onRemove: (id: string) => void }) {
+export function SourceChips({
+  sources,
+  onRemove,
+  maxVisible = 2,
+}: {
+  sources: { id: string; name: string }[];
+  onRemove: (id: string) => void;
+  maxVisible?: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const overflow = sources.length > maxVisible;
+  const visible = expanded || !overflow ? sources : sources.slice(0, maxVisible);
   return (
     <>
-      {sources.map((s) => (
-        <span key={'d' + s.id} className="skill-chip source-chip">
+      {visible.map((s) => (
+        <span key={'d' + s.id} className="skill-chip source-chip" title={`数据源 · ${s.name}`}>
           <Icon name="database" />
-          <span className="chip-label" title={s.name}>数据源 · {s.name}</span>
+          <span className="chip-label">数据源 · {s.name}</span>
           <button type="button" aria-label={`移除数据源 ${s.name}`} onClick={() => onRemove(s.id)}>
             <Icon name="close" />
           </button>
         </span>
       ))}
+      {overflow ? (
+        <button
+          type="button"
+          className="chip-overflow-toggle"
+          title={expanded ? '收起多余数据源' : `查看全部 ${sources.length} 个数据源：${sources.slice(maxVisible).map((s) => s.name).join('、')}`}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? '收起' : `+${sources.length - maxVisible} 个`}
+        </button>
+      ) : null}
     </>
   );
 }

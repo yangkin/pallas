@@ -1111,6 +1111,8 @@ export const api = {
   liveWorkspaceLogsUrl: (appId: string) => `/api/apps/${enc(appId)}/live-workspace/logs/stream`,
 
   // ---- 生态级「应用 AI 助手」 ----
+  assistantAppStates: () =>
+    request<Record<string, { enabled: boolean; name: string; updatedAt: string | null }>>('/api/assistant/apps'),
   assistantPresets: () => request<import('./types').AssistantPreset[]>('/api/assistant-presets'),
   assistantPresetCreate: (body: import('./types').AssistantPresetInput) =>
     request<import('./types').AssistantPreset>('/api/assistant-presets', { method: 'POST', body }),

@@ -39,7 +39,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
   {
     id: 'ecosystem',
     title: '企业生态集成',
-    description: '飞书群机器人与多维表格、AGW 企业只读接口、私有知识库与 HTTP MCP',
+    description: '飞书群机器人与多维表格、AGW 企业只读接口、知识库 MCP 与应用 AI 助手',
     icon: 'globe',
   },
   {
@@ -95,6 +95,7 @@ export const HOT_SEARCH_TERMS: { label: string; query?: string; path?: string }[
   { label: '预检规范', path: '/help/hosting/preflight-skill' },
   { label: '飞书多维表格', path: '/help/ecosystem/feishu-integration' },
   { label: 'AGW 数据源', path: '/help/ecosystem/agw-datasources' },
+  { label: '应用 AI 助手', path: '/help/ecosystem/app-assistant' },
   { label: '资源配额', path: '/help/security/quotas-and-limits' },
 ];
 

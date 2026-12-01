@@ -196,5 +196,10 @@ class AppAssistantServiceTest extends IntegrationTest {
         JsonNode ast = c.ok(c.get("/api/apps/" + appId + "/assistant"));
         assertThat(ast.path("enabled").asBoolean()).isTrue();
         assertThat(ast.path("name").asText()).isEqualTo("Pallas 应用助手");
+
+        // 批量状态接口返回当前空间所有已配置应用状态（供「生态 → AI 助手」已有应用热开关列表使用）
+        JsonNode batch = c.ok(c.get("/api/assistant/apps"));
+        assertThat(batch.path(appId).path("enabled").asBoolean()).isTrue();
+        assertThat(batch.path(appId).path("name").asText()).isEqualTo("Pallas 应用助手");
     }
 }

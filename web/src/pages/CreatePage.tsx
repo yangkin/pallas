@@ -15,11 +15,11 @@ import { Pet } from '../components/Pet';
 import { TemplateIcon } from '../lib/templateIcons';
 import { Icon, kindIcon } from '../lib/icons';
 import { toast, useUi } from '../lib/store';
-import { AddMenuButton, SourceChips } from '../components/AddMenu';
+import { AddMenuButton } from '../components/AddMenu';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
-import { ModelModeButton, PolishButton, SkillChips, SkillPicker, mentionAt, useModelList } from '../components/ComposerPopovers';
-import { AssistantChip, EcosystemChips, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
+import { ModelModeButton, PolishButton, SkillPicker, mentionAt, useModelList } from '../components/ComposerPopovers';
+import { ComposerCapabilityTray, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
 import { Modal } from '../components/Modal';
 import { loadDraft, saveDraft } from '../lib/drafts';
 
@@ -187,7 +187,7 @@ export function CreatePage() {
   const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(null);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
-  const ecoBadgeCount = ecosystems.length + (assistantPick ? 1 : 0);
+  const ecoBadgeCount = ecosystems.length + f.sources.length + (assistantPick ? 1 : 0);
   // 默认不选类型：直接进对话，类型由模型在构建时判断；也可以手动指定一个类型作为提示
   const typeChosen = f.typeChosen;
   const setTypeChosen = (typeChosen: boolean) => f.set({ typeChosen });
@@ -569,19 +569,18 @@ export function CreatePage() {
             }
           }}
         />
-        {f.sources.length ? (
-          <div className="source-context" aria-label="新应用的数据源">
-            <span className="source-context-label"><Icon name="database" /> 应用数据源 <small>对话可直调 · 创建后持续可用</small></span>
-            <SourceChips sources={f.sources} onRemove={(id) => f.set({ sources: f.sources.filter((x) => x.id !== id) })} />
-          </div>
-        ) : null}
-        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length || assistantPick ? (
+        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length || f.sources.length || assistantPick ? (
           <div className="attachments">
-            {assistantPick ? (
-              <AssistantChip name={assistantPick.name} onRemove={() => setAssistantPick(null)} />
-            ) : null}
-            <EcosystemChips items={ecosystems} onRemove={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))} />
-            <SkillChips skills={f.skills} onRemove={(id) => f.set({ skills: f.skills.filter((x) => x.id !== id) })} />
+            <ComposerCapabilityTray
+              assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
+              sources={f.sources}
+              onRemoveSource={(id) => f.set({ sources: f.sources.filter((x) => x.id !== id) })}
+              ecosystems={ecosystems}
+              onRemoveEcosystem={(id) => setEcosystems((prev) => prev.filter((x) => x.id !== id))}
+              skills={f.skills}
+              onRemoveSkill={(id) => f.set({ skills: f.skills.filter((x) => x.id !== id) })}
+              maxCollapsed={3}
+            />
             <ComposerAttachmentList
               assets={f.attachments}
               pending={composer.pending}

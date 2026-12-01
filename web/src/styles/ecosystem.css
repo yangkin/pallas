@@ -701,3 +701,812 @@
   color: #64748b;
   line-height: 1.45;
 }
+
+/* 通用精致 Toggle 开关（固定像素尺寸，绝不被父级 flex 拉伸） */
+.eco-switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  min-width: 36px;
+  max-width: 36px;
+  height: 20px;
+  min-height: 20px;
+  max-height: 20px;
+  border-radius: 999px;
+  background: #d3dbe6;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  flex: 0 0 36px !important;
+  box-sizing: border-box;
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+.eco-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.eco-switch.on {
+  background: #165dff;
+  box-shadow: inset 0 0 0 1px rgba(22, 93, 255, 0.12);
+}
+.eco-switch.on::after {
+  transform: translateX(16px);
+}
+.eco-switch.is-sm {
+  width: 30px;
+  min-width: 30px;
+  max-width: 30px;
+  height: 17px;
+  min-height: 17px;
+  max-height: 17px;
+  flex: 0 0 30px !important;
+}
+.eco-switch.is-sm::after {
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+}
+.eco-switch.is-sm.on::after {
+  transform: translateX(13px);
+}
+.eco-switch:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* ==================== 独立高质感「生态」弹框（Kimi / Linear 风格，完全脱离 .skill-picker 污染） ==================== */
+.eco-popover {
+  position: fixed;
+  z-index: 460;
+  width: 372px;
+  max-height: 448px;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 16px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+  overflow: hidden;
+  animation: rise 0.14s ease;
+}
+.eco-pop-head {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+}
+.eco-pop-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: #f4f6f9;
+  border: 1px solid transparent;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.eco-pop-search:focus-within {
+  background: #ffffff;
+  border-color: #93b8ff;
+  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.1);
+}
+.eco-pop-search .icon {
+  width: 14px;
+  height: 14px;
+  color: #94a3b8;
+  flex: none;
+}
+.eco-pop-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 13px;
+  color: #0f172a;
+}
+.eco-pop-search input::placeholder {
+  color: #94a3b8;
+}
+.eco-pop-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.eco-pop-tab {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.eco-pop-tab:hover {
+  background: #f4f6f9;
+  color: #0f172a;
+}
+.eco-pop-tab.active {
+  background: #eff4ff;
+  border-color: #d3e2ff;
+  color: #165dff;
+  font-weight: 600;
+}
+
+/* 顶部内置单开关卡：应用 AI 助手 */
+.eco-pop-assistant {
+  margin: 10px 10px 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #e7eefb;
+  background: linear-gradient(135deg, #ffffff 0%, #f5f8ff 100%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  flex: none;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.eco-pop-assistant:hover {
+  border-color: #bdd3ff;
+  box-shadow: 0 4px 12px rgba(22, 93, 255, 0.06);
+}
+.eco-pop-assistant.is-on {
+  border-color: #a8c6ff;
+  background: linear-gradient(135deg, #f3f7ff 0%, #e9f1ff 100%);
+}
+.eco-pop-ai-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  background: linear-gradient(135deg, #165dff, #3b82f6);
+  color: #ffffff;
+  box-shadow: 0 3px 8px rgba(22, 93, 255, 0.24);
+}
+.eco-pop-ai-icon .icon {
+  width: 15px;
+  height: 15px;
+}
+.eco-pop-item-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.eco-pop-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.eco-pop-item-desc {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.eco-picker-cfg-btn {
+  border: 1px solid #c5d9ff;
+  background: #ffffff;
+  color: #165dff;
+  border-radius: 999px;
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.14s, border-color 0.14s;
+}
+.eco-picker-cfg-btn:hover {
+  background: #eff4ff;
+  border-color: #165dff;
+}
+
+/* 列表区 */
+.eco-pop-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 10px 8px;
+}
+.eco-pop-body::-webkit-scrollbar {
+  width: 5px;
+}
+.eco-pop-body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+.eco-pop-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  padding: 8px 6px 4px;
+  letter-spacing: 0.2px;
+}
+.eco-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.eco-pop-item:hover {
+  background: #f6f8fb;
+}
+.eco-pop-item.is-on {
+  background: #f2f7ff;
+}
+.eco-pop-item-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  background: #f1f5f9;
+  color: #475569;
+}
+.eco-pop-item-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+.eco-pop-item-icon.is-feishu {
+  background: #ecfdf5;
+  color: #059669;
+}
+.eco-pop-item-icon.is-mcp {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+.eco-pop-item-icon.is-source {
+  background: #eff6ff;
+  color: #165dff;
+}
+.eco-pop-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.6;
+}
+.eco-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid #f1f5f9;
+  background: #fafbfd;
+  flex: none;
+}
+.eco-pop-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.eco-pop-clear {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.eco-pop-clear:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+.eco-pop-manage {
+  border: 0;
+  background: transparent;
+  color: #165dff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.eco-pop-manage:hover {
+  text-decoration: underline;
+}
+
+/* 生态页 → AI 助手：内置能力主卡 + 已有应用热开关列表 + 折叠式高级模板 */
+.ast-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px 24px;
+  border-radius: 18px;
+  border: 1px solid #d5e3ff;
+  background: linear-gradient(135deg, #ffffff 0%, #f2f7ff 58%, #eaf2ff 100%);
+  box-shadow: 0 10px 30px rgba(22, 93, 255, 0.06);
+}
+.ast-hero-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+  flex: 1;
+}
+.ast-hero-orb {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: linear-gradient(135deg, #165dff, #3b82f6);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(22, 93, 255, 0.28);
+}
+.ast-hero-orb .icon {
+  width: 22px;
+  height: 22px;
+}
+.ast-hero-copy h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ast-hero-copy p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #475569;
+  max-width: 720px;
+}
+.ast-hero-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+.ast-hero-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid #d7e3fc;
+  color: #1e40af;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ast-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.ast-section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: #0f172a;
+}
+.ast-section-head small {
+  font-size: 12px;
+  color: #64748b;
+}
+.ast-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ast-app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid #eef0f4;
+  background: #fff;
+  transition: border-color 0.16s, box-shadow 0.16s;
+}
+.ast-app-row:hover {
+  border-color: #c5d9ff;
+  box-shadow: 0 6px 20px rgba(22, 93, 255, 0.06);
+}
+.ast-app-row.is-on {
+  border-color: #c2d6ff;
+  background: linear-gradient(90deg, #ffffff 0%, #f8fbff 100%);
+}
+.ast-app-info {
+  min-width: 0;
+  flex: 1;
+}
+.ast-app-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ast-app-title b {
+  font-size: 14px;
+  font-weight: 650;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+.ast-app-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ast-app-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.ast-advanced-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px dashed #d8e1ee;
+  background: #fafbfd;
+  color: #475569;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, color 0.16s;
+}
+.ast-advanced-bar:hover {
+  border-color: #93b8ff;
+  background: #f4f8ff;
+  color: #0f172a;
+}
+
+/* 重设计的助手配置弹窗（对齐 Plan 2A / Pallas 原生自绘控件质感） */
+.modal.eco-modal.ast-modal {
+  width: min(640px, calc(100vw - 32px));
+}
+.ast-modal-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.eco-field .zy-select.field {
+  height: 40px;
+  border-radius: 10px;
+  border-color: #e2e6ee;
+  font-size: 13px;
+}
+.ast-switch-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid #e5eaf2;
+  background: #f8fafc;
+  transition: border-color 0.18s, background 0.18s;
+}
+.ast-switch-banner.is-on {
+  border-color: #bcd3ff;
+  background: linear-gradient(135deg, #f3f7ff 0%, #eaf2ff 100%);
+}
+.ast-switch-banner b {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: #0f172a;
+}
+.ast-switch-banner small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.45;
+}
+.ast-cap-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.ast-cap-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid #e8edf5;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.ast-cap-card:hover {
+  border-color: #bcd3ff;
+}
+.ast-cap-card.is-on {
+  border-color: #b7d0ff;
+  background: #f7faff;
+}
+.ast-cap-card b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.ast-cap-card small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #64748b;
+}
+.ast-mcp-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ast-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.ast-mcp-pill:hover {
+  border-color: #93b8ff;
+  color: #165dff;
+}
+.ast-mcp-pill.is-on {
+  border-color: #165dff;
+  background: #eff4ff;
+  color: #165dff;
+  font-weight: 600;
+}
+.ast-mcp-pill .icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* ==================== Kimi 风格输入框单行能力胶囊栏 + 悬浮溢出管理面板 ==================== */
+.composer-caps-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  overflow: hidden;
+}
+.cap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 158px;
+  min-width: 0;
+  flex: 0 1 auto;
+  transition: border-color 0.14s, background 0.14s;
+}
+.cap-pill.is-assistant {
+  background: #eff5ff;
+  border-color: #c2d7ff;
+  color: #165dff;
+}
+.cap-pill.is-source {
+  background: #f0fdfa;
+  border-color: #b7ece1;
+  color: #0f766e;
+}
+.cap-pill.is-feishu {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+.cap-pill.is-mcp {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+}
+.cap-pill.is-skill {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #6d28d9;
+}
+.cap-pill .icon {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+.cap-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cap-pill-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  flex: 0 0 16px;
+  transition: opacity 0.14s, background 0.14s;
+}
+.cap-pill-x:hover {
+  opacity: 1;
+  background: rgba(15, 23, 42, 0.08);
+}
+.cap-pill-x .icon {
+  width: 10px;
+  height: 10px;
+}
+.chip-overflow-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 10px !important;
+  border-radius: 999px;
+  border: 1px solid #d5dfef;
+  background: #f4f7fb;
+  color: #3b5272 !important;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.chip-overflow-toggle:hover,
+.chip-overflow-toggle.is-open {
+  background: #e9f1ff;
+  border-color: #93b8ff;
+  color: #165dff !important;
+}
+
+/* 溢出管理浮层（点击 +N 弹出，完全不撑高输入框） */
+.cap-overflow-pop {
+  position: fixed;
+  z-index: 470;
+  width: 316px;
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  animation: rise 0.12s ease;
+}
+.cap-overflow-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.cap-overflow-list {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cap-overflow-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #1e293b;
+}
+.cap-overflow-row:hover {
+  background: #f6f8fb;
+}
+.cap-overflow-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: #f1f5f9;
+  color: #475569;
+}
+.cap-overflow-tag.is-assistant { background: #eff4ff; color: #165dff; }
+.cap-overflow-tag.is-source { background: #f0fdfa; color: #0f766e; }
+.cap-overflow-tag.is-feishu { background: #ecfdf5; color: #047857; }
+.cap-overflow-tag.is-mcp { background: #eef2ff; color: #3730a3; }
+.cap-overflow-tag.is-skill { background: #f5f3ff; color: #6d28d9; }
+.cap-overflow-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .ast-hero-card,
+  .ast-app-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .ast-modal-grid,
+  .ast-cap-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -243,6 +243,27 @@ public class AppAssistantConfigService {
         return loadAppConfig(appId).toMap();
     }
 
+    /** 批量返回当前工作空间下所有已配置/已开启 AI 助手的应用状态（供「生态 → AI 助手」已有应用热开关列表使用）。 */
+    public Map<String, Map<String, Object>> listWorkspaceAppStates(String ws) {
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        jdbc.sql("""
+                select aa.app_id, aa.enabled, aa.name, aa.updated_at
+                  from app_assistant aa
+                  join app a on a.id = aa.app_id
+                 where a.workspace_id = ? and a.deleted_at is null
+                """).params(ws).query((rs, i) -> {
+            String aid = rs.getString("app_id");
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("enabled", rs.getBoolean("enabled"));
+            String n = rs.getString("name");
+            item.put("name", (n == null || n.isBlank()) ? DEFAULT_NAME : n);
+            item.put("updatedAt", Db.iso(Db.ts(rs, "updated_at")));
+            out.put(aid, item);
+            return aid;
+        }).list();
+        return out;
+    }
+
     public Map<String, Object> upsertForOwner(String ws, String appId, JsonNode body) {
         AppRow app = requireApp(ws, appId);
         if (app.isSkill() || app.isScript()) {
