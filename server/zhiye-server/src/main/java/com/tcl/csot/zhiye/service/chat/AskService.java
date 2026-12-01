@@ -214,6 +214,20 @@ public class AskService {
     @org.springframework.context.annotation.Lazy
     private com.tcl.csot.zhiye.service.version.VersionService versionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.app.AppService appService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.task.TaskService taskService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.repository.TaskRepository taskRepo;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.app.Views appViews;
+
     public interface Sink {
         void event(String name, Object data) throws Exception;
     }
@@ -525,6 +539,17 @@ public class AskService {
                        java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext,
                        String modelRef, String billingType,
                        java.util.function.Consumer<Reply> done, Sink sink) {
+        answer(ws, content, skillAppIds, appId, history, type, assets, List.of(), sourceContext, modelRef, billingType, done, sink);
+    }
+
+    /**
+     * 工作台单入口自主调度器：结合完整对话历史与当前应用状态，自主决定直接回复、调只读/轻量工具、
+     * 建议新开应用、续跑/放弃中断任务，或直接在服务端内部启动代码修改任务（推 task_started，不绕前端二次发消息）。
+     */
+    public void answer(String ws, String content, List<String> skillAppIds, String appId,
+                       java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets,
+                       List<String> assetIds, String sourceContext, String modelRef, String billingType,
+                       java.util.function.Consumer<Reply> done, Sink sink) {
         boolean hasApp = appId != null && !appId.isBlank();
         boolean builtins = !skillRefs.builtinCatalog().isEmpty();
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
@@ -623,25 +648,101 @@ public class AskService {
                     }
                     return;
                 }
-                // 检查模型是否发起了 handoff_to_modify（排查完根因，正式交接给编码 Agent 修改源码）
+                // 工作台单入口主控动作：模型自主决定直接启动修改、继续中断任务或建议新开应用（全部在服务端闭环，绝不伪造用户消息）
                 if (hasApp) {
+                    boolean handledTerminalAction = false;
+                    java.util.List<JsonNode> deferredErrors = new ArrayList<>();
                     for (JsonNode call : toolCalls) {
-                        if ("handoff_to_modify".equals(call.path("function").path("name").asText(""))) {
-                            JsonNode hArgs = Json.obj();
-                            try { hArgs = Json.M.readTree(call.path("function").path("arguments").asText("{}")); } catch (Exception ignored) { }
-                            String summary = hArgs.path("summary").asText("已定位根因，正在转入代码修改…").trim();
+                        String fnName = call.path("function").path("name").asText("");
+                        JsonNode hArgs = Json.obj();
+                        try { hArgs = Json.M.readTree(call.path("function").path("arguments").asText("{}")); } catch (Exception ignored) { }
+
+                        if ("start_modify".equals(fnName) || "handoff_to_modify".equals(fnName)) {
+                            String summary = hArgs.path("summary").asText("收到，正在为你修改应用。").trim();
                             String instruction = hArgs.path("instruction").asText("").trim();
                             if (!instruction.isEmpty()) {
-                                if (answer.length() == 0 && !summary.isEmpty()) {
-                                    answer.append(summary);
-                                    emit(sink, "delta", Json.obj().put("text", summary));
+                                if (appService != null) {
+                                    try {
+                                        Map<String, Object> taskView = appService.startAutonomousModify(
+                                                ws, appId, instruction, summary, c, assetIds, skillAppIds, modelRef, billingType);
+                                        if (answer.length() == 0 && !summary.isEmpty()) {
+                                            answer.append(summary);
+                                            emit(sink, "delta", Json.obj().put("text", summary));
+                                        }
+                                        done.accept(new Reply(answer.toString(), thinking.toString()));
+                                        emit(sink, "task_started", taskView);
+                                        emit(sink, "done", Json.obj());
+                                        return;
+                                    } catch (ApiException e) {
+                                        deferredErrors.add(Json.obj().put("id", call.path("id").asText(""))
+                                                .put("content", "暂时无法启动代码修改：" + e.getMessage()));
+                                        handledTerminalAction = true;
+                                        continue;
+                                    }
+                                } else {
+                                    if (answer.length() == 0 && !summary.isEmpty()) {
+                                        answer.append(summary);
+                                        emit(sink, "delta", Json.obj().put("text", summary));
+                                    }
+                                    emit(sink, "handoff", Json.obj().put("summary", summary).put("instruction", instruction));
+                                    done.accept(new Reply(answer.toString(), thinking.toString()));
+                                    emit(sink, "done", Json.obj());
+                                    return;
                                 }
-                                emit(sink, "handoff", Json.obj().put("summary", summary).put("instruction", instruction));
+                            }
+                        } else if ("suggest_new_app".equals(fnName)) {
+                            String reason = hArgs.path("reason").asText("这个想法和当前应用主题不同，建议新开一个独立应用来做。").trim();
+                            String nextPrompt = hArgs.path("prompt").asText(c).trim();
+                            if (nextPrompt.isEmpty()) nextPrompt = c;
+                            if (answer.length() == 0) {
+                                String replyText = reason + "\n\n你可以直接点下方确认「新开一个应用」，或选择「就在当前应用里做」。";
+                                answer.append(replyText);
+                                emit(sink, "delta", Json.obj().put("text", replyText));
+                            }
+                            done.accept(new Reply(answer.toString(), thinking.toString()));
+                            emit(sink, "suggest_new_app", Json.obj().put("prompt", nextPrompt).put("reason", reason));
+                            emit(sink, "done", Json.obj());
+                            return;
+                        } else if ("resume_stopped_task".equals(fnName) && taskService != null && appViews != null) {
+                            var stopped = latestStoppedTask(appId);
+                            if (stopped == null) {
+                                deferredErrors.add(Json.obj().put("id", call.path("id").asText(""))
+                                        .put("content", "当前没有可继续的已停止或失败任务。"));
+                                handledTerminalAction = true;
+                                continue;
+                            }
+                            try {
+                                String extra = hArgs.path("extraNote").asText("").trim();
+                                var resumed = "CANCELLED".equals(stopped.status())
+                                        ? taskService.resume(ws, stopped.id(), extra.isEmpty() ? null : extra, null)
+                                        : taskService.retry(ws, stopped.id(), null);
+                                String msgText = extra.isEmpty() ? "好的，已继续刚才未完成的修改任务。" : "好的，已带着你的补充继续刚才的修改任务。";
+                                if (answer.length() == 0) {
+                                    answer.append(msgText);
+                                    emit(sink, "delta", Json.obj().put("text", msgText));
+                                }
                                 done.accept(new Reply(answer.toString(), thinking.toString()));
+                                emit(sink, "task_started", appViews.task(resumed));
                                 emit(sink, "done", Json.obj());
                                 return;
+                            } catch (ApiException e) {
+                                deferredErrors.add(Json.obj().put("id", call.path("id").asText(""))
+                                        .put("content", "无法继续该任务：" + e.getMessage()));
+                                handledTerminalAction = true;
+                                continue;
                             }
                         }
+                    }
+                    if (handledTerminalAction && deferredErrors.size() == toolCalls.size()) {
+                        normalizeToolCalls(toolCalls);
+                        ObjectNode assistant = msgs.addObject().put("role", "assistant");
+                        if (text.length() > 0) assistant.put("content", text.toString()); else assistant.putNull("content");
+                        if (roundThinking.length() > 0) assistant.put("reasoning_content", roundThinking.toString());
+                        assistant.set("tool_calls", toolCalls);
+                        for (JsonNode de : deferredErrors) {
+                            msgs.addObject().put("role", "tool").put("tool_call_id", de.path("id").asText("")).put("content", de.path("content").asText(""));
+                        }
+                        continue;
                     }
                 }
                 // 把 assistant 的 tool_calls（及 thinking 模型的 reasoning_content）原样放回历史，再追加每个工具结果
@@ -730,7 +831,19 @@ public class AskService {
         }
     }
 
-    /** 应用概况 + 当前版本的文件清单（大文件截断），让模型能回答「这个应用是怎么做的」 */
+    /** 查找当前应用最近一条可继续/可重试且未被放弃的中断或失败写任务。 */
+    private com.tcl.csot.zhiye.entity.TaskRow latestStoppedTask(String appId) {
+        if (taskRepo == null || appId == null || appId.isBlank()) return null;
+        var last = taskRepo.latestForApp(appId).orElse(null);
+        if (last == null) return null;
+        if (last.result() != null && last.result().path("discarded").asBoolean(false)) return null;
+        if (!"modify".equals(last.type()) && !"generate".equals(last.type())) return null;
+        if ("CANCELLED".equals(last.status()) && taskRepo.checkpoint(last.id()).isPresent()) return last;
+        if ("FAILED".equals(last.status())) return last;
+        return null;
+    }
+
+    /** 应用概况 + 当前版本的文件清单（大文件截断），让模型能回答「这个应用是怎么做的」并自主调度所有工作台动作 */
     String appContext(String ws, String appId) {
         if (appId == null || appId.isBlank()) return "";
         var app = apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null).orElse(null);
@@ -738,11 +851,30 @@ public class AskService {
         StringBuilder out = new StringBuilder();
         out.append("\n【当前应用】名称：").append(app.name()).append("；类型：").append(app.type())
                 .append("；形态：").append(app.projectKind())
-                .append("。\n【角色边界（红线，必须遵守）】你当前处于工作台只读问答与调度通道，你本身没有任何修改源码、运行构建或生成新版本的能力：\n")
-                .append("1. 严禁在未调用工具的情况下口头声称「已改完代码 / 已更新页面 / verify_app 已通过 / 已生成新版本 / 已改名 / 已恢复版本」——这属于严重幻觉！\n")
-                .append("2. 改名、查历史版本、回退版本必须真实调用 rename_app / list_versions / restore_version 工具执行。\n")
-                .append("3. 当用户刚对整体风格/形态提出宽泛意见（如觉得太像工作台、想更像看板或业务系统）尚未确认具体改版结构时，先给出 1～2 套简明方案和 [[next]] 快捷确认项请用户拍板，暂不调用 handoff_to_modify。\n")
-                .append("4. 一旦用户已经确认了你上一轮提出的某个方案或选项（例如回复「A」「B」「方案一」「选第二个」「对」「行」），或要求你立即修改代码，必须调用 handoff_to_modify 工具把精确改动要点交接给编码 Agent 执行（不要用文字假装已改完）！");
+                .append("。\n【工作台主控调度规则（单入口自主决策，必须严格遵守）】\n")
+                .append("你是工作台唯一主控助手，负责结合完整多轮对话历史，自主判断用户的每句话该「直接对话」「调用轻量工具」还是「调用 start_modify 启动编码修改」。你本身没有写源码或跑构建的能力，所有写动作必须通过工具执行：\n")
+                .append("1. **立即启动代码修改（调用 start_modify）**：\n")
+                .append("   - 用户给出明确、具体可执行的改动要求（改样式/颜色/布局/文案、加具体按钮或字段、修明确 bug、按所附参考图/文件改造，含委婉但具体的请求如「能不能把顶栏改成深蓝渐变、加个打印按钮？」）；\n")
+                .append("   - 或用户已明确确认你上一轮给出的某个方案/选项（如回复「A」「B」「方案一」「选第二个」「对」「行，按这个改」）。\n")
+                .append("   - 改动范围清晰时直接调用 start_modify（不必拖延）；需要定位文件再精准改造时先读 1～2 个关键文件再调用 start_modify。\n")
+                .append("2. **先对话沟通对齐（绝不要调用 start_modify）**：\n")
+                .append("   - 用户正在**澄清、纠正或补充回答你上一轮的确认问题**（例如你刚问「是不是指第 ① 步那个输入框？」，用户回「我说的是只读 SQL 查询那个」）——先准确理解用户指的对象、说明现况并给出简洁改造方案请用户确认，绝不要不等确认就直接改代码；\n")
+                .append("   - 用户刚对整体形态/风格提出宽泛评价尚未明确具体页面结构（如「看起来太像工作台，想要更像看板或系统」）；\n")
+                .append("   - 纯提问、排查原因、对比优缺点、评估建议、闲聊打招呼、或明确要求「先别改代码 / 只查一下」。\n")
+                .append("3. **轻量工作台与生态操作（调用对应专用工具，不要调用 start_modify）**：\n")
+                .append("   - 改名 → rename_app；查历史版本 → list_versions；回退/恢复版本 → restore_version；\n")
+                .append("   - 查数据源/飞书/MCP → source_query / bitable_list / mcp_call；\n")
+                .append("   - 提出与当前应用完全无关的全新应用 → suggest_new_app；\n")
+                .append("   - 要求继续或放弃刚才停止的任务 → resume_stopped_task / discard_stopped_task。\n")
+                .append("4. **严禁幻觉（红线）**：未调用 start_modify 绝不能声称「已改完代码 / 已更新页面 / verify_app 通过 / 已生成新版本」；未调用 rename_app / restore_version 绝不能声称「已改名 / 已恢复版本」；未调用 discard_stopped_task / resume_stopped_task 绝不能口头声称「已放弃任务 / 已继续任务」，必须真实调用工具执行！");
+        var stopped = latestStoppedTask(app.id());
+        if (stopped != null) {
+            String prevReq = stopped.input() == null ? "" : cap(stopped.input().path("content").asText("").replaceAll("\\s+", " "), 120);
+            out.append("\n【待处理中断任务】taskId=").append(stopped.id())
+                    .append("（状态：").append("CANCELLED".equals(stopped.status()) ? "已停止且保留进度" : "上次失败可重试")
+                    .append(prevReq.isEmpty() ? "" : "，上次要求：" + prevReq)
+                    .append("）。若用户说继续/接着做**必须调用** resume_stopped_task；若说放弃/算了/不要做了**必须调用** discard_stopped_task（否则界面上的停止卡片不会关闭！）；若提了全新具体改动则直接调用 start_modify。");
+        }
         if (dataSources != null) out.append(dataSources.summary(app.id()));
         if (cloud != null && cloud.enabled(app.id())) out.append("；已启用云服务（可用 cloud_data 工具看表结构和数据）");
         if (app.currentVersionId() == null) {
@@ -899,10 +1031,24 @@ public class AskService {
             ObjectNode p5 = Json.obj();
             tools.add(tool("service_logs", "查看全栈/单体应用的运行状态、脱敏环境变量键名、PG 表结构与最近运行日志（只读）", p5, null));
         }
-        ObjectNode p6 = Json.obj();
-        p6.putObject("summary").put("type", "string").put("description", "给用户看的一两句排查结论，例如「已定位到是列表接口缺少状态过滤导致，正在为你修复。」");
-        p6.putObject("instruction").put("type", "string").put("description", "带精确文件路径、根因和修改要点的指令，将直接交给编码 Agent 执行修改");
-        tools.add(tool("handoff_to_modify", "将代码修改正式交接给编码 Agent 执行（因为你本身不能改源码）。当用户已确认你上一轮给出的选项/方案（如回复 A/B/方案一/对）或明确要求修改/修复代码时，必须调用此工具，严禁口头假装已改完；纯咨询问答或用户刚提出宽泛方向尚未对齐方案时不要调用", p6, "instruction"));
+        ObjectNode pStart = Json.obj();
+        pStart.putObject("summary").put("type", "string").put("description", "给用户看的一句简洁中文说明（10～35 字，如「收到，将顶部标题栏改为深蓝渐变并添加打印按钮。」），同时作为新版本标题");
+        pStart.putObject("instruction").put("type", "string").put("description", "交给编码 Agent 执行的完整清晰修改指令（包含涉及文件、视觉/交互要求与约束）");
+        tools.add(tool("start_modify", "立即启动编码 Agent 执行代码修改任务（服务端直接执行，不产生额外用户气泡）。仅当用户提出明确具体的修改需求，或已确认你上一轮给出的选项/方案（如回复 A/B/方案一/对）时调用；用户正在澄清误解、提宽泛形态意见、对比评估或纯提问时绝不要调用", pStart, "instruction"));
+
+        boolean isSkillApp = apps.findById(appId).map(a -> a.isSkill()).orElse(false);
+        if (!isSkillApp) {
+            ObjectNode pNew = Json.obj();
+            pNew.putObject("reason").put("type", "string").put("description", "简短说明为什么建议新开独立应用（1 句话）");
+            pNew.putObject("prompt").put("type", "string").put("description", "用户想做的新应用完整需求");
+            tools.add(tool("suggest_new_app", "仅当用户要做一个与当前应用主题完全无关的全新独立应用/网站时调用，弹出确认卡片让用户选择新开还是留在当前应用", pNew, "prompt"));
+        }
+        if (latestStoppedTask(appId) != null) {
+            ObjectNode pRes = Json.obj();
+            pRes.putObject("extraNote").put("type", "string").put("description", "可选：用户附带的补充修改要求");
+            tools.add(tool("resume_stopped_task", "仅当用户明确要求继续/接着做刚才已停止或失败的修改任务时调用", pRes, null));
+            tools.add(tool("discard_stopped_task", "仅当用户明确表示放弃/算了/不要刚才已停止或失败的任务进度时调用", Json.obj(), null));
+        }
         return tools;
     }
 
@@ -929,6 +1075,7 @@ public class AskService {
                 case "rename_app" -> renameAppTool(ws, appId, args.path("name").asText(""), sink);
                 case "list_versions" -> listVersionsTool(ws, appId);
                 case "restore_version" -> restoreVersionTool(ws, appId, args.path("versionNumber").asInt(0), sink);
+                case "discard_stopped_task" -> discardStoppedTaskTool(ws, appId, sink);
                 case "list_files" -> listTool(appId, commit, args.path("prefix").asText(""));
                 case "read_file" -> readTool(appId, commit, args.path("path").asText(""),
                         args.path("offset").asInt(0), args.path("limit").asInt(0));
@@ -1059,6 +1206,19 @@ public class AskService {
             };
         } catch (Exception e) {
             return "工具执行失败：" + e.getMessage();
+        }
+    }
+
+    private String discardStoppedTaskTool(String ws, String appId, Sink sink) {
+        if (taskService == null) return "当前环境暂不支持放弃任务操作。";
+        var stopped = latestStoppedTask(appId);
+        if (stopped == null) return "当前没有待处理的已停止或失败任务。";
+        try {
+            taskService.discard(ws, stopped.id());
+            emit(sink, "task_discarded", Json.obj().put("taskId", stopped.id()));
+            return "已放弃未完成的任务进度（当前稳定版本不受影响）。";
+        } catch (ApiException e) {
+            return "放弃任务失败：" + e.getMessage();
         }
     }
 

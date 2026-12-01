@@ -111,16 +111,18 @@ public class AskController {
         // 消息里附带的素材：图片走视觉、文档提取文本，问答时能读
         java.util.List<String> assetIds = AskService.assetIds(body);
         java.util.List<AskAttachments.Attached> attached = attachments.load(ws, assetIds);
-        if (app != null) messages.insert(app, "user", c, null, null, "ok", assetIds.isEmpty() ? null : assetIds);
+        if (app != null) messages.insert(app, "user", c, null, null, "ok",
+                assetIds.isEmpty() ? null : assetIds, skillIds.isEmpty() ? null : skillIds);
         final String appForSave = app;
         final java.util.List<JsonNode> hist = java.util.List.copyOf(history);
+        final java.util.List<String> savedAssetIds = java.util.List.copyOf(assetIds);
         final String modelRef = body.path("model").asText("");
         final String billingType = body.path("billingType").asText("");
         SseEmitter emitter = new SseEmitter(0L);
         Threads.start("ask", () -> {
             try {
-                // appId 非空时走只读工具循环（模型可按需读代码），否则一次普通回答
-                ask.answer(ws, c, skillIds, appForSave, hist, null, attached, "", modelRef, billingType,
+                // appId 非空时进入工作台单入口自主调度器（可对话、读代码、改名/回退、服务端直接起修改任务）
+                ask.answer(ws, c, skillIds, appForSave, hist, null, attached, savedAssetIds, "", modelRef, billingType,
                         (reply) -> {
                             if (appForSave != null) messages.insert(appForSave, "assistant", reply.content(), null, null, "ok");
                         },

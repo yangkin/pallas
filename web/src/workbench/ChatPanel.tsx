@@ -16,7 +16,6 @@ import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
 import { MAX_SKILLS, ModelModeButton, SkillChips, SkillPicker, billingOf, mentionAt, useModelList, useMySkills } from '../components/ComposerPopovers';
 import { EcosystemChips, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { styleFor } from '../components/Thumbnail';
-import { isQuestion, quickRoute } from '../pages/CreatePage';
 import { PlanCard } from './PlanCard';
 import { TaskCard } from './TaskCard';
 import { Timeline } from './Timeline';
@@ -54,14 +53,7 @@ interface Props {
   previewVisible?: boolean;
 }
 
-/** 可能是「另做一个应用」的说法；命中后由模型判断（加页面、加模块仍算修改） */
-const NEW_APP_HINT = /(再|另外|另|重新|新)(帮我)?(做|写|建|开发|搭|搞)(一个|一套|个)|(做|写|开发|搭建?|建)(一个|一套|个)[^，。,.]{0,12}(网站|系统|应用|平台|小程序|app|APP|工具)/;
-
-/** 当存在可恢复/可重试的已停止或失败任务时，用户明确说放弃/取消直接放弃，不误触发新的编码任务 */
-const DISCARD_TASK_RE =
-  /^(放弃|算了|不要做|不做|先不做|别做|取消|丢弃|关闭)(这个|那个|刚才的?|上个|上一轮|当前)?(任务|修改|生成)?(吧|了)?[。！!～~]*$/;
-
-/** 当存在可恢复的已停止任务时，用户明确说「继续 / 接着做（可附带补充）」直接走 resume */
+/** 当首次生成已停止且处于 stopped 阶段时，用户说「继续 / 接着做（可附带补充）」直接走 resume */
 const RESUME_TASK_RE =
   /^(继续|接着做|继续做|恢复)(这个|那个|刚才的?|上个|上一轮|当前)?(任务|修改|生成)?(吧)?(?:[，,。.:：\s]+([\s\S]+))?$/;
 
@@ -572,75 +564,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       }
       return;
     }
-    // 只是一句问题：直接回答，不改代码、不建任务（工作台里也可以聊天）
+    // 工作台单入口纯模型自主调度：除明确点选预览元素或显式按钮触发的 forceModify 外，
+    // 所有自然语言消息统一携带完整对话历史进入主控模型，由模型自主决定回复、查代码、改名/回退、建议新开应用，或在服务端直接拉起修改任务
     const ctxForRoute = useChat.getState().elementContext;
     const hasElement = !!ctxForRoute && ctxForRoute.appId === app.id;
-    // 若当前存在可恢复/可重试的已停止或失败任务，用户明确输入「放弃/继续」直接执行，不误触发新的编码任务
-    const pendingStopped =
-      !forceModify &&
-      !hasElement &&
-      stream.taskId &&
-      stream.task &&
-      !stream.task.discarded &&
-      ((stream.task.status === 'CANCELLED' && stream.task.resumable) || (stream.task.status === 'FAILED' && stream.task.retryable))
-        ? stream.task
-        : null;
-    if (pendingStopped && DISCARD_TASK_RE.test(content)) {
-      setSending(true);
-      setError('');
-      try {
-        await api.discardTask(pendingStopped.id);
-        setDraft('');
-        onDismissTask?.(pendingStopped.id);
-        toast('已放弃未完成的任务，随时可以开始新需求。');
-      } catch (err) {
-        setError(errorMessage(err));
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
-    if (pendingStopped && pendingStopped.status === 'CANCELLED' && pendingStopped.resumable && !otherBusy) {
-      const rm = RESUME_TASK_RE.exec(content);
-      if (rm) {
-        const extra = (rm[5] ?? '').trim();
-        setSending(true);
-        setError('');
-        try {
-          const next = await api.resumeTask(pendingStopped.id, extra || undefined);
-          setDraft('');
-          onTaskStarted(next);
-          toast(extra ? '已带着你的补充继续刚才的任务。' : '好的，继续完成刚才的任务。');
-        } catch (err) {
-          setError(errorMessage(err));
-        } finally {
-          setSending(false);
-        }
-        return;
-      }
-    }
-    let route: ReturnType<typeof quickRoute> | 'new' = forceModify ? 'modify' : quickRoute(content, hasElement);
-    // 「再做一个 / 写一个 xx 网站」这类，快速规则会当成修改；交给模型判断是不是另一个应用
-    if (route === 'modify' && !forceModify && !hasElement && skill === false && NEW_APP_HINT.test(content)) route = 'model';
-    if (route === 'model') {
-      setSending(true);
-      route = await api
-        .intent(content, hasElement, skill ? undefined : { name: app.name, prompt: app.prompt })
-        .then((r) => r.intent)
-        .catch(() => (isQuestion(content) ? 'ask' : 'modify'));
-      setSending(false);
-    }
-    if (route === 'new') {
-      setNewApp(content);
-      return;
-    }
-    if (route === 'ask') {
+    if (!forceModify && !hasElement) {
       const askContent = appendEcosystemContext(content, ecosystems);
       setSending(true);
       setError('');
       setDraft('');
       setAsking({ q: askContent, a: '', thinking: '', planUpdating: false });
-      // 带上本应用已有的对话，追问才有上下文：只留 user/assistant、非空、非失败，最近 24 条交服务端合并归一化为 12 轮
+      // 带上本应用已有的对话，追问、澄清与方案确认才有完整上下文：最近 24 条交服务端合并归一化为 12 轮
       // 首条用户消息是应用最初需求（界面上已单独展示），不再重复喂给模型
       const history = (messages ?? [])
         .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
@@ -648,6 +582,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         .slice(-24)
         .map((m) => ({ role: m.role, content: m.content.slice(0, m.content.includes('[[file:') ? 40000 : 2000) }));
       let handoffReq: { summary?: string; instruction: string } | null = null;
+      let startedTask: Task | null = null;
       const ctrl = new AbortController();
       askAbortRef.current = ctrl;
       try {
@@ -672,6 +607,19 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             if (upd.action === 'rename' && upd.name) toast(`已将应用改名为「${upd.name}」。`);
             else if (upd.action === 'restore') toast(`已恢复到 V${upd.restoredFrom ?? ''}，预览已同步更新。`);
           },
+          {
+            onTaskStarted: (t) => {
+              startedTask = t;
+              onTaskStarted(t);
+            },
+            onTaskDiscarded: (tid) => {
+              onDismissTask?.(tid);
+              toast('已放弃未完成的任务进度。');
+            },
+            onSuggestNewApp: (s) => {
+              setNewApp(s.prompt || content);
+            },
+          },
         );
         setEcosystems([]);
         useChat.getState().setSkills([]);
@@ -691,7 +639,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setAsking(null);
         setSending(false);
       }
-      if (handoffReq && !otherBusy) {
+      if (!startedTask && handoffReq && !otherBusy) {
         const picked = handoffReq as { summary?: string; instruction: string };
         toast(picked.summary || '已确认方案，自动转入代码修改。');
         setSending(true);

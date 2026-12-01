@@ -232,6 +232,8 @@ async function askStream(
     onPlanUpdating?: () => void;
     onPlanUpdated?: (app: AppDetail) => void;
     onTaskStarted?: (task: Task) => void;
+    onTaskDiscarded?: (taskId: string) => void;
+    onSuggestNewApp?: (s: { prompt: string; reason?: string }) => void;
     onAppUpdated?: (info: { action?: string; appId?: string; name?: string; restoredFrom?: number; newVersionNumber?: number }) => void;
     onHandoff?: (h: { summary?: string; instruction: string }) => void;
   },
@@ -270,6 +272,7 @@ async function askStream(
         if (!raw) continue;
         let data: {
           text?: string; message?: string; summary?: string; instruction?: string;
+          taskId?: string; prompt?: string; reason?: string;
           action?: string; appId?: string; name?: string; restoredFrom?: number; newVersionNumber?: number;
         } & Partial<AppDetail> & Partial<Task> = {};
         try { data = JSON.parse(raw); } catch { continue; }
@@ -278,6 +281,8 @@ async function askStream(
         else if (event === 'plan_updating') handlers?.onPlanUpdating?.();
         else if (event === 'plan_updated' && data.id) handlers?.onPlanUpdated?.(data as AppDetail);
         else if (event === 'task_started' && data.id) handlers?.onTaskStarted?.(data as Task);
+        else if (event === 'task_discarded' && data.taskId) handlers?.onTaskDiscarded?.(data.taskId);
+        else if (event === 'suggest_new_app' && data.prompt) handlers?.onSuggestNewApp?.({ prompt: data.prompt, reason: data.reason });
         else if (event === 'app_updated') handlers?.onAppUpdated?.(data);
         else if (event === 'handoff' && data.instruction) handlers?.onHandoff?.({ summary: data.summary, instruction: data.instruction });
         else if (event === 'done') finished = true;
@@ -340,7 +345,21 @@ export const api = {
     onThinking?: (text: string) => void,
     onHandoff?: (h: { summary?: string; instruction: string }) => void,
     onAppUpdated?: (info: { action?: string; appId?: string; name?: string; restoredFrom?: number; newVersionNumber?: number }) => void,
-  ) => askStream('/api/chat/ask', input, onDelta, signal, onThinking || onHandoff || onAppUpdated ? { onThinking, onHandoff, onAppUpdated } : undefined),
+    extra?: {
+      onTaskStarted?: (task: Task) => void;
+      onTaskDiscarded?: (taskId: string) => void;
+      onSuggestNewApp?: (s: { prompt: string; reason?: string }) => void;
+    },
+  ) =>
+    askStream(
+      '/api/chat/ask',
+      input,
+      onDelta,
+      signal,
+      onThinking || onHandoff || onAppUpdated || extra
+        ? { onThinking, onHandoff, onAppUpdated, ...extra }
+        : undefined,
+    ),
   askConversation: (
     id: string,
     input: {

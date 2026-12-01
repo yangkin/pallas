@@ -525,6 +525,54 @@ public class AppService {
         return r;
     }
 
+    /**
+     * 工作台单入口主控模型自主拉起代码修改任务（由 AskService.start_modify 在服务端内部直接调用）：
+     * 用户的真实消息已由 AskController 落库，这里绝不伪造新的 user 气泡，直接携带完整附件、技能、模型配置与简洁摘要启动 modify 任务。
+     */
+    public Map<String, Object> startAutonomousModify(String ws, String appId,
+                                                     String instruction, String summary, String rawUserContent,
+                                                     List<String> assetIds, List<String> skillAppIds,
+                                                     String modelRef, String billingType) {
+        AppRow app = require(ws, appId);
+        String clean = instruction == null ? "" : instruction.trim();
+        if (clean.isEmpty()) throw ApiException.validation("修改指令不能为空");
+        if (clean.length() > 12000) clean = clean.substring(0, 12000);
+        if (tasks.activeForApp(app.id()).isPresent()) throw ApiException.busy();
+        if (app.currentVersionId() == null) throw ApiException.conflict("INVALID_PHASE", "应用还没有生成完成，暂时不能修改");
+        VersionRow base = versions.find(app.currentVersionId()).orElseThrow();
+        ObjectNode input = Json.obj();
+        String finalInstruction = clean;
+        if (rawUserContent != null && rawUserContent.contains("【已选生态能力") && !clean.contains("【已选生态能力")) {
+            int idx = rawUserContent.indexOf("【已选生态能力");
+            finalInstruction = clean + "\n\n" + rawUserContent.substring(idx).trim();
+        }
+        input.put("content", finalInstruction);
+        input.put("handoff", true);
+        String display = summary == null ? "" : summary.trim();
+        if (display.isEmpty() && rawUserContent != null) {
+            display = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(rawUserContent).trim();
+        }
+        if (!display.isEmpty()) input.put("displayTitle", display);
+        drafts.find(app.id()).ifPresent(d -> input.set("draftPatches", d.patches()));
+        List<String> msgAssets = validAssets(ws, assetIds);
+        List<String> msgSkills = skillAppIds == null || skillAppIds.isEmpty() ? List.of()
+                : skillRefs.validate(ws, Json.M.valueToTree(skillAppIds));
+        if (modelRef != null && !modelRef.isBlank() && Catalog.validModel(modelRef)) {
+            input.put("model", modelRef);
+        }
+        String billing = com.tcl.csot.zhiye.service.llm.LlmRouter.normalizeBilling(billingType);
+        if (billing != null) input.put("modelBilling", billing);
+        if (!msgAssets.isEmpty()) input.set("assetIds", Json.M.valueToTree(msgAssets));
+        if (!msgSkills.isEmpty()) input.set("skillAppIds", Json.M.valueToTree(msgSkills));
+        taskService.discardPendingStoppedCheckpoints(app.id());
+        TaskRow t = taskService.create(ws, app.id(), "modify", base.id(), input, null, 1, null);
+        if (memories != null && rawUserContent != null && !rawUserContent.isBlank()) {
+            memories.learnFromPrompt(ws, rawUserContent);
+        }
+        apps.touch(app.id());
+        return views.task(t);
+    }
+
     /** 素材必须属于当前工作空间 */
     List<String> validAssets(String ws, List<String> ids) {
         List<String> out = new ArrayList<>();
