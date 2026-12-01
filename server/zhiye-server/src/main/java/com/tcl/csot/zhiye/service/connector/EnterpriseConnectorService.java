@@ -153,7 +153,7 @@ public class EnterpriseConnectorService {
             sb.append("""
                     - **单体全栈后端调用方式（平台在预览与线上运行态已自动注入 `ZHIYE_CONNECTOR_API`、`ZHIYE_CONNECTOR_TOKEN` 及默认 `ZHIYE_FEISHU_BOT_ID`，无需用户在环境变量面板手动配置）**：
                       - 发飞书卡片：`POST ${ZHIYE_CONNECTOR_API}/feishu/send-card`，Header `Authorization: Bearer ${ZHIYE_CONNECTOR_TOKEN}`，Body `{ connectorId, title, content, templateColor: "blue"|"green"|"orange"|"red", fields: [{label, value}] }`（不需要 `groupId` / `FEISHU_GROUP_ID`；离线沙箱 `test_endpoint` 不注入该变量属正常，运行态与线上托管均会自动注入）
-                      - 飞书多维表格 CRUD：`POST ${ZHIYE_CONNECTOR_API}/bitable/list`（返回 `{ ok, total, items, data }`）、`.../bitable/create`（Body `{ connectorId, fields }`，返回 `{ ok, record_id, fields, data }`）、`.../bitable/update`（Body `{ connectorId, recordId, fields }`，返回 `{ ok, record_id, fields, data }`）
+                      - 飞书多维表格 CRUD：`POST ${ZHIYE_CONNECTOR_API}/bitable/list`（Body `{ connectorId, pageSize, pageToken }`，pageSize 最大 100；返回 `{ ok, total, items, data }`，翻页看 `data.has_more` / `data.page_token`）、`.../bitable/create`（Body `{ connectorId, fields }`，返回 `{ ok, record_id, fields, data }`）、`.../bitable/update`（Body `{ connectorId, recordId, fields }`，返回 `{ ok, record_id, fields, data }`）
                       - 查企业员工目录：`POST ${ZHIYE_CONNECTOR_API}/org/employees`（`{ q }`）
                     """);
         } else {
@@ -167,7 +167,7 @@ public class EnterpriseConnectorService {
             sb.append("""
                     - **云函数（`functions/*.ts`）调用方式（Deno 宿主已原生注入，适合多表事务或服务端校验后发卡）**：
                       - `await ctx.feishu.sendCard({ connectorId, title, content, templateColor, fields })`
-                      - `await ctx.bitable.list(connectorId)` / `await ctx.bitable.create(connectorId, fields)` / `await ctx.bitable.update(connectorId, recordId, fields)`
+                      - `await ctx.bitable.list(connectorId, { pageSize, pageToken })`（pageSize 最大 100；返回的 `data.has_more` 为 true 时把 `data.page_token` 传回继续翻页）/ `await ctx.bitable.create(connectorId, fields)` / `await ctx.bitable.update(connectorId, recordId, fields)`
                       - `await ctx.org.searchEmployees(q)`
                     """);
         }
@@ -596,7 +596,7 @@ public class EnterpriseConnectorService {
             String chatId = conn.config().path("defaultChatId").asText("").trim();
             if (chatId.isEmpty()) throw ApiException.validation("飞书应用连接器未配置 defaultChatId");
             String url = apiBase + "/open-apis/im/v1/messages?receive_id_type=chat_id";
-            validateOutboundUrl(url, conn.config());
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
             Map<String, Object> body = Map.of(
                     "receive_id", chatId,
                     "msg_type", "interactive",
@@ -678,7 +678,7 @@ public class EnterpriseConnectorService {
         if (cached != null && cached.expiresAt().isAfter(Instant.now())) return cached.token();
         String url = apiBase + "/open-apis/wiki/v2/spaces/get_node?token="
                 + java.net.URLEncoder.encode(wikiToken, StandardCharsets.UTF_8);
-        validateOutboundUrl(url, conn.config());
+        validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
         try {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
                     .header("Authorization", "Bearer " + tenantToken).GET().build();
@@ -731,9 +731,20 @@ public class EnterpriseConnectorService {
             if (appToken.isBlank() || tableId.isBlank()) {
                 throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
             }
-            int pageSize = Math.max(1, Math.min(100, Integer.parseInt(String.valueOf(opts == null ? 20 : opts.getOrDefault("pageSize", 20)))));
+            int pageSize = 20;
+            String pageToken = "";
+            if (opts != null) {
+                Object ps = opts.containsKey("pageSize") ? opts.get("pageSize") : opts.get("page_size");
+                if (ps != null) {
+                    try { pageSize = Integer.parseInt(String.valueOf(ps).trim()); } catch (NumberFormatException ignored) { }
+                }
+                Object pt = opts.containsKey("pageToken") ? opts.get("pageToken") : opts.get("page_token");
+                if (pt != null) pageToken = String.valueOf(pt).trim();
+            }
+            pageSize = Math.max(1, Math.min(100, pageSize));
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records?page_size=" + pageSize;
-            validateOutboundUrl(url, conn.config());
+            if (!pageToken.isEmpty()) url += "&page_token=" + java.net.URLEncoder.encode(pageToken, java.nio.charset.StandardCharsets.UTF_8);
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
                     .header("Authorization", "Bearer " + token).GET().build();
             HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
@@ -784,7 +795,7 @@ public class EnterpriseConnectorService {
                 throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
             }
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records";
-            validateOutboundUrl(url, conn.config());
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
             HttpResponse<String> resp = postJson(url, Json.write(Map.of("fields", fields == null ? Map.of() : fields)), Map.of("Authorization", "Bearer " + token));
             JsonNode parsed = Json.read(resp.body());
             if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
@@ -827,7 +838,7 @@ public class EnterpriseConnectorService {
                 throw ApiException.validation("缺少待更新的多维表格记录 ID（recordId）");
             }
             String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records/" + recordId;
-            validateOutboundUrl(url, conn.config());
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + token)
@@ -859,10 +870,16 @@ public class EnterpriseConnectorService {
 
     // ==================== 3. 企业组织员工目录查询（云函数 ctx.org.searchEmployees） ====================
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.config.AuthProperties auth;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.source.AgwClientTokenService agwTokens;
+
+    /** 查询平台已登录用户 + 公司 TPFM 员工目录（不再只限登录过的人）。 */
     public List<Map<String, String>> searchOrgEmployees(String query) {
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        // 查询平台已登录过的真实用户表（无内置假人名兜底）
         List<Map<String, String>> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
         try {
             jdbc.sql("""
                     select login_name, coalesce(nullif(display_name, ''), login_name) as name,
@@ -871,14 +888,59 @@ public class EnterpriseConnectorService {
                      where lower(login_name) like ? or lower(coalesce(display_name, '')) like ?
                      limit 20
                     """).params("%" + q + "%", "%" + q + "%").query(rs -> {
-                out.add(Map.of(
+                Map<String, String> e = Map.of(
                         "loginName", rs.getString("login_name"),
                         "realName", rs.getString("name"),
-                        "department", rs.getString("dept")
-                ));
+                        "department", rs.getString("dept"));
+                if (seen.add(e.get("loginName"))) out.add(e);
             });
         } catch (Exception ignored) {}
-        return out;
+        for (Map<String, String> e : directoryEmployees(q)) {
+            if (seen.add(e.get("loginName"))) out.add(e);
+        }
+        return out.size() > 20 ? out.subList(0, 20) : out;
+    }
+
+    private List<Map<String, String>> directoryEmployees(String q) {
+        if (auth == null || agwTokens == null) return List.of();
+        try {
+            String base = auth.sso().gatewayUrl().replaceAll("/+$", "");
+            String token = agwTokens.metisServiceToken();
+            List<Map<String, String>> byName = tpfmQuery(base, "name", q, token);
+            List<Map<String, String>> out = byName.isEmpty() ? tpfmQuery(base, "accounts", q, token) : byName;
+            log.info("员工目录查询 q={} byName={} byAccounts={}", q, byName.size(), out.size());
+            return out;
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private List<Map<String, String>> tpfmQuery(String base, String param, String q, String token) {
+        try {
+            String url = base + "/tpfm/v2/31/employeeVos?page=0&size=50&" + param + "="
+                    + java.net.URLEncoder.encode(q, java.nio.charset.StandardCharsets.UTF_8);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10))
+                    .header("Authorization", "Bearer " + token).GET().build();
+            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() >= 400) return List.of();
+            JsonNode root = Json.read(res.body());
+            JsonNode d = root.has("data") && !root.get("data").isNull() ? root.get("data") : root;
+            JsonNode arr = d.isArray() ? d : d.path("content").isArray() ? d.get("content")
+                    : d.path("records").isArray() ? d.get("records") : d.path("list").isArray() ? d.get("list") : null;
+            List<Map<String, String>> out = new ArrayList<>();
+            if (arr == null) return out;
+            for (JsonNode e : arr) {
+                String loginName = e.path("account").asText("");
+                if (loginName.isBlank()) loginName = e.path("userAccount").asText(e.path("loginName").asText(""));
+                if (loginName.isBlank()) continue;
+                String realName = e.path("name").asText(e.path("userName").asText(loginName));
+                String dept = e.path("unitName").asText(e.path("department").asText(""));
+                out.add(Map.of("loginName", loginName, "realName", realName, "department", dept));
+            }
+            return out;
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     // ==================== 卡片构建 & 内部工具 ====================
@@ -1032,7 +1094,7 @@ public class EnterpriseConnectorService {
             throw ApiException.validation("调用飞书开放平台需配置 App ID 与 App Secret");
         }
         String url = apiBase + "/open-apis/auth/v3/tenant_access_token/internal";
-        validateOutboundUrl(url, conn.config());
+        validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
         HttpResponse<String> resp = postJson(url, Json.write(Map.of("app_id", appId, "app_secret", appSecret)), Map.of());
         JsonNode parsed = Json.read(resp.body());
         if (resp.statusCode() >= 400 || parsed == null || parsed.path("code").asInt(-1) != 0) {

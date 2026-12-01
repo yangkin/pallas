@@ -34,6 +34,7 @@ import java.util.Map;
 @RestController
 @Profile("api")
 public class EmployeeSearchController {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EmployeeSearchController.class);
     private final AdminService admin;
     private final CurrentPrincipal principal;
     private final AuthProperties auth;
@@ -74,8 +75,16 @@ public class EmployeeSearchController {
         }
     }
 
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.source.AgwClientTokenService agwTokens;
+
     private List<Map<String, String>> searchDirectory(String q, HttpServletRequest req) {
-        String token = PlatformToken.of(req);
+        // 公司 TPFM 员工目录只认数据面/服务令牌，不认前端带来的会话令牌；优先用服务账号换取的 AGW token
+        String token = null;
+        if (agwTokens != null) {
+            try { token = agwTokens.metisServiceToken(); } catch (Exception ignored) { }
+        }
+        if (token == null) token = PlatformToken.of(req);
         if (token == null)
             throw new ApiException(HttpStatus.UNAUTHORIZED, "PLATFORM_TOKEN_MISSING", "请先用公司统一账号登录");
         if (q == null || q.isBlank()) return List.of();
@@ -84,7 +93,9 @@ public class EmployeeSearchController {
         // 租户与 AGW 控制台一致（公司 TPFM 组织 31）
         String org = "31";
         List<Map<String, String>> byName = query(base, org, "name", q.trim(), token);
-        return byName.isEmpty() ? query(base, org, "accounts", q.trim(), token) : byName;
+        List<Map<String, String>> out = byName.isEmpty() ? query(base, org, "accounts", q.trim(), token) : byName;
+        log.info("员工目录查询 q={} byName={} byAccounts={}", q, byName.size(), out.size());
+        return out;
     }
 
     private List<Map<String, String>> query(String base, String org, String param, String q, String token) {

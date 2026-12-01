@@ -75,7 +75,8 @@ class AgwUserVisitorAuthTest extends IntegrationTest {
                 respond(ex, 200, "{\"code\":\"ok\",\"success\":true,\"data\":{\"accessToken\":\"agw-jwt-" + code + "\"}}");
             });
             mockAgw.createContext("/agw-api/finance/ledger", ex -> {
-                String auth = ex.getRequestHeaders().getFirst("Authentication");
+                String auth = ex.getRequestHeaders().getFirst("x-metis-key");
+                if (auth == null || auth.isBlank()) auth = ex.getRequestHeaders().getFirst("Authentication");
                 if (auth == null || auth.isBlank()) auth = ex.getRequestHeaders().getFirst("Authorization");
                 seenTokens.add(String.valueOf(auth));
                 if ("metis-tok-alice".equals(auth)) {

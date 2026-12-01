@@ -37,7 +37,7 @@ if [ -f "$SECRETS" ]; then
   set -a; # shellcheck disable=SC1090
   . "$SECRETS"; set +a
 else
-  echo "⚠ 没有找到密钥文件 ${SECRETS}：模型调用会失败（KIMI_API_KEY 未设置）"
+  echo "⚠ 没有找到密钥文件 ${SECRETS}：模型调用会失败（${ZHIYE_LLM_KEY_ENV:-KIMI_API_KEY} 未设置）"
 fi
 
 # 2. runner

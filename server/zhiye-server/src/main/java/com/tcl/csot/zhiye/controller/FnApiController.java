@@ -130,6 +130,9 @@ public class FnApiController {
         if (b.has("appToken")) opts.put("appToken", b.path("appToken").asText(""));
         if (b.has("tableId")) opts.put("tableId", b.path("tableId").asText(""));
         if (b.has("pageSize")) opts.put("pageSize", b.path("pageSize").asInt(20));
+        else if (b.has("page_size")) opts.put("pageSize", b.path("page_size").asInt(20));
+        if (b.has("pageToken")) opts.put("pageToken", b.path("pageToken").asText(""));
+        else if (b.has("page_token")) opts.put("pageToken", b.path("page_token").asText(""));
         return switch (op) {
             case "list" -> connectors.bitableList(connId, t.appId(), opts);
             case "create" -> connectors.bitableCreate(connId, t.appId(),

@@ -45,6 +45,11 @@ public class AgwClientTokenService {
         return authorization(normalizeUser(loginName));
     }
 
+    /** 服务账号（client_credentials）的 metis token：查询 TPFM 员工目录等不需要用户身份的只读接口使用。 */
+    public String metisServiceToken() {
+        return metisAccessToken(null);
+    }
+
     public String metisAccessTokenForUser(String loginName) {
         requireUser(loginName);
         return metisAccessToken(normalizeUser(loginName));
@@ -110,7 +115,9 @@ public class AgwClientTokenService {
 
     private String exchange(String metisToken) {
         String base = props.baseUrl().replaceAll("/+$", "");
-        HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/api/auth/metis"))
+        // 换票接口在 AGW 管理面下面：<admin-base>/api/auth/metis（例如 https://api.csot.tcl.com/api/agw-admin/api/auth/metis）
+        String admin = base.contains("/api/agw-admin") ? base : base + "/api/agw-admin";
+        HttpRequest request = HttpRequest.newBuilder(URI.create(admin + "/api/auth/metis"))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(Json.write(java.util.Map.of("code", metisToken)))).build();

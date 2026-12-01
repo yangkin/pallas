@@ -79,6 +79,9 @@ const POLITE_MODIFY_RE =
 /** 明确要求「不改代码 / 只查数 / 只回答」的否定护栏：工作台里绝不误启动代码修改任务 */
 const NO_MODIFY_RE =
   /(不(?:要|用|需)?改(?:代码|应用|页面|计划)|别改(?:代码|应用|页面|计划)|不(?:要|用)?修改|只(?:查数|查询|回答|看看|评估|读取|调用))/;
+/** 复述/确认式问句（「你意思…对吧」「也就是说…是吧」）：一律先回答，绝不触发代码修改 */
+const CONFIRM_ASK_RE =
+  /(你意思|你是说|也就是说|你的意思|意思是|对吧|是吧|对不对|是不是说|可以吧)/;
 /** 纯生态只读调用请求（查数据源、飞书多维表格、知识库/MCP），未要求改页面或做看板时直接走问答 */
 const ECOSYSTEM_READONLY_RE =
   /(?:调用(?:一下)?|查(?:一下|看)|读取(?:一下)?).{0,24}(?:数据源|接口|api|飞书|多维表格|知识库|mcp)/i;
@@ -106,6 +109,7 @@ export function isQuestion(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 160) return false;
   if (CASUAL_OR_ABORT_RE.test(t) || NO_MODIFY_RE.test(t)) return true;
+  if (CONFIRM_ASK_RE.test(t)) return true;
   if (ECOSYSTEM_READONLY_RE.test(t) && !ECOSYSTEM_BUILD_INTENT_RE.test(t)) return true;
   if (POLITE_MODIFY_RE.test(t) && !PURE_INFO_QUESTION_RE.test(t)) return false;
   // 以问号结尾通常是提问，即使句子里有「实现/生成」这类词（例如「顶栏是怎么实现的？」）；
@@ -125,6 +129,7 @@ export function quickRoute(text: string, hasElement = false): Route {
   if (!hasElement && ECOSYSTEM_READONLY_RE.test(t) && !ECOSYSTEM_BUILD_INTENT_RE.test(t)) return 'ask';
   if (hasElement) return asked && pureInfo ? 'model' : 'modify';
   if (CASUAL_OR_ABORT_RE.test(t)) return 'ask';
+  if (CONFIRM_ASK_RE.test(t)) return 'ask';
   // 工作台管理操作（改名、恢复上一版/指定版本、查版本）直接走助手工具，秒级完成
   if (t.length <= 120 && WORKBENCH_ACTION_RE.test(t)) return 'ask';
   // 委婉修改请求（如「能不能把标题调小一点、图片居中？」）直接修改，不再只口头建议
@@ -362,7 +367,8 @@ export function CreatePage() {
       );
     });
   }, [activeTemplates, domain, templateQuery]);
-  // 首页精选：默认展示 8 张跨全形态高价值卡片（覆盖全栈/生态/深色大屏/看板/业务系统/Skill/技术文档站），完整 61 个模板收口进分类抽屉
+  // 首页精选：默认展示 8 张跨全形态高价值卡片（覆盖全栈/生态/深色大屏/看板/业务系统/Skill/技术文档站），完整 61 个模板收口进分类抽屉；
+  // 选了类型、领域或搜索时展示全部匹配项，不再截断
   const HOME_TEMPLATE_LIMIT = 8;
   const homeTemplates = useMemo(() => {
     if (domain === '全部' && !templateQuery.trim() && !typeChosen) {
@@ -371,9 +377,20 @@ export function CreatePage() {
       const rest = shownTemplates.filter((t) => !pickedIds.has(t.id));
       return [...picks, ...rest].slice(0, HOME_TEMPLATE_LIMIT);
     }
-    return shownTemplates.slice(0, HOME_TEMPLATE_LIMIT);
+    return shownTemplates;
   }, [shownTemplates, domain, templateQuery, typeChosen]);
-  const hiddenCount = Math.max(0, shownTemplates.length - homeTemplates.length);
+  const curatedCount = useMemo(() => homeFeaturedTemplates().length, []);
+  // 「精选推荐」pill 的数字要和点下去实际展示的数量一致：默认是精选 N 张，选类型后是该类型全部，搜索时是匹配数
+  const pillAllCount = useMemo(() => {
+    const q = templateQuery.trim().toLowerCase();
+    if (!q) return typeChosen ? activeTemplates.length : curatedCount;
+    return activeTemplates.filter((t) =>
+      t.title.toLowerCase().includes(q) ||
+      t.desc.toLowerCase().includes(q) ||
+      t.scene.toLowerCase().includes(q) ||
+      t.type.toLowerCase().includes(q),
+    ).length;
+  }, [activeTemplates, templateQuery, typeChosen, curatedCount]);
   const galleryTemplates = useMemo(() => {
     const q = galleryQuery.trim().toLowerCase();
     return TEMPLATES.filter((t) => {
@@ -686,7 +703,7 @@ export function CreatePage() {
               className={domain === '全部' ? 'active' : ''}
               onClick={() => setDomain('全部')}
             >
-              精选推荐 <em>{activeTemplates.length}</em>
+              {typeChosen ? <>全部 <em>{pillAllCount}</em></> : <>精选推荐 <em>{pillAllCount}</em></>}
             </button>
             {domainCounts.map(([d, count]) => (
               <button
@@ -716,35 +733,22 @@ export function CreatePage() {
           </label>
         </div>
         {homeTemplates.length > 0 ? (
-          <>
-            <div className="inspiration-grid inspiration-grid-curated">
-              {homeTemplates.map((x) => (
-                <button key={x.id} className="inspiration-card" onClick={() => fill(x)}>
-                  <SceneThumb t={x} />
-                  <div className="inspiration-info">
-                    <div className="inspiration-tags">
-                      <span className="scene-tag">{x.scene}</span>
-                      {!typeChosen ? <span className="type-tag">{x.type}</span> : null}
-                    </div>
-                    <b className="sr-only">{x.title}</b>
-                    <Icon name="arrow" />
-                    <p>{x.desc}</p>
+          <div className="inspiration-grid inspiration-grid-curated">
+            {homeTemplates.map((x) => (
+              <button key={x.id} className="inspiration-card" onClick={() => fill(x)}>
+                <SceneThumb t={x} />
+                <div className="inspiration-info">
+                  <div className="inspiration-tags">
+                    <span className="scene-tag">{x.scene}</span>
+                    {!typeChosen ? <span className="type-tag">{x.type}</span> : null}
                   </div>
-                </button>
-              ))}
-            </div>
-            {hiddenCount > 0 ? (
-              <div className="template-more-bar">
-                <span>
-                  当前展示精选 {homeTemplates.length} 个，还有 <b>{hiddenCount}</b> 个同类别模板
-                </span>
-                <button type="button" className="template-more-btn" onClick={() => openGallery()}>
-                  打开完整模板库（共 {TEMPLATES.length} 个）
+                  <b className="sr-only">{x.title}</b>
                   <Icon name="arrow" />
-                </button>
-              </div>
-            ) : null}
-          </>
+                  <p>{x.desc}</p>
+                </div>
+              </button>
+            ))}
+          </div>
         ) : (
           <div className="template-empty">
             <span>没有匹配「{templateQuery}」的模板</span>

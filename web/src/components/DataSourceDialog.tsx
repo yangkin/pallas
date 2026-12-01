@@ -319,7 +319,10 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
 
 export function SourceTest({ source, onBack }: { source: DataSourceInfo; onBack: () => void }) {
   const qc = useQueryClient();
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(source.params.map((p) => [p.name, p.example ?? ''])));
+  // JSON 参数（_body / variables）不预填示例：_body 会覆盖其他参数，预填示例会把用户真正填的 sql 盖掉
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(source.params.map((p) => [p.name, p.type === 'json' ? '' : (p.example ?? '')])),
+  );
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string; ms: number } | null>(null);
   const run = async () => {
@@ -328,7 +331,9 @@ export function SourceTest({ source, onBack }: { source: DataSourceInfo; onBack:
     const params = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ''));
     try {
       const r = await api.testSource(source.id, params);
-      setResult({ ok: true, text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2), ms: performance.now() - started });
+      const d = r.data as Record<string, unknown> | null;
+      const bizFailed = !!d && typeof d === 'object' && (d.failed === true || d.success === false);
+      setResult({ ok: !bizFailed, text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2), ms: performance.now() - started });
     } catch (err) {
       setResult({ ok: false, text: errorMessage(err), ms: performance.now() - started });
     } finally {
@@ -361,7 +366,7 @@ export function SourceTest({ source, onBack }: { source: DataSourceInfo; onBack:
                     aria-label={p.name === '_body' ? '完整 JSON 请求体' : p.name}
                     rows={p.name === '_body' ? 7 : 4}
                     maxLength={20000}
-                    placeholder={'{"appId":"填写接口要求的 appId","其他字段":"按接口契约填写"}'}
+                    placeholder={p.example ? p.example : '{"appId":"填写接口要求的 appId","其他字段":"按接口契约填写"}'}
                     value={values[p.name] ?? ''}
                     onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
                   />

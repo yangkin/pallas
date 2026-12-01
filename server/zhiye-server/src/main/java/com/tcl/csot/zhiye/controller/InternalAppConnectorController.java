@@ -50,6 +50,9 @@ public class InternalAppConnectorController {
         if (b != null && b.has("appToken")) opts.put("appToken", b.path("appToken").asText(""));
         if (b != null && b.has("tableId")) opts.put("tableId", b.path("tableId").asText(""));
         if (b != null && b.has("pageSize")) opts.put("pageSize", b.path("pageSize").asInt(20));
+        else if (b != null && b.has("page_size")) opts.put("pageSize", b.path("page_size").asInt(20));
+        if (b != null && b.has("pageToken")) opts.put("pageToken", b.path("pageToken").asText(""));
+        else if (b != null && b.has("page_token")) opts.put("pageToken", b.path("page_token").asText(""));
         return switch (op) {
             case "list" -> connectors.bitableList(connId, appId, opts);
             case "create" -> connectors.bitableCreate(connId, appId,

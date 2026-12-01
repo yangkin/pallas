@@ -35,7 +35,7 @@ public class AskService {
     private static final Logger log = LoggerFactory.getLogger(AskService.class);
     public static final int MAX_CHARS = 12000;
     public static final int MAX_SKILLS = com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS;
-    private static final int MAX_TOKENS = 2000;
+    private static final int MAX_TOKENS = 8000;
     /** 会话里可能直接写一整份文档（文件），给足输出长度；思考也算在里面 */
     private static final int CONVERSATION_MAX_TOKENS = 16000;
     /** 回答里的文件块：[[file:名称.md]] … [[/file]]，界面显示成可预览、可下载的文件卡片 */
@@ -73,7 +73,7 @@ public class AskService {
     /** 一次回答：正文 + 模型的思考过程（可能为空） */
     public record Reply(String content, String thinking) {}
     /** 工作台问答里最多让模型调几轮只读工具（读代码），超过就收口 */
-    private static final int MAX_TOOL_ROUNDS = 6;
+    private static final int MAX_TOOL_ROUNDS = 16;
     public static final String UPSTREAM_ERROR = "模型这次没有返回内容（可能是上游超时或临时限流）。请再发送一次重试；如果连续出现，可以在下方模型菜单换一个模型。";
 
     static final String SYSTEM = """
@@ -165,6 +165,7 @@ public class AskService {
               预览时代码块能复制，照样写成文件，并在「文档说明」里提一句「需要发布成在线文档站可以告诉我」。
             - 只有用户明确说要「网站 / 网页 / 在线访问 / 发布成站点 / 部署给别人打开」时，才当作应用来做（这时走 [[build]] 流程）。
             - **应用**：需要界面和交互、给多人使用、录入 / 查询 / 审批 / 看板这类，按上面的规则聊清楚后输出 [[build]]。
+            - **详细长需求不要概括成一句**：用户给了较长、结构化的详细需求（含统计维度/指标、图表样式、AI 助手、参数与鉴权约束、验收标准等）时，**必须保留原文全部约束和细节**，可以按模块整理计划，但不得删减成一句话；后续生成应用时这些细节都要作为实现依据。
             - **问答与评估**：按上面的咨询类结构回答，不产出文件也不建应用。
 
             再次提醒：你的思考过程（reasoning）用简体中文写，不要用英文。
@@ -298,7 +299,7 @@ public class AskService {
             - modify：给出了**明确、具体可执行**的修改要求——改某处代码/界面/样式/布局/文案、加具体按钮/字段/页面或模块、删改具体元素、修明确 bug、替换数据；**包括委婉但指令具体的修改请求**（如「能不能把标题调小一点？」「可以把按钮换成蓝色吗？」「图片能不能居中？」「这里的数据不对，帮我改下吧」「就按上面你说的方案改吧」），直接判 modify。
             - new：要做一个和当前应用无关的、全新的应用或网站（例如当前是待办清单，用户说「再帮我写一个招聘网站」）。只要能算当前应用的一部分或改版，都不算 new。
             - ask：以下情况必须判 ask（先用对话快速回应、对齐改版方向或调用只读/轻量工具，不要盲目拉起编码沙箱重写代码）：
-              1) 纯询问原理、实现方式、使用方法、对比建议、让你解释或评估；
+              1) 纯询问原理、实现方式、使用方法、对比建议、让你解释或评估；复述或确认式问句（如「你意思…对吧」「也就是说…是吧」「所以我只要…就行吗」）也一律算 ask，即使句子里出现「补充/调整/修改」等词；
               2) **对当前成品提出宽泛评价、整体形态/风格不满，或提出宏观改版方向但尚未明确具体页面结构与模块**（例如「但是你这个看起来像是工作台，我想要的是看看像一个看板或者系统那样的」「感觉不太像企业系统，有点简陋」「整体风格不太对，想换个更像驾驶舱的感觉」）——应先判 ask，由助手快速提出 1～2 套具体改版方案请用户确认后再动手；
               3) 闲聊打招呼（如「在吗」「你好」「谢谢」）、确认状态、或表示放弃/取消/暂不做某事（如「放弃那个任务」「算了」「先不做了」「停了吧」）；
               4) 明确要求「先帮我查一下为什么不对/报错，不要直接改」这类先查再改的请求；
@@ -598,6 +599,7 @@ public class AskService {
         StringBuilder thinking = new StringBuilder();
         String commit = hasApp ? currentCommit(appId) : null;
         StringBuilder answer = new StringBuilder();
+        int emptyRetries = 0;
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
@@ -614,6 +616,7 @@ public class AskService {
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
                 StringBuilder roundThinking = new StringBuilder();
+                String finish = "";
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = res.body()) {
                     if (cancelled.getAsBoolean()) return;
@@ -632,6 +635,13 @@ public class AskService {
                         if (data.isEmpty()) continue;
                         JsonNode n;
                         try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                        JsonNode errNode = n.get("error");
+                        if (errNode != null && !errNode.isNull()) {
+                            String em = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
+                            throw new com.tcl.csot.zhiye.exception.LlmException("UPSTREAM_ERROR", em);
+                        }
+                        String fr = n.path("choices").path(0).path("finish_reason").asText("");
+                        if (!fr.isEmpty() && !"null".equals(fr)) finish = fr;
                         JsonNode delta = n.path("choices").path(0).path("delta");
                         JsonNode tc = delta.get("tool_calls");
                         boolean hasTool = tc != null && tc.isArray() && !tc.isEmpty();
@@ -654,7 +664,18 @@ public class AskService {
                 }
                 if (cancelled.getAsBoolean()) return;
                 if (toolCalls.isEmpty()) {
-                    if (text.length() == 0) emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR));
+                    if (text.length() == 0) {
+                        if (emptyRetries < 1 && answer.length() == 0) {
+                            emptyRetries++;
+                            log.warn("问答空回答，按一次重试处理：finish_reason={}", finish);
+                            continue;
+                        }
+                        if (platformLogs != null) {
+                            platformLogs.error("llm_gateway", "ASK_EMPTY_ANSWER", ws, null, hasApp ? appId : null, null,
+                                    null, null, "模型返回空回答", "finish_reason=" + finish + "，thinking=" + roundThinking.length(), java.util.Map.of());
+                        }
+                        emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR));
+                    }
                     else {
                         if (answer.length() == 0) answer.append(text);
                         done.accept(new Reply(answer.toString(), thinking.toString()));
@@ -805,8 +826,46 @@ public class AskService {
                 emit(sink, "status", Json.obj().put("label", "正在整理回复…"));
             }
             if (cancelled.getAsBoolean()) return;
-            // 工具轮次用完：已经流出去的内容就是回答；没有任何内容才报错
-            if (answer.length() == 0) emit(sink, "error", Json.obj().put("message", "这个问题需要看的文件太多，请缩小范围后再问"));
+            // 工具轮次用完：不再直接报错，先补一轮只用已获取信息的总结回答，用户无感
+            if (answer.length() == 0) {
+                try {
+                    ObjectNode req = Json.obj();
+                    req.put("model", route.model());
+                    req.put("stream", true);
+                    req.put("max_tokens", 1600);
+                    req.put("reasoning_effort", "low");
+                    req.putObject("stream_options").put("include_usage", true);
+                    ArrayNode finalMsgs = msgs.deepCopy();
+                    finalMsgs.addObject().put("role", "system").put("content",
+                            "工具轮次已用完。请基于以上对话和已查到的信息直接给出结论，不要再调用任何工具；信息不足就直说缺什么并给下一步建议，不要提「文件太多」。");
+                    req.set("messages", finalMsgs);
+                    HttpResponse<InputStream> res2 = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
+                    try (InputStream in = res2.body()) {
+                        BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                        String line;
+                        while ((line = r.readLine()) != null) {
+                            if (cancelled.getAsBoolean()) return;
+                            line = line.trim();
+                            if (!line.startsWith("data:")) continue;
+                            String data = line.substring(5).trim();
+                            if (data.equals("[DONE]")) break;
+                            if (data.isEmpty()) continue;
+                            JsonNode n;
+                            try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                            JsonNode cont = n.path("choices").path(0).path("delta").path("content");
+                            if (cont.isTextual() && !cont.asText().isEmpty()) {
+                                answer.append(cont.asText());
+                                emit(sink, "delta", Json.obj().put("text", cont.asText()));
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    if (cancelled.getAsBoolean()) return;
+                    log.warn("问答收尾轮失败：{}", e.toString());
+                }
+            }
+            if (cancelled.getAsBoolean()) return;
+            if (answer.length() == 0) emit(sink, "error", Json.obj().put("message", "我这次查到的信息还不够完整，你可以告诉我是哪张报表/哪个字段，我接着查。"));
             else {
                 done.accept(new Reply(answer.toString(), thinking.toString()));
                 emit(sink, "done", Json.obj());
@@ -900,9 +959,11 @@ public class AskService {
                 .append("   - 用户给出明确、具体可执行的改动要求（改样式/颜色/布局/文案、加具体按钮或字段、修明确 bug、按所附参考图/文件改造，含委婉但具体的请求如「能不能把顶栏改成深蓝渐变、加个打印按钮？」）；\n")
                 .append("   - 或用户已明确确认你上一轮给出的某个方案/选项（如回复「A」「B」「方案一」「选第二个」「对」「行，按这个改」）。\n")
                 .append("   - 改动范围清晰时直接调用 start_modify（不必拖延）；需要定位文件再精准改造时先读 1～2 个关键文件再调用 start_modify。\n")
+                .append("   - 启动修改前 instruction 必须是完整、自洽、可执行的修改说明（文件、位置、确切改法）；不能只是用户的一句指代（如表名、文件名、「这个」「那个」），指代不明确时先澄清。\n")
                 .append("2. **先对话沟通对齐（绝不要调用 start_modify）**：\n")
                 .append("   - 用户正在**澄清、纠正或补充回答你上一轮的确认问题**（例如你刚问「是不是指第 ① 步那个输入框？」，用户回「我说的是只读 SQL 查询那个」）——先准确理解用户指的对象、说明现况并给出简洁改造方案请用户确认，绝不要不等确认就直接改代码；\n")
                 .append("   - 用户刚对整体形态/风格提出宽泛评价尚未明确具体页面结构（如「看起来太像工作台，想要更像看板或系统」）；\n")
+                .append("   - 用户报告接口报错、数据源返回异常或页面行为不对时：先用只读工具（source_list/source_query、读代码）复现并确认根因，讲清「已确认的根因 + 验证结果」；**不要用修改任务做试探性实验**，确认改法后才调用 start_modify，并在 instruction 里写明确证的改法。\n")
                 .append("   - 纯提问、排查原因、对比优缺点、评估建议、闲聊打招呼、或明确要求「先别改代码 / 只查一下」。\n")
                 .append("3. **轻量工作台与生态操作（调用对应专用工具，不要调用 start_modify）**：\n")
                 .append("   - 改名 → rename_app；查历史版本 → list_versions；回退/恢复版本 → restore_version；\n")

@@ -788,6 +788,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const phase = app.phase;
   const task = stream.task;
   const isCancelling = stopping || stream.status === 'CANCELLING' || app.activeTask?.status === 'CANCELLING';
+  const isCommitting = stream.status === 'COMMITTING' || app.activeTask?.status === 'COMMITTING';
   const lastAssistant = list.reduce((acc, m, i) => (m.role === 'assistant' ? i : m.role === 'user' ? -1 : acc), -1);
   // 成功结束的修改任务：进度收成「已处理 N 个任务 · 耗时」一行，挂在它的回复上方（回复自带回退/查看改动/复制/时间），不再在底部重复一张卡片
   const streamStatus = stream.status ?? task?.status ?? null;
@@ -1354,7 +1355,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     <Icon name={sending ? 'refresh' : 'send'} className={sending ? 'spinning' : ''} />
                   </button>
                 ) : null}
-                {runningTaskId ? (
+                {runningTaskId && isCommitting ? (
+                  <button
+                    className="send-button stop-button"
+                    aria-label="任务正在最终保存，无法中止"
+                    title="任务正在最终保存或部署，无法中止，完成后会自动进入预览"
+                    disabled
+                  >
+                    <Icon name="refresh" className="spinning" />
+                  </button>
+                ) : runningTaskId ? (
                   <button
                     className="send-button stop-button"
                     aria-label={isCancelling ? '正在停止任务' : '停止当前任务'}

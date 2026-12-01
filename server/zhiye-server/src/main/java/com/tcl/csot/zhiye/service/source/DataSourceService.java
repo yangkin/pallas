@@ -305,10 +305,18 @@ public class DataSourceService {
             String cacheKey = isAgwUser ? agwAuthCacheKey(s.url(), hasProjectId) : null;
             List<AgwUserAuthMode> modes = isAgwUser ? resolveAgwUserModes(cacheKey, hasProjectId) : List.of();
             AgwUserAuthMode currentMode = modes.isEmpty() ? null : modes.get(0);
+            String throttleKey = isAgwUser ? (String.valueOf(s.authHeader()) + "|" + loginName) : null;
 
-            HttpResponse<InputStream> res = sendChecked(buildRequest(s, params, appId, currentMode, loginName));
+            HttpResponse<InputStream> res = sendAgw(buildRequest(s, params, appId, currentMode, loginName), throttleKey);
             status = res.statusCode();
             String text = readBodyText(res);
+            if (status == 429) {
+                Thread.sleep(retryAfterMs(text));
+                HttpResponse<InputStream> retry429 = sendAgw(buildRequest(s, params, appId, currentMode, loginName), throttleKey);
+                status = retry429.statusCode();
+                text = readBodyText(retry429);
+                res = retry429;
+            }
 
             // AGW 数据面返回 401（如 invalid request header 或缓存令牌失效）时：
             // 网关鉴权层已直接拦下未到达业务上游，安全清理令牌缓存并自动协商可用鉴权头组合
@@ -317,7 +325,7 @@ public class DataSourceService {
                 List<String> tried = new ArrayList<>();
                 tried.add(String.valueOf(currentMode));
                 // 1) 先用刷新后的新令牌复试首选模式（解决 Metis/AGW 令牌提前失效）
-                HttpResponse<InputStream> retryRes = sendChecked(buildRequest(s, params, appId, currentMode, loginName));
+                HttpResponse<InputStream> retryRes = sendAgw(buildRequest(s, params, appId, currentMode, loginName), throttleKey);
                 status = retryRes.statusCode();
                 text = readBodyText(retryRes);
                 res = retryRes;
@@ -326,7 +334,7 @@ public class DataSourceService {
                     for (int i = 1; i < modes.size(); i++) {
                         AgwUserAuthMode alt = modes.get(i);
                         tried.add(alt.name());
-                        HttpResponse<InputStream> altRes = sendChecked(buildRequest(s, params, appId, alt, loginName));
+                        HttpResponse<InputStream> altRes = sendAgw(buildRequest(s, params, appId, alt, loginName), throttleKey);
                         int altStatus = altRes.statusCode();
                         String altText = readBodyText(altRes);
                         if (altStatus != 401) {
@@ -345,8 +353,8 @@ public class DataSourceService {
                     }
                 }
                 if (status == 401) {
-                    log.warn("AGW 数据面调用持续返回 401 key={} hostKey={} hasProjectId={} triedModes={} response={}",
-                            s.key(), cacheKey, hasProjectId, tried, snippet(text));
+                    log.warn("AGW 数据面调用持续返回 401 key={} loginName={} hostKey={} hasProjectId={} triedModes={} response={}",
+                            s.key(), loginName, cacheKey, hasProjectId, tried, snippet(text));
                     throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_UPSTREAM",
                             "数据源返回 401：" + snippet(text) + "（已自动尝试多种 AGW/Metis 鉴权头组合，请核对 AGW 接口的鉴权配置与项目授权）");
                 }
@@ -380,6 +388,39 @@ public class DataSourceService {
             record(s.id(), appId, origin, status, false, start, e.toString());
             log.warn("数据源 {} 调用失败：{}", s.key(), e.toString());
             throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_FAILED", "数据源调用失败");
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> agwNextAllowedAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** AGW 数据面对同一调用者约 2 次/秒；按「项目头+登录名」串行到 500ms 一次，避免 401 协商重试把限流打爆。 */
+    private void throttleAgw(String key) throws InterruptedException {
+        if (key == null || key.isBlank()) return;
+        long now = System.currentTimeMillis();
+        long[] wait = {0};
+        agwNextAllowedAt.compute(key, (k, prev) -> {
+            long start = prev == null ? now : Math.max(now, prev);
+            wait[0] = start - now;
+            return start + 500;
+        });
+        if (wait[0] > 0) Thread.sleep(wait[0]);
+    }
+
+    private HttpResponse<InputStream> sendAgw(HttpRequest req, String throttleKey) throws InterruptedException {
+        throttleAgw(throttleKey);
+        return sendChecked(req);
+    }
+
+    /** 429 时按上游给的 retryAfterMs 稍等再试；解析失败按 500ms 处理。 */
+    private static long retryAfterMs(String body) {
+        try {
+            JsonNode n = Json.M.readTree(body);
+            long ms = n.path("data").path("retryAfterMs").asLong(0);
+            if (ms <= 0) ms = n.path("retryAfterMs").asLong(0);
+            if (ms <= 0) ms = 500;
+            return Math.max(200, Math.min(1500, ms)) + 80;
+        } catch (Exception e) {
+            return 580;
         }
     }
 
@@ -501,8 +542,8 @@ public class DataSourceService {
                 AgwUserAuthMode mode = agwUserMode != null ? agwUserMode
                         : (hasProjectId ? AgwUserAuthMode.METIS_AUTHENTICATION : AgwUserAuthMode.AGW_JWT_RAW);
                 switch (mode) {
-                    case METIS_AUTHENTICATION -> b.header("Authentication", agwClient.metisAccessTokenForUser(loginName));
-                    case METIS_AUTHENTICATION_BEARER -> b.header("Authentication", ensureBearer(agwClient.metisAccessTokenForUser(loginName)));
+                    case METIS_AUTHENTICATION -> b.header("x-metis-key", agwClient.metisAccessTokenForUser(loginName));
+                    case METIS_AUTHENTICATION_BEARER -> b.header("x-metis-key", ensureBearer(agwClient.metisAccessTokenForUser(loginName)));
                     case METIS_AUTHORIZATION_BEARER -> b.header("Authorization", ensureBearer(agwClient.metisAccessTokenForUser(loginName)));
                     case AGW_JWT_BEARER -> b.header("Authorization", ensureBearer(agwClient.authorizationForUser(loginName)));
                     case AGW_JWT_RAW -> b.header("Authorization", agwClient.authorizationForUser(loginName));
@@ -784,6 +825,7 @@ public class DataSourceService {
         if (ordered.size() > limit) {
             sb.append("- …另有 ").append(ordered.size() - limit).append(" 个数据源，可调用 `source_list` 查看完整清单。\n");
         }
+        sb.append("参数定义（含 type/description/示例）以 `source_list` 返回为准；`_body`（json）表示完整 JSON 请求体（填写后覆盖其他参数），嵌套对象/数组（如 variables）必须放进 `_body`；声明为 string 的参数不能传对象。修改应用里某个数据源调用前，先用 `source_query` 把目标调用实测通过（尤其是 `_body` 传法），再把确证的根因和改法交给 `start_modify`，不要在修改任务里反复试探。\n");
         return sb.toString();
     }
 

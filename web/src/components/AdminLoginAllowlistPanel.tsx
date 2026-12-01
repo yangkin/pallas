@@ -263,7 +263,7 @@ function AddPeopleModal({ existing, onClose, onAdded }: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [keyword]);
+  }, [keyword, existing]);
 
   const submit = async () => {
     const names = [...selected];

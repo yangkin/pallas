@@ -183,6 +183,7 @@ public class AgwCatalogService {
 
     private static String paramType(String type) {
         String t = type.toLowerCase();
+        if (t.contains("object") || t.contains("json") || t.contains("map") || t.contains("array") || t.contains("list")) return "json";
         if (t.contains("int") || t.contains("long")) return "integer";
         if (t.contains("double") || t.contains("float") || t.contains("decimal") || t.contains("number")) return "number";
         if (t.contains("bool")) return "boolean";

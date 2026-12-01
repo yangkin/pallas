@@ -43,6 +43,7 @@ export function TaskCard({ stream, type, onNewTask, onDismiss, onCancelRequested
   const failed = status === 'FAILED';
   const cancelled = status === 'CANCELLED';
   const cancelling = status === 'CANCELLING';
+  const committing = status === 'COMMITTING';
   const title = ok
     ? titles[t][1]
     : failed
@@ -101,10 +102,16 @@ export function TaskCard({ stream, type, onNewTask, onDismiss, onCancelRequested
         <b>{title}</b>
         <small>{progress}%</small>
         <span className="task-pills">
-          {!done && !cancelling ? (
+          {!done && !cancelling && !committing ? (
             <button type="button" className="task-pill" aria-label="停止" disabled={!!busy} onClick={() => void act('cancel')}>
               <i className="pill-stop" aria-hidden="true" />
               {busy === 'cancel' ? '停止中' : '停止'}
+            </button>
+          ) : null}
+          {committing ? (
+            <button type="button" className="task-pill" aria-label="正在保存，无法中止" title="任务正在最终保存或部署，无法中止，完成后会自动进入预览" disabled>
+              <Icon name="refresh" className="spinning" />
+              保存中
             </button>
           ) : null}
           {cancelling ? (
