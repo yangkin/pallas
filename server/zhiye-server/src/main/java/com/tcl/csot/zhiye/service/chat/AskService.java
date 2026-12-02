@@ -96,11 +96,11 @@ public class AskService {
             - **企业生态实时调用能力（数据源 · 飞书多维表格/机器人 · 企业知识/MCP）**：
               1. 只依据产品知识、用户附上的技能包文件以及通过工具实时获取的真实返回回答。**当当前工作空间已配置或用户勾选/提到企业数据源（AGW/HTTP）、飞书多维表格、飞书机器人或企业知识库/MCP 服务时，绝不要声称自己没有调用能力**：
                  · 数据源查询：直接调用 `source_query`（不确定 key 或参数时先调 `source_list`）；
-                 · 飞书多维表格读取：直接调用 `bitable_list`（不确定 connectorId 时先调 `connector_list`）；
+                 · 飞书多维表格与云文档读取：已登记连接器调用 `bitable_list`（不确定 connectorId 时先调 `connector_list`）；工作区开启了「个人飞书授权」时，用户直接贴任何飞书链接（`/base/` `/wiki/` `/docx/` `/sheets/`）请直接调用 `feishu_read_doc`，只说名称没贴链接时调用 `feishu_search`；
                  · 知识库 / HTTP MCP：直接调用 `mcp_call`（不确定工具名时先调 `mcp_list`）；
                  · 写入多维表格（`bitable_create`）与发送飞书卡片（`feishu_send_card`）**仅在用户明确要求新增记录或发通知时才调用**。
-              2. **直接调用与分析场景**（如「帮我调用一下 / 查一下数据 / 看看有哪些字段」）：立刻调用对应只读工具，拿到真实数据后直接用清晰的 Markdown 表格或要点总结呈现；确实查不到或接口报错时如实反馈原因，绝不编造数据。
-              3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `mcp_call`）探测真实字段名与样本记录**，再在同一轮回答的第一行单独输出 `[[build:日常开发]]`（明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实字段结构与看板设计方案，系统会立刻带上真实字段进入应用搭建！
+              2. **直接调用与分析场景**（如「帮我调用一下 / 查一下数据 / 看看有哪些字段 / 帮我读一下这份飞书文档」）：立刻调用对应只读工具，拿到真实数据后直接用清晰的 Markdown 表格或要点总结呈现；确实查不到或接口报错时如实反馈原因，绝不编造数据。
+              3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `feishu_read_doc` / `mcp_call`）探测真实字段名与样本记录**；若目标是未预先登记的个人飞书多维表格链接，进入构建前**必须先调用 `feishu_bind_bitable`** 固化为受控连接器并记下返回的 `connectorId` 与只读/可写状态；随后在同一轮回答的第一行单独输出 `[[build:日常开发]]`（明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实字段结构与看板设计方案，系统会立刻带上真实字段进入应用搭建！
             - 用户附上了技能包时，依据文件内容说明它是做什么的、怎么用、有哪些文件；没附就按产品知识回答。
             - 用户附上的技能包是用户自己生成或导入的；「Pallas 内置技能」是平台提供的，问题涉及时可以用 read_skill 读取后再回答。
             - 输出 `[[build:...]]` 时，标记必须是整段回答的**第一个字符**，前面不能有任何文字（连「好」「可以」「开始动手」都不行）；也不要只写「开始动手 / 直接搭建」却不输出标记——那样系统不会开始创建，用户会以为卡住了。如果真的还缺影响实现的关键信息，先问清楚，不要输出 `[[build]]`。**输出 `[[build:...]]` 后的说明正文保持极度简短（1～2 句话、80 字以内，只确认核心目标即可），不要写长篇方案大纲，让用户秒级跳进工作台！**
@@ -210,6 +210,9 @@ public class AskService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService enterpriseConnectors;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.connector.FeishuUserDocsService feishuUserDocs;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
@@ -566,6 +569,7 @@ public class AskService {
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
         boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
         boolean hasConnectors = enterpriseConnectors != null && !enterpriseConnectors.listEnabledForWorkspace(ws).isEmpty();
+        boolean hasFeishuUserDocs = feishuUserDocs != null && feishuUserDocs.isAuthorized(ws);
         com.tcl.csot.zhiye.service.llm.LlmRoute route;
         try {
             route = router.forWorkspace(ws, modelRef == null ? com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO : modelRef, billingType);
@@ -590,7 +594,7 @@ public class AskService {
             try { emit(sink, "error", Json.obj().put("message", e.getMessage())); } catch (Exception ignored) { }
             return;
         }
-        if (!hasApp && !builtins && !hasMcp && !hasSources && !hasConnectors) {
+        if (!hasApp && !builtins && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs) {
             run(route, body(route, ws, content, skillAppIds, appId, history, type, assets, sourceContext), done, sink);
             return;
         }
@@ -603,7 +607,7 @@ public class AskService {
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
-                boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors) && round < MAX_TOOL_ROUNDS;
+                boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs) && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
                 req.put("stream", true);
@@ -611,7 +615,7 @@ public class AskService {
                 req.put("reasoning_effort", hasApp ? "low" : "medium");
                 req.putObject("stream_options").put("include_usage", true);
                 req.set("messages", msgs.deepCopy());
-                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, builtins, hasMcp, hasSources, hasConnectors, true, appId));
+                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, builtins, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, appId));
 
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
@@ -1040,20 +1044,29 @@ public class AskService {
         }
     }
 
-    /** 工作空间可用飞书多维表格与机器人目录，引导模型通过 bitable_list / feishu_send_card 实时调用 */
+    /** 工作空间可用飞书多维表格与机器人目录 + 个人飞书授权自由读文档引导 */
     String connectorCatalogContext(String ws) {
-        if (enterpriseConnectors == null) return "";
-        try {
-            return enterpriseConnectors.promptGuideForChat(ws);
-        } catch (Exception e) {
-            log.warn("读取企业连接器目录失败：{}", e.getMessage());
-            return "";
+        StringBuilder sb = new StringBuilder();
+        if (enterpriseConnectors != null) {
+            try {
+                sb.append(enterpriseConnectors.promptGuideForChat(ws));
+            } catch (Exception e) {
+                log.warn("读取企业连接器目录失败：{}", e.getMessage());
+            }
         }
+        if (feishuUserDocs != null) {
+            try {
+                sb.append(feishuUserDocs.promptGuideForChat(ws));
+            } catch (Exception e) {
+                log.warn("读取个人飞书授权目录失败：{}", e.getMessage());
+            }
+        }
+        return sb.toString();
     }
 
     private ArrayNode toolDefs(boolean hasApp, boolean appTools, boolean skillTool, boolean mcpTools,
                                boolean sourceTools, boolean connectorTools, boolean allowWriteConnectors,
-                               String appId) {
+                               boolean feishuUserTools, String appId) {
         ArrayNode tools = Json.M.createArrayNode();
         if (skillTool) {
             ObjectNode p0 = Json.obj();
@@ -1096,6 +1109,23 @@ public class AskService {
                 pfc.putObject("fields").put("type", "array").put("description", "可选双列键值字段数组，每项为 {\"label\":\"字段名\",\"value\":\"值\"}");
                 tools.add(tool("feishu_send_card", "仅当用户明确要求发送飞书通知、汇报或告警卡片到飞书群时调用（机器人已直接绑定目标群，无需群 ID）", pfc, "title"));
             }
+        }
+        if (feishuUserTools) {
+            ObjectNode pfs = Json.obj();
+            pfs.putObject("query").put("type", "string").put("description", "要搜索的飞书多维表格、知识库、云文档或电子表格名称关键词");
+            pfs.putObject("docsType").put("type", "string").put("description", "可选文档类型过滤：all / bitable / docx / sheet / wiki，默认 all");
+            tools.add(tool("feishu_search", "使用当前工作区的个人飞书授权按名称检索用户的飞书云文档、多维表格、知识库和电子表格（用户只说了名字没贴链接时调用）", pfs, "query"));
+
+            ObjectNode pfr = Json.obj();
+            pfr.putObject("url").put("type", "string").put("description", "完整的飞书文档或多维表格链接（支持 /base/、/wiki/、/docx/、/docs/、/sheets/）");
+            pfr.putObject("tableId").put("type", "string").put("description", "可选：多维表格包含多个子表时指定目标 tableId");
+            tools.add(tool("feishu_read_doc", "使用个人飞书授权直接读取任意飞书链接（多维表格/知识库/云文档/电子表格）的真实结构、表头与内容，无需提前去生态页登记", pfr, "url"));
+
+            ObjectNode pfb = Json.obj();
+            pfb.putObject("url").put("type", "string").put("description", "要绑定给应用使用的飞书多维表格链接（/base/ 或 /wiki/）");
+            pfb.putObject("name").put("type", "string").put("description", "可选：该多维表格的中文业务名称（如「产线异常台账」）");
+            pfb.putObject("tableId").put("type", "string").put("description", "可选：多维表格目标子表 tableId");
+            tools.add(tool("feishu_bind_bitable", "准备把个人飞书多维表格做成看板/应用前调用：将目标多维表格固化为受控工作空间连接器白名单（锁定表范围防越权），返回 connectorId 供应用调用 window.zhiye.bitable", pfb, "url"));
         }
         if (hasApp) {
             ObjectNode pRename = Json.obj();
@@ -1204,6 +1234,12 @@ public class AskService {
             case "bitable_list" -> "正在读取飞书多维表格…";
             case "bitable_create" -> "正在写入飞书多维表格…";
             case "feishu_send_card" -> "正在发送飞书通知卡片…";
+            case "feishu_search" -> {
+                String q = args.path("query").asText("").trim();
+                yield q.isEmpty() ? "正在检索你的飞书文档…" : "正在检索飞书文档「" + cap(q, 24) + "」…";
+            }
+            case "feishu_read_doc" -> "正在读取飞书文档内容…";
+            case "feishu_bind_bitable" -> "正在将飞书多维表格绑定为应用数据源…";
             default -> "正在处理请求…";
         };
     }
@@ -1333,6 +1369,63 @@ public class AskService {
                     if (thinking.length() < 20000) thinking.append(doneNote);
                     emit(sink, "thinking", Json.obj().put("text", doneNote));
                     yield Json.write(res);
+                }
+                case "feishu_search" -> {
+                    if (feishuUserDocs == null || !feishuUserDocs.isAuthorized(ws)) {
+                        yield "当前工作空间尚未开启个人飞书授权，请前往「生态管理 → 飞书与多维表格」授权后再检索个人文档。";
+                    }
+                    String q = args.path("query").asText(args.path("keyword").asText("")).trim();
+                    String docsType = args.path("docsType").asText(args.path("type").asText("all")).trim();
+                    String note = "正在按个人飞书授权检索文档「" + q + "」…\n";
+                    if (thinking.length() < 20000) thinking.append(note);
+                    emit(sink, "thinking", Json.obj().put("text", note));
+                    Map<String, Object> res = feishuUserDocs.searchFiles(ws, q, docsType);
+                    String doneNote = "已检索到 " + res.getOrDefault("total", 0) + " 篇匹配的飞书文档。\n";
+                    if (thinking.length() < 20000) thinking.append(doneNote);
+                    emit(sink, "thinking", Json.obj().put("text", doneNote));
+                    yield com.tcl.csot.zhiye.service.connector.FeishuUserDocsService.formatSearchResultForModel(res);
+                }
+                case "feishu_read_doc" -> {
+                    if (feishuUserDocs == null || !feishuUserDocs.isAuthorized(ws)) {
+                        yield "当前工作空间尚未开启个人飞书授权，请前往「生态管理 → 飞书与多维表格」授权后再直读链接。";
+                    }
+                    String url = args.path("url").asText(args.path("link").asText("")).trim();
+                    String tableId = args.path("tableId").asText("").trim();
+                    String note = "正在使用个人飞书授权读取文档内容…\n";
+                    if (thinking.length() < 20000) thinking.append(note);
+                    emit(sink, "thinking", Json.obj().put("text", note));
+                    Map<String, Object> res = feishuUserDocs.readDocByUrl(ws, url, tableId);
+                    String doneNote = "已成功读取飞书" + ("bitable".equals(res.get("docKind")) ? "多维表格" : "文档")
+                            + "「" + res.getOrDefault("title", "") + "」。\n";
+                    if (thinking.length() < 20000) thinking.append(doneNote);
+                    emit(sink, "thinking", Json.obj().put("text", doneNote));
+                    yield com.tcl.csot.zhiye.service.connector.FeishuUserDocsService.formatReadResultForModel(res);
+                }
+                case "feishu_bind_bitable" -> {
+                    if (feishuUserDocs == null || !feishuUserDocs.isAuthorized(ws)) {
+                        yield "当前工作空间尚未开启个人飞书授权，无法自动绑定多维表格。";
+                    }
+                    String url = args.path("url").asText(args.path("bitableUrl").asText("")).trim();
+                    String nameHint = args.path("name").asText("").trim();
+                    String tableId = args.path("tableId").asText("").trim();
+                    String note = "正在将该飞书多维表格绑定为受控应用连接器…\n";
+                    if (thinking.length() < 20000) thinking.append(note);
+                    emit(sink, "thinking", Json.obj().put("text", note));
+                    Map<String, Object> res = feishuUserDocs.bindBitableForApp(ws, url, nameHint, tableId);
+                    String cid = String.valueOf(res.getOrDefault("connectorId", ""));
+                    String cname = String.valueOf(res.getOrDefault("name", ""));
+                    boolean writable = Boolean.TRUE.equals(res.get("writable"));
+                    String doneNote = "已绑定多维表格连接器「" + cname + "」（connectorId=" + cid + "，"
+                            + (writable ? "可读写" : "仅只读") + "）。\n";
+                    if (thinking.length() < 20000) thinking.append(doneNote);
+                    emit(sink, "thinking", Json.obj().put("text", doneNote));
+                    yield "多维表格已固化为工作空间受控连接器白名单：\n"
+                            + "- connectorId: `" + cid + "`\n"
+                            + "- 名称：" + cname + "\n"
+                            + "- 权限：" + (writable ? "可读写（bitable:app）" : "仅只读（bitable:app:readonly，应用请做查询/图表/导出，勿生成写回按钮）") + "\n"
+                            + "- 真实表头字段：" + res.getOrDefault("fieldNames", List.of()) + "\n"
+                            + "- 是否复用已有连接器：" + res.getOrDefault("alreadyExisted", false) + "\n"
+                            + "请在回复与建应用说明中保留该 `connectorId`，前端应用将通过 `window.zhiye.bitable.list('" + cid + "')` 安全读取。";
                 }
                 case "search" -> searchTool(appId, commit, args.path("pattern").asText(""), args.path("prefix").asText(""));
                 case "cloud_data" -> cloud == null ? "云服务不可用"
@@ -1712,6 +1805,7 @@ public class AskService {
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
         boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
         boolean hasConnectors = enterpriseConnectors != null && !enterpriseConnectors.listEnabledForWorkspace(ws).isEmpty();
+        boolean hasFeishuUserDocs = feishuUserDocs != null && feishuUserDocs.isAuthorized(ws);
         ArrayNode msgs = Json.M.createArrayNode();
         String sys = PLAN_CHAT_SYSTEM + (app.isSkill() ? "" : "\n" + com.tcl.csot.zhiye.constants.Capabilities.PLAN) + ctx;
         msgs.addObject().put("role", "system").put("content", sys);
@@ -1732,7 +1826,7 @@ public class AskService {
             StringBuilder raw = new StringBuilder();
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (stopped.getAsBoolean()) return;
-                boolean allowEco = (hasMcp || hasSources || hasConnectors) && round < MAX_TOOL_ROUNDS;
+                boolean allowEco = (hasMcp || hasSources || hasConnectors || hasFeishuUserDocs) && round < MAX_TOOL_ROUNDS;
                 ObjectNode body = Json.obj();
                 body.put("model", route.model());
                 body.put("stream", true);
@@ -1740,7 +1834,7 @@ public class AskService {
                 body.put("reasoning_effort", "medium");
                 body.putObject("stream_options").put("include_usage", true);
                 body.set("messages", msgs.deepCopy());
-                if (allowEco) body.set("tools", toolDefs(false, false, false, hasMcp, hasSources, hasConnectors, false, null));
+                if (allowEco) body.set("tools", toolDefs(false, false, false, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, null));
 
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(body).getBytes(StandardCharsets.UTF_8));
                 ArrayNode toolCalls = Json.M.createArrayNode();

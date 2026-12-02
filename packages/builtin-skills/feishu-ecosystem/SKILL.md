@@ -13,8 +13,8 @@ description: Pallas 企业生态联动规范：优先通过平台受控企业连
 ## 1. 优先复用平台托管「企业连接器」（零密钥配置、开箱即用）
 在系统提示词的「平台已托管企业连接器」清单中查看当前工作空间已启用的真实 `connectorId`（全量直连公域 `open.feishu.cn`，凭据经 AES-256-GCM 加密托管在服务端）。
 
-### 1.0 普通网页应用前端免后端直发飞书卡片（首选！无需开云服务、无需写后端）
-只要页面代码里调用了 `window.zhiye.feishu.sendCard`，平台在预览和发布态会自动注入 SDK 并通过受控代理安全发往飞书（零密钥暴露，带限流与审计）：
+### 1.0 普通网页应用前端免后端直连飞书卡片与多维表格（首选！无需开云服务、无需写后端）
+只要页面代码里调用了 `window.zhiye.feishu.sendCard` 或 `window.zhiye.bitable.*`，平台在预览和发布态会自动注入 SDK 并通过受控代理安全访问飞书（零密钥暴露，服务端自动兼容个人飞书授权 Device Flow 与应用身份自动回退，仅允许读取已绑定连接器锁定的表格）：
 ```ts
 declare global {
   interface Window {
@@ -28,6 +28,19 @@ declare global {
           fields?: Array<{ label: string; value: string }>;
           buttons?: Array<{ label: string; url?: string; type?: 'primary' | 'default' | 'danger' }>;
         }) => Promise<{ ok: boolean; connectorId: string; connectorName: string }>;
+      };
+      bitable?: {
+        list: (connectorId?: string, opts?: { pageSize?: number; pageToken?: string }) => Promise<{
+          ok: boolean;
+          connectorId: string;
+          connectorName: string;
+          total: number;
+          fieldNames: string[];
+          items: Array<{ record_id: string; fields: Record<string, any> }>;
+          data?: { has_more?: boolean; page_token?: string; total?: number; items?: any[] };
+        }>;
+        create: (connectorId: string, fields: Record<string, any>) => Promise<{ ok: boolean; record_id: string; fields: Record<string, any> }>;
+        update: (connectorId: string, recordId: string, fields: Record<string, any>) => Promise<{ ok: boolean; record_id: string; fields: Record<string, any> }>;
       };
     };
   }
@@ -45,7 +58,15 @@ export async function pushFeishuCard(payload: {
   }
   return window.zhiye.feishu.sendCard(payload);
 }
+
+export async function loadBitableRecords(connectorId: string, pageSize = 100) {
+  if (!window.zhiye?.bitable) {
+    throw new Error('飞书多维表格代理仅在 Pallas 预览或发布站点中可用');
+  }
+  return window.zhiye.bitable.list(connectorId, { pageSize });
+}
 ```
+> **只读权限注意**：若 `.zhiye/connectors.json` 或提示词中标注该多维表格连接器为「仅只读（`writable: false`，例如复用星Claw默认 `bitable:app:readonly` 授权）」，请专注实现查询、筛选、图表统计与 CSV/Excel 导出，**不要生成会触发 403 的「新增/修改写回飞书」按钮**。
 
 ### 1.1 共享云服务应用（Deno 云函数 `functions/*.ts`）
 需要多表事务、服务端状态校验或组合读写飞书多维表格时，使用 Deno 云函数（宿主已原生注入 `ctx.feishu`、`ctx.bitable`、`ctx.org` 与 `ctx.source`，密钥不出服务端）：

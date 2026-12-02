@@ -5,6 +5,7 @@ import com.tcl.csot.zhiye.service.admin.AdminService;
 import com.tcl.csot.zhiye.service.connector.AutomationTriggerService;
 import com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService;
 import com.tcl.csot.zhiye.service.connector.FeishuControlPlaneService;
+import com.tcl.csot.zhiye.service.connector.FeishuOAuthService;
 import com.tcl.csot.zhiye.util.CurrentPrincipal;
 import com.tcl.csot.zhiye.util.Json;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,17 +27,20 @@ public class FeishuConnectorController {
     private final EnterpriseConnectorService connectors;
     private final AutomationTriggerService triggers;
     private final FeishuControlPlaneService feishu;
+    private final FeishuOAuthService feishuOAuth;
     private final AdminService admin;
     private final CurrentPrincipal principal;
 
     public FeishuConnectorController(EnterpriseConnectorService connectors,
                                      AutomationTriggerService triggers,
                                      FeishuControlPlaneService feishu,
+                                     FeishuOAuthService feishuOAuth,
                                      AdminService admin,
                                      CurrentPrincipal principal) {
         this.connectors = connectors;
         this.triggers = triggers;
         this.feishu = feishu;
+        this.feishuOAuth = feishuOAuth;
         this.admin = admin;
         this.principal = principal;
     }
@@ -84,6 +88,41 @@ public class FeishuConnectorController {
     public Map<String, Object> testForWorkspace(@PathVariable String id,
                                                 @RequestBody(required = false) JsonNode body) {
         return connectors.testConnectorForWorkspace(ws(), id, body);
+    }
+
+    /** 配置弹窗内一键探测飞书多维表格的数据表列表与字段名（支持个人飞书授权 / 应用身份及无权限自动回退个人授权）。 */
+    @PostMapping("/api/connectors/feishu/probe-bitable")
+    public Map<String, Object> probeBitable(@RequestBody(required = false) JsonNode body) {
+        return connectors.probeBitableTables(ws(), body);
+    }
+
+    // ==================== 工作区级飞书个人授权（Device Flow，复用星Claw应用，免全局应用、免回调域名） ====================
+
+    @GetMapping("/api/connectors/feishu/oauth/status")
+    public Map<String, Object> feishuOAuthStatus() {
+        return feishuOAuth.statusView(ws());
+    }
+
+    @PostMapping("/api/connectors/feishu/oauth/device/start")
+    public Map<String, Object> feishuOAuthDeviceStart(@RequestBody(required = false) JsonNode body) {
+        return feishuOAuth.startDeviceFlow(ws(), body == null ? Json.obj() : body);
+    }
+
+    @PostMapping("/api/connectors/feishu/oauth/device/poll")
+    public Map<String, Object> feishuOAuthDevicePoll(@RequestBody(required = false) JsonNode body) {
+        String flowId = body != null ? body.path("flowId").asText("") : "";
+        Map<String, Object> res = feishuOAuth.pollDeviceFlow(ws(), flowId);
+        if ("authorized".equals(res.get("status"))) {
+            connectors.clearFallbackAuthCacheForWorkspace(ws());
+        }
+        return res;
+    }
+
+    @DeleteMapping("/api/connectors/feishu/oauth")
+    public Map<String, Object> feishuOAuthDisconnect(@RequestParam(defaultValue = "false") boolean clearApp) {
+        feishuOAuth.disconnect(ws(), clearApp);
+        connectors.clearFallbackAuthCacheForWorkspace(ws());
+        return Map.of("ok", true, "oauth", feishuOAuth.statusView(ws()));
     }
 
     @GetMapping("/api/admin/connectors")

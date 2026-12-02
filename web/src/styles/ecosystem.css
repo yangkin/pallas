@@ -1652,7 +1652,390 @@
 
 @media (max-width: 680px) {
   .ast-modal-grid,
-  .ast-cap-grid {
+  .ast-cap-grid,
+  .eco-auth-seg {
     grid-template-columns: 1fr;
   }
+}
+
+/* ==================== 飞书个人授权（星Claw 复用 / Device Flow）与多维表格探表 ==================== */
+.eco-oauth-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid #d7e6ff;
+  background: linear-gradient(135deg, #ffffff 0%, #f3f7ff 100%);
+  box-shadow: 0 4px 16px rgba(22, 93, 255, 0.05);
+}
+.eco-oauth-bar.is-connected {
+  border-color: #a7f3d0;
+  background: linear-gradient(135deg, #ffffff 0%, #ecfdf5 100%);
+  box-shadow: 0 4px 16px rgba(5, 150, 105, 0.06);
+}
+.eco-oauth-bar.is-warn {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #ffffff 0%, #fffbeb 100%);
+}
+.eco-oauth-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  flex: 1 1 380px;
+  min-width: 300px;
+}
+.eco-oauth-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  background: #e8f0ff;
+  color: #165dff;
+}
+.eco-oauth-bar.is-connected .eco-oauth-icon {
+  background: #d1fae5;
+  color: #047857;
+}
+.eco-oauth-bar.is-warn .eco-oauth-icon {
+  background: #fef3c7;
+  color: #b45309;
+}
+.eco-oauth-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+.eco-oauth-copy {
+  flex: 1;
+  min-width: 0;
+}
+.eco-oauth-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: #0f172a;
+}
+.eco-oauth-desc {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #52627a;
+}
+.eco-oauth-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.eco-oauth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.eco-pill.is-amber {
+  background: #fef3c7;
+  color: #b45309;
+}
+.eco-pill.is-blue {
+  background: #eff4ff;
+  color: #165dff;
+}
+
+/* 星Claw 引导卡片 */
+.eco-starclaw-box {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid #cce0ff;
+  background: linear-gradient(135deg, #f5f9ff 0%, #eef4ff 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.eco-starclaw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+.eco-starclaw-head b {
+  font-size: 12.5px;
+  color: #0e42d2;
+  min-width: 0;
+}
+.eco-starclaw-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: #165dff;
+  text-decoration: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #c2d7ff;
+  transition: background 0.15s, border-color 0.15s;
+}
+.eco-starclaw-link:hover {
+  background: #e8f0ff;
+  border-color: #165dff;
+}
+.eco-starclaw-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #334155;
+}
+.eco-starclaw-steps li + li {
+  margin-top: 2px;
+}
+
+/* Device Flow Step 2 授权确认框 */
+.eco-device-box {
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid #cbdcfb;
+  background: #f8fbff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.eco-device-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.eco-device-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px dashed #b9cff9;
+  font-size: 12.5px;
+  color: #475569;
+}
+.eco-device-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: #0e42d2;
+}
+.eco-device-poll {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #334155;
+}
+.eco-device-poll-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.eco-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #165dff;
+  box-shadow: 0 0 0 0 rgba(22, 93, 255, 0.45);
+  animation: ecoPulse 1.6s infinite;
+  flex: none;
+}
+@keyframes ecoPulse {
+  0% { box-shadow: 0 0 0 0 rgba(22, 93, 255, 0.45); }
+  70% { box-shadow: 0 0 0 8px rgba(22, 93, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(22, 93, 255, 0); }
+}
+
+/* 多维表格访问身份 2 列选择卡 */
+.eco-auth-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.eco-auth-opt {
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.eco-auth-opt:hover {
+  border-color: #93b8ff;
+}
+.eco-auth-opt.active {
+  border-color: #165dff;
+  background: #f3f7ff;
+  box-shadow: 0 0 0 2px rgba(22, 93, 255, 0.12);
+}
+.eco-auth-opt b {
+  font-size: 13px;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.eco-auth-opt small {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+.eco-reuse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e6edf7;
+  background: #f8fafd;
+}
+.eco-reuse-row b {
+  display: block;
+  font-size: 12.5px;
+  color: #0f172a;
+}
+.eco-reuse-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.eco-warn-box {
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.eco-ok-box {
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.eco-url-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+
+.eco-probe-box {
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid #c7dcff;
+  background: #f6f9ff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.eco-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.eco-field-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.eco-field-chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #d5e3fb;
+  color: #1e3a8a;
+}
+
+.eco-lock-note {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.45;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+}
+
+/* 创造/对话页「生态」弹框内的个人飞书授权状态提示 */
+.eco-pop-feishu-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 4px 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.eco-pop-feishu-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  margin-top: 5px;
+  flex: none;
+}
+.eco-pop-feishu-tip b {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.eco-pop-feishu-tip span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #047857;
 }

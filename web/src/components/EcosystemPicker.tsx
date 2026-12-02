@@ -27,7 +27,7 @@ export function appendEcosystemContext(prompt: string, items: EcosystemItem[]): 
   if (!items.length) return prompt;
   const lines = items.map((it) => {
     if (it.category === 'feishu_bitable') {
-      return `- 飞书多维表格「${it.name}」（connectorId: \`${it.id}\`）：对话中可直接调用 \`bitable_list\` 实时查询真实字段与最新记录（需新增记录时调 \`bitable_create\`）；搭建看板或应用时先用 \`inspect_bitable\` 探测真实表头，再接入读写同步（云函数用 ctx.bitable，全栈后端用 ZHIYE_CONNECTOR_API/bitable）`;
+      return `- 飞书多维表格「${it.name}」（connectorId: \`${it.id}\`）：对话中可直接调用 \`bitable_list\` 实时查询真实字段与最新记录（需新增记录时调 \`bitable_create\`）；搭建看板或应用时先用 \`inspect_bitable\` 探测真实表头，普通网页直接用 \`window.zhiye.bitable.list('${it.id}')\` 免后端安全读取（云函数用 ctx.bitable，全栈后端用 ZHIYE_CONNECTOR_API/bitable）`;
     }
     if (it.category === 'mcp') {
       return `- 企业知识与工具 MCP「${it.name}」（serverKey: \`${it.id}\`）：对话与开发时均可直接调用 \`mcp_call\` 实时查询或获取真实规范与数据`;
@@ -347,6 +347,12 @@ export function EcosystemPickerModal({
     enabled: open,
     staleTime: 15_000,
   });
+  const feishuOAuthQ = useQuery({
+    queryKey: ['workspace-feishu-oauth'],
+    queryFn: api.feishuOAuthStatus,
+    enabled: open,
+    staleTime: 20_000,
+  });
   const mcpQ = useQuery({
     queryKey: ['workspace-mcp-servers'],
     queryFn: api.mcpServersList,
@@ -486,7 +492,16 @@ export function EcosystemPickerModal({
       ) : null}
 
       <div className="eco-pop-body" role="listbox" aria-label="选用企业生态">
-        {!hasAnyList && !showAssistant && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
+        {feishuOAuthQ.data?.connected && (cat === 'all' || cat === 'feishu') ? (
+          <div className="eco-pop-feishu-tip">
+            <span className="eco-pop-feishu-dot" aria-hidden="true" />
+            <div>
+              <b>已开启个人飞书授权（{feishuOAuthQ.data.name || '飞书账号'}）</b>
+              <span>对话中可直接粘贴任意 /base/ /wiki/ /docx/ 链接或说文档名检索，无需逐表预登记</span>
+            </div>
+          </div>
+        ) : null}
+        {!hasAnyList && !showAssistant && !feishuOAuthQ.data?.connected && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
           <div className="eco-pop-empty">没有匹配的生态能力，点击右下角前往「生态」管理与添加。</div>
         ) : null}
 
@@ -497,7 +512,15 @@ export function EcosystemPickerModal({
               const id = String(c.id ?? '');
               const name = String(c.name ?? id);
               const kind = String(c.kind ?? 'feishu_bot') === 'feishu_bitable' ? 'feishu_bitable' : 'feishu_bot';
+              const writable = c.writable !== false;
+              const authMode = String(c.authMode ?? '');
               const on = selectedIds.has(id);
+              const bitableDesc =
+                authMode === 'user_oauth'
+                  ? writable
+                    ? '个人飞书授权 · 查字段/做看板/可读写'
+                    : '个人飞书授权（只读）· 查字段/统计/做看板'
+                  : '飞书多维表格 · 查字段/做看板/同步写入';
               return (
                 <div
                   key={id}
@@ -512,7 +535,7 @@ export function EcosystemPickerModal({
                   </div>
                   <div className="eco-pop-item-copy">
                     <div className="eco-pop-item-title">{name}</div>
-                    <div className="eco-pop-item-desc">{kind === 'feishu_bitable' ? '飞书多维表格 · 查字段/做看板/同步写入' : '飞书群机器人 · 发通知/审批卡片'}</div>
+                    <div className="eco-pop-item-desc">{kind === 'feishu_bitable' ? bitableDesc : '飞书群机器人 · 发通知/审批卡片'}</div>
                   </div>
                   <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
                 </div>

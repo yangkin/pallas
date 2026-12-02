@@ -197,7 +197,8 @@ public class SiteFilter extends OncePerRequestFilter {
                 || astCfg != null
                 || ai.usesAi(build.get().publishPrefix())
                 || ai.buildUses(build.get().publishPrefix(), "zhiye.fn")
-                || ai.buildUses(build.get().publishPrefix(), "zhiye.feishu");
+                || ai.buildUses(build.get().publishPrefix(), "zhiye.feishu")
+                || ai.buildUses(build.get().publishPrefix(), "zhiye.bitable");
         String inject = null;
         if (needSdk) {
             Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
@@ -379,7 +380,7 @@ public class SiteFilter extends OncePerRequestFilter {
         boolean enabled = jdbc.sql("select count(*) from app_cloud where app_id = ? and status = 'on'")
                 .params(appId).query(Long.class).single() > 0;
         Map<String, Object> astCfg = assistantClientCfg(appId, true);
-        if (!enabled && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu")) return body;
+        if (!enabled && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu") && !ai.buildUses(prefix, "zhiye.bitable")) return body;
         // publicBaseUrl 结尾可能有斜杠，统一去掉；预览页在站点域，/cloud/* 在 api 域，必须用绝对地址
         String base = props.publicBaseUrl().replaceAll("/+$", "");
         // /cloud/sdk.js 在加载时读取 window.__ZHIYE_CLOUD__，所以配置脚本必须排在它前面
@@ -515,6 +516,10 @@ public class SiteFilter extends OncePerRequestFilter {
                 if (!"POST".equals(req.getMethod())) throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
                 String pp = versions.find(app.get().publishedVersionId()).flatMap(x -> versions.build(x.buildId())).map(b -> b.publishPrefix()).orElse(null);
                 if (!ai.buildUses(pp, "zhiye.feishu")) throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "FEISHU_NOT_USED", "这个应用没有接入飞书卡片推送");
+            } else if (uri.equals("/__zhiye/feishu/bitable/list") || uri.equals("/__zhiye/feishu/bitable/create") || uri.equals("/__zhiye/feishu/bitable/update")) {
+                if (!"POST".equals(req.getMethod())) throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
+                String pp = versions.find(app.get().publishedVersionId()).flatMap(x -> versions.build(x.buildId())).map(b -> b.publishPrefix()).orElse(null);
+                if (!ai.buildUses(pp, "zhiye.bitable")) throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "BITABLE_NOT_USED", "这个应用没有接入飞书多维表格");
             } else if (uri.startsWith("/__zhiye/fn/")) {
                 if (!"POST".equals(req.getMethod())) throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
             } else if (!(uri.equals("/__zhiye/me") || uri.startsWith("/__zhiye/db/") || uri.equals("/__zhiye/storage") || uri.startsWith("/__zhiye/storage/")))

@@ -84,6 +84,38 @@
       return call('POST', '/feishu/send-card', opts || {});
     },
   };
+  /* 飞书多维表格安全代理读写（免后端、免开云服务、仅限访问工作区已绑定的表格连接器，密钥与个人 OAuth 令牌绝不暴露前端）：
+     list(connectorId?, { pageSize?, pageToken? }) / create(connectorId, fields) / update(connectorId, recordId, fields) */
+  window.zhiye.bitable = {
+    list: async function (connectorIdOrOpts, opts) {
+      var body = {};
+      if (connectorIdOrOpts && typeof connectorIdOrOpts === 'object') {
+        body = Object.assign({}, connectorIdOrOpts);
+      } else {
+        body = Object.assign({}, opts || {});
+        if (typeof connectorIdOrOpts === 'string' && connectorIdOrOpts) body.connectorId = connectorIdOrOpts;
+      }
+      return call('POST', '/feishu/bitable/list', body);
+    },
+    create: async function (connectorIdOrOpts, fields) {
+      var body = {};
+      if (connectorIdOrOpts && typeof connectorIdOrOpts === 'object' && fields === undefined) {
+        body = Object.assign({}, connectorIdOrOpts);
+      } else {
+        body = { connectorId: connectorIdOrOpts || '', fields: fields || {} };
+      }
+      return call('POST', '/feishu/bitable/create', body);
+    },
+    update: async function (connectorIdOrOpts, recordId, fields) {
+      var body = {};
+      if (connectorIdOrOpts && typeof connectorIdOrOpts === 'object' && recordId === undefined) {
+        body = Object.assign({}, connectorIdOrOpts);
+      } else {
+        body = { connectorId: connectorIdOrOpts || '', recordId: recordId || '', fields: fields || {} };
+      }
+      return call('POST', '/feishu/bitable/update', body);
+    },
+  };
   /* 应用内悬浮 AI 助手扩展口：高级应用可主动注册结构化上下文提供器，或以代码唤起助手提问 */
   var assistantProviders = [];
   window.__ZHIYE_ASSISTANT_HOOKS__ = {

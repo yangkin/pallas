@@ -741,6 +741,34 @@ export const api = {
       method: 'POST',
       ...(payload ? { body: payload } : {}),
     }),
+  feishuOAuthStatus: () =>
+    request<import('../lib/feishuHelpers').FeishuOAuthStatus>('/api/connectors/feishu/oauth/status'),
+  feishuOAuthDeviceStart: (body: {
+    brand?: 'feishu' | 'lark';
+    appId?: string;
+    appSecret?: string;
+    scopeMode?: string;
+    customScopes?: string;
+  }) =>
+    request<import('../lib/feishuHelpers').FeishuDeviceStartResponse>('/api/connectors/feishu/oauth/device/start', {
+      method: 'POST',
+      body,
+    }),
+  feishuOAuthDevicePoll: (flowId: string) =>
+    request<import('../lib/feishuHelpers').FeishuDevicePollResponse>('/api/connectors/feishu/oauth/device/poll', {
+      method: 'POST',
+      body: { flowId },
+    }),
+  feishuOAuthDisconnect: (clearApp = false) =>
+    request<{ ok: boolean; oauth: import('../lib/feishuHelpers').FeishuOAuthStatus }>(
+      `/api/connectors/feishu/oauth?clearApp=${clearApp ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  feishuProbeBitable: (body: Record<string, unknown>) =>
+    request<import('../lib/feishuHelpers').FeishuProbeResult>('/api/connectors/feishu/probe-bitable', {
+      method: 'POST',
+      body,
+    }),
   mcpServersList: () => request<Record<string, unknown>[]>('/api/mcp-servers'),
   mcpServerCreate: (input: Record<string, unknown>) =>
     request<Record<string, unknown>>('/api/mcp-servers', { method: 'POST', body: input }),

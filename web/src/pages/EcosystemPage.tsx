@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
@@ -6,7 +6,20 @@ import { qk } from '../api/queries';
 import { hasNoPreview, type DataSourceInfo } from '../api/types';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
+import {
+  bitableAuthBadge,
+  formatBitableTestSummary,
+  formatFeishuScopeBadges,
+  parseFeishuBitableUrl,
+  replaceBitableUrlTableId,
+  validateBitableDraft,
+  type BitableAuthMode,
+  type FeishuDeviceStartResponse,
+  type FeishuOAuthStatus,
+  type FeishuProbeResult,
+} from '../lib/feishuHelpers';
 import { Modal } from '../components/Modal';
+import { Select } from '../components/Select';
 import { confirmDialog } from '../components/ConfirmDialog';
 import { AgwCatalog } from '../components/AgwCatalog';
 import { SourceForm, SourceTest, useSources } from '../components/DataSourceDialog';
@@ -25,6 +38,7 @@ export function EcosystemPage() {
   const [tab, setTab] = useState<EcoTab>('feishu');
   const [query, setQuery] = useState('');
   const [feishuModal, setFeishuModal] = useState<null | { existing: Record<string, unknown> | null }>(null);
+  const [deviceAuthOpen, setDeviceAuthOpen] = useState(false);
   const [feishuTestModal, setFeishuTestModal] = useState<null | { id: string; name: string; keyword?: string }>(null);
   const [mcpModal, setMcpModal] = useState<null | { existing: Record<string, unknown> | null }>(null);
   const [agwModal, setAgwModal] = useState<AgwModal>(null);
@@ -38,6 +52,7 @@ export function EcosystemPage() {
   const [mcpTestResults, setMcpTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   const connQ = useQuery({ queryKey: ['workspace-connectors'], queryFn: api.connectorsList, staleTime: 15_000 });
+  const feishuOAuthQ = useQuery({ queryKey: ['workspace-feishu-oauth'], queryFn: api.feishuOAuthStatus, staleTime: 15_000 });
   const sourcesQ = useSources(true);
   const mcpQ = useQuery({ queryKey: ['workspace-mcp-servers'], queryFn: api.mcpServersList, staleTime: 30_000 });
   const appsQ = useQuery({ queryKey: ['apps'], queryFn: () => api.listApps(), staleTime: 15_000 });
@@ -100,19 +115,41 @@ export function EcosystemPage() {
     }
   };
 
-  const handleTestConnector = async (id: string) => {
+  const handleTestConnector = async (id: string, isBitable = false) => {
     setTestingId(id);
     try {
-      await api.connectorTest(id);
-      const text = '连通正常，已连接飞书开放平台';
+      const res = await api.connectorTest(id);
+      const text = isBitable ? formatBitableTestSummary(res) : '连通正常，已连接飞书开放平台';
       setTestResults((prev) => ({ ...prev, [id]: { ok: true, text } }));
-      toast(`连接器${text}`);
+      toast(isBitable ? text : `连接器${text}`);
     } catch (e) {
       const msg = errorMessage(e);
       setTestResults((prev) => ({ ...prev, [id]: { ok: false, text: msg } }));
       toast(msg, 'error');
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleDisconnectFeishuOAuth = async (clearApp: boolean) => {
+    const ok = await confirmDialog({
+      title: clearApp ? '清除工作区飞书应用配置与授权？' : '解除当前个人飞书授权？',
+      message: clearApp
+        ? '将同时清除已保存的个人令牌和星Claw/自建应用 App ID / App Secret；已关联的多维表格需重新配置或授权后方可继续访问。'
+        : '将立即撤销当前工作区托管的个人飞书令牌（保留已保存的 App ID / App Secret 供应用身份或下次一键重授）。',
+      confirmLabel: clearApp ? '确认清除' : '解除授权',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.feishuOAuthDisconnect(clearApp);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['workspace-feishu-oauth'] }),
+        qc.invalidateQueries({ queryKey: ['workspace-connectors'] }),
+      ]);
+      toast(clearApp ? '已清除工作区飞书应用与个人授权' : '已解除个人飞书授权');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
     }
   };
 
@@ -285,138 +322,251 @@ export function EcosystemPage() {
         </div>
       ) : null}
 
-      {/* Tab 1: 飞书机器人与多维表格 */}
+      {/* Tab 1: 飞书个人授权 + 飞书机器人与多维表格 */}
       {tab === 'feishu' ? (
-        connectors.length === 0 && !connQ.isLoading ? (
-          <div className="eco-empty-card">
-            <Icon name="globe" />
-            <h3>{query ? '没有匹配的飞书连接器' : '还没有飞书连接器'}</h3>
-            <p>添加你的飞书群机器人 Webhook 或粘贴飞书多维表格链接，密钥加密托管在当前工作空间，随时可测试连通并在对话中勾选使用。</p>
-            <button type="button" className="primary-button" onClick={() => setFeishuModal({ existing: null })}>
-              <Icon name="plus" /> 添加飞书连接器
-            </button>
-          </div>
-        ) : (
-          <div className="eco-grid">
-            {connectors.map((c) => {
-              const id = String(c.id ?? '');
-              const name = String(c.name ?? id);
-              const isBitable = String(c.kind ?? '') === 'feishu_bitable';
-              const cfg = (c.config && typeof c.config === 'object' ? c.config : {}) as Record<string, unknown>;
-              const keyword = String(cfg.keyword ?? '').trim();
-              const owned = Boolean(c.owned);
-              const tr = testResults[id];
-              return (
-                <article key={id} className="eco-card">
-                  <div className="eco-card-head">
-                    <span className={`eco-card-icon ${isBitable ? '' : 'is-green'}`}>
-                      <Icon name={isBitable ? 'database' : 'globe'} />
-                    </span>
-                    <div className="eco-card-title">
-                      <h3>{name}</h3>
-                      <div className="eco-badges">
-                        <span className="eco-pill">{isBitable ? '飞书多维表格' : '飞书群机器人'}</span>
-                        <span className="eco-pill is-live">{isBitable ? '飞书直连' : '已绑定目标群 · 免配群 ID'}</span>
-                        {!isBitable && keyword ? <span className="eco-pill">关键词：{keyword}</span> : null}
-                        <span className={`eco-pill ${owned ? 'is-owned' : ''}`}>
-                          {owned ? '我添加的' : '平台托管'}
-                        </span>
-                        <span className="eco-pill">限流 {String(c.rateLimitPerMin ?? 60)}/min</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* 顶部工作区级个人飞书授权状态卡（推荐复用星Claw应用） */}
+          {(() => {
+            const st = feishuOAuthQ.data;
+            const connected = Boolean(st?.connected);
+            const isWarn = !connected && (st?.status === 'expired' || st?.status === 'error');
+            const scopeBadges = formatFeishuScopeBadges(st);
+            return (
+              <section className={`eco-oauth-bar${connected ? ' is-connected' : isWarn ? ' is-warn' : ''}`}>
+                <div className="eco-oauth-left">
+                  <span className="eco-oauth-icon">
+                    <Icon name={connected ? 'check' : 'globe'} />
+                  </span>
+                  <div className="eco-oauth-copy">
+                    <div className="eco-oauth-title">
+                      {connected
+                        ? `已授权个人飞书 · ${st?.name || '飞书账号'}`
+                        : isWarn
+                          ? '个人飞书授权已失效，需要重新授权'
+                          : st?.hasApp
+                            ? '已配置飞书应用，尚未完成个人飞书授权'
+                            : '工作区飞书个人授权 · 复用星Claw应用，免逐表添加协作者'}
+                      {st?.appId ? <span className="eco-pill" style={{ fontFamily: 'ui-monospace, monospace' }}>{st.appId}</span> : null}
+                      {connected ? <span className="eco-pill is-live">自动续期 · 对话可直读链接</span> : null}
+                    </div>
+                    <p className="eco-oauth-desc">
+                      {connected
+                        ? '在「创造」或工作台对话中，直接粘贴任意飞书链接（多维表格 / Wiki / 云文档 / 电子表格）或直接说文档名检索，无需逐表登记；做成应用时自动锁定单表白名单防越权。'
+                        : isWarn && st?.lastError
+                          ? `上次续期/调用异常：${st.lastError}（点击右侧 5 秒重新授权即可恢复）`
+                          : '从五星AI岛星Claw页面复制已有的飞书应用 App ID 和 App Secret 贴入并点击同意授权，即可按你的飞书权限批量读取多维表格、知识库和云文档（不会顶掉星Claw登录态）。'}
+                    </p>
+                    {scopeBadges.length > 0 ? (
+                      <div className="eco-oauth-scopes">
+                        {scopeBadges.map((b) => (
+                          <span
+                            key={b.label}
+                            className={`eco-pill ${b.tone === 'green' ? 'is-live' : b.tone === 'blue' ? 'is-blue' : ''}`}
+                          >
+                            {b.label}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="eco-oauth-actions">
+                  {connected ? (
+                    <>
+                      <button
+                        type="button"
+                        className="eco-use-btn is-primary"
+                        onClick={() =>
+                          goUse({
+                            prefillPrompt: '帮我检索一下我飞书里最近的多维表格和云文档，列出前 10 个标题和链接',
+                          })
+                        }
+                      >
+                        <Icon name="spark" /> 去对话直接用
+                      </button>
+                      <button type="button" className="subtle-button" onClick={() => setDeviceAuthOpen(true)}>
+                        重新授权
+                      </button>
+                      <button type="button" className="subtle-button" onClick={() => void handleDisconnectFeishuOAuth(false)}>
+                        解除授权
+                      </button>
+                      <button
+                        type="button"
+                        className="subtle-button"
+                        style={{ color: '#dc2626' }}
+                        onClick={() => void handleDisconnectFeishuOAuth(true)}
+                      >
+                        清除应用
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className="primary-button" onClick={() => setDeviceAuthOpen(true)}>
+                        <Icon name="spark" /> {st?.hasApp ? '立即完成个人授权' : '连接个人飞书（推荐复用星Claw）'}
+                      </button>
+                      {st?.hasApp ? (
+                        <button
+                          type="button"
+                          className="subtle-button"
+                          style={{ color: '#dc2626' }}
+                          onClick={() => void handleDisconnectFeishuOAuth(true)}
+                        >
+                          清除应用
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              </section>
+            );
+          })()}
+
+          {connectors.length === 0 && !connQ.isLoading ? (
+            <div className="eco-empty-card">
+              <Icon name="globe" />
+              <h3>{query ? '没有匹配的飞书连接器' : '还没有飞书连接器'}</h3>
+              <p>可添加飞书群机器人 Webhook 发卡片/告警，或固化常用飞书多维表格（支持个人飞书授权免加文档应用，也可在授权后直接在对话粘贴链接自动绑定）。</p>
+              <button type="button" className="primary-button" onClick={() => setFeishuModal({ existing: null })}>
+                <Icon name="plus" /> 添加飞书连接器
+              </button>
+            </div>
+          ) : (
+            <div className="eco-grid">
+              {connectors.map((c) => {
+                const id = String(c.id ?? '');
+                const name = String(c.name ?? id);
+                const isBitable = String(c.kind ?? '') === 'feishu_bitable';
+                const cfg = (c.config && typeof c.config === 'object' ? c.config : {}) as Record<string, unknown>;
+                const keyword = String(cfg.keyword ?? '').trim();
+                const owned = Boolean(c.owned);
+                const tr = testResults[id];
+                const badge = isBitable ? bitableAuthBadge(c) : null;
+                return (
+                  <article key={id} className="eco-card">
+                    <div className="eco-card-head">
+                      <span className={`eco-card-icon ${isBitable ? '' : 'is-green'}`}>
+                        <Icon name={isBitable ? 'database' : 'globe'} />
+                      </span>
+                      <div className="eco-card-title">
+                        <h3>{name}</h3>
+                        <div className="eco-badges">
+                          <span className="eco-pill">{isBitable ? '飞书多维表格' : '飞书群机器人'}</span>
+                          {isBitable && badge ? (
+                            <span
+                              className={`eco-pill ${badge.tone === 'green' ? 'is-live' : badge.tone === 'amber' ? 'is-amber' : 'is-blue'}`}
+                              title={badge.title}
+                            >
+                              {badge.label}
+                            </span>
+                          ) : (
+                            <span className="eco-pill is-live">已绑定目标群 · 免配群 ID</span>
+                          )}
+                          {!isBitable && keyword ? <span className="eco-pill">关键词：{keyword}</span> : null}
+                          <span className={`eco-pill ${owned ? 'is-owned' : ''}`}>
+                            {owned ? '我添加的' : '平台托管'}
+                          </span>
+                          <span className="eco-pill">限流 {String(c.rateLimitPerMin ?? 60)}/min</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  {tr ? (
-                    <div className={`eco-test-banner ${tr.ok ? 'ok' : 'err'}`}>
-                      {tr.ok ? '✓ ' : '✗ '}{tr.text}
-                    </div>
-                  ) : null}
-                  <div className="eco-card-use-bar">
-                    {isBitable ? (
-                      <>
-                        <button
-                          type="button"
-                          className="eco-use-btn is-primary"
-                          onClick={() =>
-                            goUse({
-                              prefillEcosystem: { id, category: 'feishu_bitable', name },
-                              prefillPrompt: `帮我调用飞书多维表格「${name}」，读取真实字段名和最新记录并整理成表格展示`,
-                            })
-                          }
-                        >
-                          <Icon name="spark" /> 去对话调用
-                        </button>
-                        <button
-                          type="button"
-                          className="eco-use-btn"
-                          onClick={() =>
-                            goUse({
-                              prefillEcosystem: { id, category: 'feishu_bitable', name },
-                              prefillPrompt: `先实时调用飞书多维表格「${name}」获取真实字段与样本数据，再基于真实结构帮我把返回内容做成交互式数据看板应用`,
-                            })
-                          }
-                        >
-                          <Icon name="grid" /> 做成看板
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="eco-use-btn is-primary"
-                          onClick={() =>
-                            goUse({
-                              prefillEcosystem: { id, category: 'feishu_bot', name },
-                              prefillPrompt: `帮我做一个轻量的异常上报与值班通知网页应用（免后端，直接调用 window.zhiye.feishu.sendCard 推送飞书卡片），包含上报表单（事件标题、级别、所属模块、详细说明）和本地发送历史；提交时立即通过飞书机器人「${name}」推送对应颜色卡片到目标群`,
-                            })
-                          }
-                        >
-                          <Icon name="grid" /> 做上报/告警页
-                        </button>
-                        <button
-                          type="button"
-                          className="eco-use-btn"
-                          onClick={() =>
-                            goUse({
-                              prefillEcosystem: { id, category: 'feishu_bot', name },
-                              prefillPrompt: `帮我用飞书机器人「${name}」整理并发送一条工作汇报卡片`,
-                            })
-                          }
-                        >
-                          <Icon name="spark" /> 去对话发卡
-                        </button>
-                        <button
-                          type="button"
-                          className="eco-use-btn"
-                          onClick={() => setFeishuTestModal({ id, name, keyword })}
-                        >
-                          <Icon name="send" /> 自定义试发
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  <div className="eco-card-foot">
-                    <span className="eco-card-id" title={id}>{id}</span>
-                    <div className="eco-card-actions">
-                      <button type="button" className="subtle-button" disabled={testingId === id} onClick={() => void handleTestConnector(id)}>
-                        {testingId === id ? '测试中…' : '测试连通'}
-                      </button>
-                      {owned ? (
+                    {tr ? (
+                      <div className={`eco-test-banner ${tr.ok ? 'ok' : 'err'}`}>
+                        {tr.ok ? '✓ ' : '✗ '}{tr.text}
+                      </div>
+                    ) : null}
+                    <div className="eco-card-use-bar">
+                      {isBitable ? (
                         <>
-                          <button type="button" className="subtle-button" onClick={() => setFeishuModal({ existing: c })}>
-                            编辑
+                          <button
+                            type="button"
+                            className="eco-use-btn is-primary"
+                            onClick={() =>
+                              goUse({
+                                prefillEcosystem: { id, category: 'feishu_bitable', name },
+                                prefillPrompt: `帮我调用飞书多维表格「${name}」，读取真实字段名和最新记录并整理成表格展示`,
+                              })
+                            }
+                          >
+                            <Icon name="spark" /> 去对话调用
                           </button>
-                          <button type="button" className="subtle-button" style={{ color: '#dc2626' }} onClick={() => void handleDeleteConnector(id, name)}>
-                            删除
+                          <button
+                            type="button"
+                            className="eco-use-btn"
+                            onClick={() =>
+                              goUse({
+                                prefillEcosystem: { id, category: 'feishu_bitable', name },
+                                prefillPrompt: `先实时调用飞书多维表格「${name}」获取真实字段与样本数据，再基于真实结构帮我把返回内容做成交互式数据看板应用（普通网页使用 window.zhiye.bitable.list 免后端读取）`,
+                              })
+                            }
+                          >
+                            <Icon name="grid" /> 做成看板
                           </button>
                         </>
-                      ) : null}
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="eco-use-btn is-primary"
+                            onClick={() =>
+                              goUse({
+                                prefillEcosystem: { id, category: 'feishu_bot', name },
+                                prefillPrompt: `帮我做一个轻量的异常上报与值班通知网页应用（免后端，直接调用 window.zhiye.feishu.sendCard 推送飞书卡片），包含上报表单（事件标题、级别、所属模块、详细说明）和本地发送历史；提交时立即通过飞书机器人「${name}」推送对应颜色卡片到目标群`,
+                              })
+                            }
+                          >
+                            <Icon name="grid" /> 做上报/告警页
+                          </button>
+                          <button
+                            type="button"
+                            className="eco-use-btn"
+                            onClick={() =>
+                              goUse({
+                                prefillEcosystem: { id, category: 'feishu_bot', name },
+                                prefillPrompt: `帮我用飞书机器人「${name}」整理并发送一条工作汇报卡片`,
+                              })
+                            }
+                          >
+                            <Icon name="spark" /> 去对话发卡
+                          </button>
+                          <button
+                            type="button"
+                            className="eco-use-btn"
+                            onClick={() => setFeishuTestModal({ id, name, keyword })}
+                          >
+                            <Icon name="send" /> 自定义试发
+                          </button>
+                        </>
+                      )}
                     </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )
+                    <div className="eco-card-foot">
+                      <span className="eco-card-id" title={id}>{id}</span>
+                      <div className="eco-card-actions">
+                        <button
+                          type="button"
+                          className="subtle-button"
+                          disabled={testingId === id}
+                          onClick={() => void handleTestConnector(id, isBitable)}
+                        >
+                          {testingId === id ? '测试中…' : '测试连通'}
+                        </button>
+                        {owned ? (
+                          <>
+                            <button type="button" className="subtle-button" onClick={() => setFeishuModal({ existing: c })}>
+                              编辑
+                            </button>
+                            <button type="button" className="subtle-button" style={{ color: '#dc2626' }} onClick={() => void handleDeleteConnector(id, name)}>
+                              删除
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : null}
 
       {/* Tab 2: AGW 企业接口数据源 */}
@@ -820,10 +970,27 @@ export function EcosystemPage() {
       {feishuModal ? (
         <FeishuConnectorModal
           existing={feishuModal.existing}
+          oauthStatus={feishuOAuthQ.data}
+          onOpenDeviceAuth={() => setDeviceAuthOpen(true)}
           onClose={() => setFeishuModal(null)}
           onSaved={async () => {
             setFeishuModal(null);
             await qc.invalidateQueries({ queryKey: ['workspace-connectors'] });
+          }}
+        />
+      ) : null}
+
+      {/* 工作区级个人飞书授权（Device Flow，推荐复用星Claw应用） */}
+      {deviceAuthOpen ? (
+        <FeishuDeviceAuthModal
+          oauthStatus={feishuOAuthQ.data}
+          onClose={() => setDeviceAuthOpen(false)}
+          onAuthorized={async () => {
+            setDeviceAuthOpen(false);
+            await Promise.all([
+              qc.invalidateQueries({ queryKey: ['workspace-feishu-oauth'] }),
+              qc.invalidateQueries({ queryKey: ['workspace-connectors'] }),
+            ]);
           }}
         />
       ) : null}
@@ -879,10 +1046,14 @@ export function EcosystemPage() {
 
 function FeishuConnectorModal({
   existing,
+  oauthStatus,
+  onOpenDeviceAuth,
   onClose,
   onSaved,
 }: {
   existing: Record<string, unknown> | null;
+  oauthStatus?: FeishuOAuthStatus;
+  onOpenDeviceAuth: () => void;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -896,6 +1067,11 @@ function FeishuConnectorModal({
         : existingCfg.wikiToken && existingCfg.tableId
           ? `https://feishu.cn/wiki/${String(existingCfg.wikiToken)}?table=${String(existingCfg.tableId)}`
           : '';
+  const oauthConnected = Boolean(oauthStatus?.connected);
+  const hasWorkspaceApp = Boolean(oauthStatus?.hasApp);
+  const existingAuthMode: BitableAuthMode =
+    String(existing?.authMode ?? existingCfg.authMode ?? '') === 'user_oauth' ? 'user_oauth' : 'tenant_app';
+
   const [kind, setKind] = useState<'feishu_bot' | 'feishu_bitable'>(
     String(existing?.kind ?? 'feishu_bot') === 'feishu_bitable' ? 'feishu_bitable' : 'feishu_bot',
   );
@@ -903,10 +1079,86 @@ function FeishuConnectorModal({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [keyword, setKeyword] = useState(String(existingCfg.keyword ?? ''));
+
+  const [authMode, setAuthMode] = useState<BitableAuthMode>(
+    isEdit ? existingAuthMode : oauthConnected ? 'user_oauth' : 'tenant_app',
+  );
+  const [useWorkspaceApp, setUseWorkspaceApp] = useState<boolean>(
+    isEdit ? Boolean(existingCfg.useWorkspaceApp) : hasWorkspaceApp,
+  );
+  const [fallbackToUserOAuth, setFallbackToUserOAuth] = useState<boolean>(
+    isEdit ? Boolean(existingCfg.fallbackToUserOAuth) : oauthConnected,
+  );
   const [bitableUrl, setBitableUrl] = useState(existingBitableHint);
+  const [selectedTableId, setSelectedTableId] = useState(
+    String(existingCfg.bitableTableId ?? existingCfg.tableId ?? ''),
+  );
   const [appId, setAppId] = useState(String(existingCfg.appId ?? ''));
   const [appSecret, setAppSecret] = useState('');
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<FeishuProbeResult | null>(null);
+  const [probeError, setProbeError] = useState('');
   const [saving, setSaving] = useState(false);
+  const probeBoxRef = useRef<HTMLDivElement>(null);
+
+  const parsedUrl = useMemo(() => parseFeishuBitableUrl(bitableUrl), [bitableUrl]);
+
+  useEffect(() => {
+    if (probeResult) {
+      requestAnimationFrame(() => {
+        probeBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  }, [probeResult]);
+
+  useEffect(() => {
+    if (parsedUrl.tableId) {
+      setSelectedTableId(parsedUrl.tableId);
+    }
+  }, [parsedUrl.tableId]);
+
+  const handleProbe = async (overrideTableId?: string) => {
+    if (!parsedUrl.valid) {
+      return toast('请先粘贴包含 /base/ 或 /wiki/ 的完整飞书多维表格链接', 'error');
+    }
+    setProbing(true);
+    setProbeError('');
+    try {
+      const targetTable = overrideTableId ?? (selectedTableId || parsedUrl.tableId || '');
+      const res = await api.feishuProbeBitable({
+        ...(isEdit && existing?.id ? { connectorId: String(existing.id) } : {}),
+        bitableUrl: bitableUrl.trim(),
+        authMode,
+        useWorkspaceApp: authMode === 'tenant_app' ? useWorkspaceApp : false,
+        fallbackToUserOAuth: authMode === 'tenant_app' ? fallbackToUserOAuth : false,
+        ...(authMode === 'tenant_app' && !useWorkspaceApp && appId.trim() ? { appId: appId.trim() } : {}),
+        ...(authMode === 'tenant_app' && !useWorkspaceApp && appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
+        ...(targetTable ? { tableId: targetTable } : {}),
+      });
+      setProbeResult(res);
+      if (res.selectedTableId) {
+        setSelectedTableId(res.selectedTableId);
+        if (!parsedUrl.tableId || overrideTableId) {
+          setBitableUrl((prev) => replaceBitableUrlTableId(prev, res.selectedTableId));
+        }
+      }
+      if (!name.trim() && res.tables.length > 0) {
+        const picked = res.tables.find((t) => t.tableId === res.selectedTableId) ?? res.tables[0];
+        if (picked?.name) setName(picked.name);
+      }
+      toast(
+        res.fallbackUsed
+          ? `探测成功（应用无权限已自动回退个人飞书授权）：发现 ${res.tables.length} 张数据表`
+          : `探测成功：发现 ${res.tables.length} 张数据表${res.fieldNames.length ? `，当前表含 ${res.fieldNames.length} 列` : ''}`,
+      );
+    } catch (e) {
+      const msg = errorMessage(e);
+      setProbeError(msg);
+      toast(msg, 'error');
+    } finally {
+      setProbing(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!name.trim()) return toast('请填写连接器名称', 'error');
@@ -914,12 +1166,34 @@ function FeishuConnectorModal({
       return toast('请填写飞书群机器人 Webhook 地址', 'error');
     }
     if (kind === 'feishu_bitable') {
-      if (!bitableUrl.trim()) return toast('请粘贴飞书多维表格链接', 'error');
-      if (!appId.trim() && !existingCfg.appId) return toast('请填写飞书自建应用 App ID', 'error');
-      if (!appSecret.trim() && !(isEdit && existing?.hasSecrets)) return toast('请填写飞书应用 App Secret', 'error');
+      const err = validateBitableDraft({
+        name,
+        bitableUrl,
+        authMode,
+        oauthConnected,
+        useWorkspaceApp,
+        hasWorkspaceApp,
+        appId,
+        appSecret,
+        isEdit,
+        hasExistingSecrets: Boolean(existing?.hasSecrets),
+      });
+      if (err) return toast(err, 'error');
     }
     setSaving(true);
     try {
+      const finalUrl =
+        kind === 'feishu_bitable' && selectedTableId
+          ? replaceBitableUrlTableId(bitableUrl.trim(), selectedTableId)
+          : bitableUrl.trim();
+      const bitableConfig: Record<string, unknown> = {
+        authMode,
+        useWorkspaceApp: authMode === 'tenant_app' ? useWorkspaceApp : false,
+        fallbackToUserOAuth: authMode === 'tenant_app' ? fallbackToUserOAuth : false,
+        ...(authMode === 'tenant_app' && !useWorkspaceApp && appId.trim() ? { appId: appId.trim() } : {}),
+        ...(selectedTableId ? { tableId: selectedTableId, bitableTableId: selectedTableId } : {}),
+        ...(probeResult?.appToken ? { appToken: probeResult.appToken, bitableAppToken: probeResult.appToken } : {}),
+      };
       const payload: Record<string, unknown> = {
         name: name.trim(),
         kind,
@@ -927,8 +1201,8 @@ function FeishuConnectorModal({
         enabled: true,
         ...(kind === 'feishu_bitable'
           ? {
-              ...(bitableUrl.trim() ? { bitableUrl: bitableUrl.trim() } : {}),
-              config: { ...(appId.trim() ? { appId: appId.trim() } : {}) },
+              ...(finalUrl ? { bitableUrl: finalUrl } : {}),
+              config: bitableConfig,
             }
           : {
               config: { ...(keyword.trim() ? { keyword: keyword.trim() } : {}) },
@@ -939,10 +1213,12 @@ function FeishuConnectorModal({
                 ...(webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
                 ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
               }
-            : {
-                ...(appId.trim() ? { appId: appId.trim() } : {}),
-                ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
-              },
+            : authMode === 'tenant_app' && !useWorkspaceApp
+              ? {
+                  ...(appId.trim() ? { appId: appId.trim() } : {}),
+                  ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
+                }
+              : {},
       };
       if (isEdit && existing?.id) {
         await api.connectorUpdate(String(existing.id), payload);
@@ -1051,21 +1327,465 @@ function FeishuConnectorModal({
           </div>
         ) : (
           <div className="eco-fieldset">
-            <span className="eco-fieldset-title">多维表格地址与自建应用凭证</span>
+            <span className="eco-fieldset-title">1. 选择访问身份</span>
+            <div className="eco-auth-seg" role="radiogroup" aria-label="多维表格访问身份">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={authMode === 'user_oauth'}
+                className={`eco-auth-opt${authMode === 'user_oauth' ? ' active' : ''}`}
+                onClick={() => setAuthMode('user_oauth')}
+              >
+                <b>
+                  个人飞书授权
+                  <span className="eco-pill is-live">推荐</span>
+                </b>
+                <small>免逐表添加文档应用，复用星Claw一次授权，直接读取 /base/ 与 /wiki/</small>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={authMode === 'tenant_app'}
+                className={`eco-auth-opt${authMode === 'tenant_app' ? ' active' : ''}`}
+                onClick={() => setAuthMode('tenant_app')}
+              >
+                <b>应用身份（无需个人授权）</b>
+                <small>使用应用凭证访问，支持复用工作区应用及 403 自动回退个人授权</small>
+              </button>
+            </div>
+
+            {authMode === 'user_oauth' ? (
+              oauthConnected ? (
+                <div className="eco-ok-box">
+                  ✓ 将使用当前工作区已授权的个人飞书账号「<b>{oauthStatus?.name || '飞书账号'}</b>」（{oauthStatus?.canWriteBitable ? '支持读写' : '当前为只读权限 bitable:app:readonly，适合查数与看板'}），无需逐表填写密钥或添加文档应用。
+                </div>
+              ) : (
+                <div className="eco-warn-box">
+                  <span>当前工作区尚未完成个人飞书授权，从星Claw复制应用凭证 5 秒即可完成。</span>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+                    onClick={onOpenDeviceAuth}
+                  >
+                    去连接个人飞书
+                  </button>
+                </div>
+              )
+            ) : (
+              <>
+                {hasWorkspaceApp ? (
+                  <div className="eco-reuse-row">
+                    <div>
+                      <b>复用工作区已保存的飞书应用（{oauthStatus?.appId}）</b>
+                      <small>无需重复粘贴星Claw或自建应用的 App ID 与 App Secret</small>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={useWorkspaceApp}
+                      aria-label="复用工作区已保存的飞书应用"
+                      className={`eco-switch${useWorkspaceApp ? ' on' : ''}`}
+                      onClick={() => setUseWorkspaceApp((v) => !v)}
+                    />
+                  </div>
+                ) : null}
+
+                {!useWorkspaceApp || !hasWorkspaceApp ? (
+                  <div className="eco-grid-2">
+                    <div className="eco-field">
+                      <div className="eco-label-row">
+                        <label>飞书 App ID</label>
+                      </div>
+                      <input
+                        type="text"
+                        className="is-mono"
+                        placeholder="cli_xxxxxxxx"
+                        value={appId}
+                        onChange={(e) => setAppId(e.target.value)}
+                      />
+                    </div>
+                    <div className="eco-field">
+                      <div className="eco-label-row">
+                        <label>飞书 App Secret</label>
+                        <span className="eco-label-badge">加密托管</span>
+                      </div>
+                      <input
+                        type="password"
+                        className="is-mono"
+                        placeholder={isEdit && existing?.hasSecrets ? '留空保持原有密钥不变' : '填入 App Secret'}
+                        value={appSecret}
+                        onChange={(e) => setAppSecret(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="eco-reuse-row">
+                  <div>
+                    <b>无权限时自动回退个人飞书授权</b>
+                    <small>
+                      {oauthConnected
+                        ? '若该表未添加文档应用返回 403，自动切换你的个人飞书授权读取并缓存 5 分钟'
+                        : '开启后若工作区完成了个人飞书授权，遇到 403 会自动回退个人身份'}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={fallbackToUserOAuth}
+                    aria-label="无权限时自动回退个人飞书授权"
+                    className={`eco-switch${fallbackToUserOAuth ? ' on' : ''}`}
+                    onClick={() => setFallbackToUserOAuth((v) => !v)}
+                  />
+                </div>
+              </>
+            )}
+
+            <span className="eco-fieldset-title">2. 粘贴多维表格链接并探测数据表</span>
             <div className="eco-field">
               <div className="eco-label-row">
                 <label>飞书多维表格链接</label>
-                <span className="eco-label-badge">自动解析参数</span>
+                <span className="eco-label-badge">支持 /base/ 与 /wiki/</span>
               </div>
-              <input
-                type="text"
-                className="is-mono"
-                placeholder="https://xxx.feishu.cn/base/...?table=..."
-                value={bitableUrl}
-                onChange={(e) => setBitableUrl(e.target.value)}
-              />
-              <small>直接粘贴浏览器地址栏链接，系统会自动解析 appToken 与 tableId。</small>
+              <div className="eco-input-row">
+                <input
+                  type="text"
+                  className="is-mono"
+                  placeholder="https://xxx.feishu.cn/base/... 或 https://xxx.feishu.cn/wiki/..."
+                  value={bitableUrl}
+                  onChange={(e) => {
+                    setBitableUrl(e.target.value);
+                    setProbeError('');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="subtle-button"
+                  disabled={probing || !parsedUrl.valid}
+                  onClick={() => void handleProbe()}
+                >
+                  {probing ? '探测中…' : '探测数据表'}
+                </button>
+              </div>
+              {bitableUrl.trim() ? (
+                <div className="eco-url-badges">
+                  {parsedUrl.kind === 'base' ? (
+                    <span className="eco-pill is-live">已识别 Base: {parsedUrl.appToken}</span>
+                  ) : parsedUrl.kind === 'wiki' ? (
+                    <span className="eco-pill is-blue">已识别 Wiki 节点: {parsedUrl.wikiToken}</span>
+                  ) : (
+                    <span className="eco-pill is-amber">未识别到 /base/ 或 /wiki/ 路径</span>
+                  )}
+                  {selectedTableId ? (
+                    <span className="eco-pill">数据表: {selectedTableId}</span>
+                  ) : parsedUrl.valid ? (
+                    <span className="eco-pill">未指定子表 · 点右侧「探测数据表」自动发现</span>
+                  ) : null}
+                </div>
+              ) : (
+                <small>粘贴浏览器地址栏链接即可（不带 ?table= 也能点击「探测数据表」选择具体子表）。</small>
+              )}
             </div>
+
+            {probeError ? <div className="eco-test-banner err">✗ {probeError}</div> : null}
+
+            {probeResult ? (
+              <div ref={probeBoxRef} className="eco-probe-box">
+                <div className="eco-probe-head">
+                  <span>
+                    已发现 {probeResult.tables.length} 张数据表
+                    {probeResult.fallbackUsed ? ' · 已自动回退个人飞书授权' : ` · ${probeResult.authLabel}`}
+                  </span>
+                  <span className={`eco-pill ${probeResult.writable ? 'is-live' : 'is-amber'}`}>
+                    {probeResult.writable ? '可读写' : '仅只读'}
+                  </span>
+                </div>
+                {probeResult.tables.length > 0 ? (
+                  <div className="eco-field">
+                    <div className="eco-label-row">
+                      <label>选择目标数据表</label>
+                    </div>
+                    <Select
+                      ariaLabel="选择目标飞书数据表"
+                      value={selectedTableId || probeResult.selectedTableId}
+                      options={probeResult.tables.map((t) => ({
+                        value: t.tableId,
+                        label: t.name,
+                        hint: t.tableId,
+                      }))}
+                      onChange={(nextTid) => {
+                        setSelectedTableId(nextTid);
+                        setBitableUrl((prev) => replaceBitableUrlTableId(prev, nextTid));
+                        void handleProbe(nextTid);
+                      }}
+                    />
+                  </div>
+                ) : null}
+                {probeResult.fieldNames.length > 0 ? (
+                  <div className="eco-field">
+                    <div className="eco-label-row">
+                      <label>探测到的真实表头（{probeResult.fieldNames.length} 列）</label>
+                    </div>
+                    <div className="eco-field-chips">
+                      {probeResult.fieldNames.slice(0, 14).map((fn) => (
+                        <span key={fn} className="eco-field-chip">{fn}</span>
+                      ))}
+                      {probeResult.fieldNames.length > 14 ? (
+                        <span className="eco-field-chip">+{probeResult.fieldNames.length - 14} 列</span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="eco-lock-note">
+              安全边界：保存后该连接器仅锁定访问上述单张多维表格，生成的应用运行态无法通过传参越权读取你的其他飞书文档。
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+const FEISHU_SCOPE_OPTIONS = [
+  {
+    value: 'auto',
+    label: '自动适配 · 优先兼容星Claw全家桶（推荐）',
+    hint: '优先尝试全套可写权限，自动精准匹配星Claw预批文档/表格只读全家桶',
+  },
+  {
+    value: 'starclaw',
+    label: '星Claw 文档全家桶（多维表格只读 + Wiki + 云文档 + 表格 + 搜索）',
+    hint: '一次授权即与星Claw默认权限完全对齐，零报错',
+  },
+  {
+    value: 'readwrite',
+    label: '多维表格读写 + 知识库 + 云文档',
+    hint: '需要应用已开通 bitable:app 写入权限',
+  },
+  {
+    value: 'readonly',
+    label: '仅多维表格只读 + 知识库',
+    hint: '最小权限模式',
+  },
+];
+
+function FeishuDeviceAuthModal({
+  oauthStatus,
+  onClose,
+  onAuthorized,
+}: {
+  oauthStatus?: FeishuOAuthStatus;
+  onClose: () => void;
+  onAuthorized: () => Promise<void>;
+}) {
+  const [brand, setBrand] = useState<'feishu' | 'lark'>(oauthStatus?.brand === 'lark' ? 'lark' : 'feishu');
+  const [appId, setAppId] = useState(oauthStatus?.appId ?? '');
+  const [appSecret, setAppSecret] = useState('');
+  const [scopeMode, setScopeMode] = useState('auto');
+  const [starting, setStarting] = useState(false);
+  const [flow, setFlow] = useState<FeishuDeviceStartResponse | null>(null);
+  const [pollStatus, setPollStatus] = useState<'idle' | 'pending' | 'error' | 'expired' | 'denied'>('idle');
+  const [pollMessage, setPollMessage] = useState('');
+  const [checkingNow, setCheckingNow] = useState(false);
+  const [remainingSec, setRemainingSec] = useState(0);
+  const intervalRef = useRef<number>(3);
+  const timerRef = useRef<number | null>(null);
+
+  const hasSavedApp = Boolean(oauthStatus?.hasApp);
+  const starclawUrl = oauthStatus?.starclawUrl || 'http://metis.csot.tcl.com/fivestar-front/x-claw';
+
+  useEffect(() => {
+    if (!flow) return;
+    const calc = () => {
+      const ms = new Date(flow.expiresAt).getTime() - Date.now();
+      setRemainingSec(Math.max(0, Math.floor(ms / 1000)));
+    };
+    calc();
+    const id = window.setInterval(calc, 1000);
+    return () => window.clearInterval(id);
+  }, [flow]);
+
+  const pollOnce = async (flowId: string, manual = false) => {
+    if (manual) setCheckingNow(true);
+    try {
+      const res = await api.feishuOAuthDevicePoll(flowId);
+      if (res.status === 'authorized') {
+        toast(`个人飞书授权成功！已连接「${res.oauth?.name || '飞书账号'}」`);
+        await onAuthorized();
+        return 'done';
+      }
+      if (res.status === 'pending') {
+        if (typeof res.interval === 'number' && res.interval > 0) {
+          intervalRef.current = res.interval;
+        }
+        setPollStatus('pending');
+        setPollMessage(res.message || '等待你在飞书页面点击「同意授权」…');
+        return 'pending';
+      }
+      setPollStatus(res.status === 'denied' ? 'denied' : res.status === 'expired' ? 'expired' : 'error');
+      setPollMessage(res.message || '授权未完成，请重新获取授权链接');
+      return 'stop';
+    } catch (e) {
+      setPollStatus('error');
+      setPollMessage(errorMessage(e));
+      return 'stop';
+    } finally {
+      if (manual) setCheckingNow(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!flow) return;
+    let cancelled = false;
+    intervalRef.current = Math.max(2, flow.interval || 3);
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        const outcome = await pollOnce(flow.flowId, false);
+        if (!cancelled && outcome === 'pending') {
+          scheduleNext();
+        }
+      }, intervalRef.current * 1000);
+    };
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow?.flowId]);
+
+  const handleStart = async () => {
+    if (!appId.trim() && !hasSavedApp) return toast('请填写飞书应用的 App ID（如 cli_xxx）', 'error');
+    if (!appSecret.trim() && !hasSavedApp) return toast('请填写飞书应用的 App Secret', 'error');
+    setStarting(true);
+    try {
+      const res = await api.feishuOAuthDeviceStart({
+        brand,
+        ...(appId.trim() ? { appId: appId.trim() } : {}),
+        ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
+        scopeMode,
+      });
+      setFlow(res);
+      setPollStatus('pending');
+      setPollMessage('已生成授权链接，请点击下方按钮在飞书页面同意授权…');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleCopyUrl = async () => {
+    if (!flow?.verificationUrl) return;
+    try {
+      await navigator.clipboard.writeText(flow.verificationUrl);
+      toast('授权链接已复制');
+    } catch {
+      toast('复制失败，请直接点击「打开飞书授权页面」', 'error');
+    }
+  };
+
+  const mm = Math.floor(remainingSec / 60);
+  const ss = String(remainingSec % 60).padStart(2, '0');
+
+  return (
+    <Modal
+      overline="工作区个人飞书授权 · OAuth 2.0 Device Flow"
+      title={flow ? '第 2 步：在飞书页面点击「同意授权」' : '连接个人飞书（推荐复用星Claw应用）'}
+      className="eco-modal"
+      onClose={onClose}
+      footer={
+        flow ? (
+          <>
+            <button
+              type="button"
+              className="subtle-button"
+              onClick={() => {
+                setFlow(null);
+                setPollStatus('idle');
+                setPollMessage('');
+              }}
+            >
+              返回修改应用
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={checkingNow || pollStatus === 'expired' || pollStatus === 'denied'}
+              onClick={() => void pollOnce(flow.flowId, true)}
+            >
+              {checkingNow ? '检查中…' : '我已同意，立即检查'}
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="subtle-button" onClick={onClose}>取消</button>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={starting || (!appId.trim() && !hasSavedApp)}
+              onClick={() => void handleStart()}
+            >
+              {starting ? '正在获取授权链接…' : '获取飞书授权链接'}
+            </button>
+          </>
+        )
+      }
+    >
+      <div className="eco-form">
+        {!flow ? (
+          <>
+            <div className="eco-starclaw-box">
+              <div className="eco-starclaw-head">
+                <b>推荐：复用五星AI岛 · 星Claw 已有飞书应用（免建应用、免配回调）</b>
+                <a
+                  href={starclawUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="eco-starclaw-link"
+                >
+                  打开星Claw页面 ↗
+                </a>
+              </div>
+              <ol className="eco-starclaw-steps">
+                <li>点击右上角打开 <b>五星AI岛星Claw页面</b>，进入你的飞书通道配置；</li>
+                <li>复制已配置好的飞书应用 <code>App ID</code>（<code>cli_...</code>）和 <code>App Secret</code> 粘贴到下方；</li>
+                <li>点击「获取飞书授权链接」并在飞书页面点「同意授权」——<b>不会顶掉星Claw登录态</b>，且自动继承星Claw已批好的多维表格、知识库、云文档、表格与云空间搜索权限！</li>
+              </ol>
+            </div>
+
+            <div className="eco-seg" role="tablist" aria-label="飞书版本">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={brand === 'feishu'}
+                className={brand === 'feishu' ? 'active' : ''}
+                onClick={() => setBrand('feishu')}
+              >
+                飞书国内版（open.feishu.cn）
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={brand === 'lark'}
+                className={brand === 'lark' ? 'active' : ''}
+                onClick={() => setBrand('lark')}
+              >
+                Lark 国际版（open.larksuite.com）
+              </button>
+            </div>
+
             <div className="eco-grid-2">
               <div className="eco-field">
                 <div className="eco-label-row">
@@ -1082,16 +1802,74 @@ function FeishuConnectorModal({
               <div className="eco-field">
                 <div className="eco-label-row">
                   <label>飞书 App Secret</label>
-                  <span className="eco-label-badge">加密托管</span>
+                  <span className="eco-label-badge">AES-256 加密托管</span>
                 </div>
                 <input
                   type="password"
                   className="is-mono"
-                  placeholder={isEdit && existing?.hasSecrets ? '留空保持原有密钥不变' : '填入 App Secret'}
+                  placeholder={hasSavedApp ? '已加密保存，留空继续复用' : '粘贴星Claw/自建应用的 App Secret'}
                   value={appSecret}
                   onChange={(e) => setAppSecret(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="eco-field">
+              <div className="eco-label-row">
+                <label>申请权限范围</label>
+                <span className="eco-label-badge is-muted">无需回调域名</span>
+              </div>
+              <Select
+                ariaLabel="选择个人飞书授权权限范围"
+                value={scopeMode}
+                options={FEISHU_SCOPE_OPTIONS}
+                onChange={setScopeMode}
+              />
+              <small>授权令牌经 AES-256-GCM 加密保存在当前工作区服务端并自动轮换续期，绝不进入前端代码或社区作品。</small>
+            </div>
+          </>
+        ) : (
+          <div className="eco-device-box">
+            {flow.scopeFallbackNote ? (
+              <div className="eco-ok-box">{flow.scopeFallbackNote}</div>
+            ) : null}
+            <div style={{ fontSize: 13, color: '#1e293b', lineHeight: 1.6 }}>
+              点击下方按钮打开飞书官方授权确认页，确认账号无误后点击 <b>「同意授权」</b>，本页面会自动完成连接（无需复制回调码）。
+            </div>
+            <div className="eco-device-actions">
+              <a
+                href={flow.verificationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="primary-button"
+                style={{ textDecoration: 'none' }}
+              >
+                打开飞书授权页面 ↗
+              </a>
+              <button type="button" className="subtle-button" onClick={() => void handleCopyUrl()}>
+                复制授权链接
+              </button>
+            </div>
+            {flow.userCode ? (
+              <div className="eco-device-code-row">
+                <span>授权确认码（核对用）</span>
+                <span className="eco-device-code">{flow.userCode}</span>
+              </div>
+            ) : null}
+            <div className="eco-device-poll">
+              <span className="eco-device-poll-left">
+                {pollStatus === 'pending' ? <span className="eco-pulse-dot" aria-hidden="true" /> : null}
+                <span style={{ color: pollStatus === 'error' || pollStatus === 'denied' || pollStatus === 'expired' ? '#b91c1c' : '#334155' }}>
+                  {pollMessage || '正在等待你在飞书页面同意授权…'}
+                </span>
+              </span>
+              {remainingSec > 0 ? (
+                <span style={{ fontSize: 12, color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>
+                  有效剩余 {mm}:{ss}
+                </span>
+              ) : (
+                <span style={{ fontSize: 12, color: '#b91c1c' }}>已过期，请返回重新获取</span>
+              )}
             </div>
           </div>
         )}

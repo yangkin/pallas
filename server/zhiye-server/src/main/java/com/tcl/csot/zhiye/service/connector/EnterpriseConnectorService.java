@@ -39,6 +39,11 @@ public class EnterpriseConnectorService {
     private static final Logger log = LoggerFactory.getLogger(EnterpriseConnectorService.class);
     private static final Set<String> ALLOWED_KINDS = Set.of("feishu_bot", "feishu_bitable", "feishu_app", "webhook_http");
     private static final Set<String> DEFAULT_FEISHU_HOSTS = Set.of("open.feishu.cn", "open.larksuite.com");
+    public static final String AUTH_USER_OAUTH = "user_oauth";
+    public static final String AUTH_TENANT_APP = "tenant_app";
+    private static final Set<String> VALID_BITABLE_AUTH_MODES = Set.of(AUTH_USER_OAUTH, AUTH_TENANT_APP);
+    private static final Set<Integer> FEISHU_TOKEN_RETRY_CODES = Set.of(99991661, 99991663, 99991664, 99991668, 99991677);
+    private static final Set<Integer> FEISHU_PERMISSION_FALLBACK_CODES = Set.of(91403, 1254302, 99991672, 99991679);
     private static final Set<String> VALID_CARD_COLORS = Set.of(
             "blue", "wathet", "turquoise", "green", "yellow", "orange", "red", "carmine", "violet", "purple", "indigo", "grey");
 
@@ -47,13 +52,17 @@ public class EnterpriseConnectorService {
             JsonNode config, String secretsEnc, int rateLimitPerMin, Instant createdAt, Instant updatedAt
     ) {}
 
+    private record BitableAuth(String mode, String apiBase, String bearerToken, boolean fallbackUsed) {}
     private record CachedToken(String token, Instant expiresAt) {}
     private record RateWindow(long minuteBucket, AtomicInteger count) {}
 
     private final JdbcClient jdbc;
     private final ServiceCrypto crypto;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FeishuOAuthService feishuOAuth;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
     private final ConcurrentHashMap<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedToken> fallbackIdentityCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CachedToken> wikiAppTokenCache = new ConcurrentHashMap<>();
     private static final java.util.regex.Pattern BASE_URL_APP_TOKEN = java.util.regex.Pattern.compile("/base/([A-Za-z0-9_-]+)");
@@ -137,7 +146,12 @@ public class EnterpriseConnectorService {
         sb.append("当前可用连接器清单：\n");
         for (Map<String, Object> c : enabled) {
             String kind = String.valueOf(c.getOrDefault("kind", ""));
-            String note = "feishu_bot".equals(kind) ? "，已直接绑定目标飞书群，发卡免配群 ID" : "";
+            String note = "feishu_bot".equals(kind) ? "，已直接绑定目标飞书群，发卡免配群 ID"
+                    : "feishu_bitable".equals(kind)
+                        ? (Boolean.FALSE.equals(c.get("writable"))
+                            ? "，仅只读权限（bitable:app:readonly），请生成查询/统计/看板/导出功能，勿生成写入或修改按钮"
+                            : "，可读写")
+                        : "";
             sb.append("- `").append(c.get("id")).append("` — **").append(c.get("name")).append("**")
                     .append("（类型：`").append(kind).append("`，模式：`").append(c.get("mode")).append("`").append(note).append("）\n");
         }
@@ -153,14 +167,15 @@ public class EnterpriseConnectorService {
             sb.append("""
                     - **单体全栈后端调用方式（平台在预览与线上运行态已自动注入 `ZHIYE_CONNECTOR_API`、`ZHIYE_CONNECTOR_TOKEN` 及默认 `ZHIYE_FEISHU_BOT_ID`，无需用户在环境变量面板手动配置）**：
                       - 发飞书卡片：`POST ${ZHIYE_CONNECTOR_API}/feishu/send-card`，Header `Authorization: Bearer ${ZHIYE_CONNECTOR_TOKEN}`，Body `{ connectorId, title, content, templateColor: "blue"|"green"|"orange"|"red", fields: [{label, value}] }`（不需要 `groupId` / `FEISHU_GROUP_ID`；离线沙箱 `test_endpoint` 不注入该变量属正常，运行态与线上托管均会自动注入）
-                      - 飞书多维表格 CRUD：`POST ${ZHIYE_CONNECTOR_API}/bitable/list`（Body `{ connectorId, pageSize, pageToken }`，pageSize 最大 100；返回 `{ ok, total, items, data }`，翻页看 `data.has_more` / `data.page_token`）、`.../bitable/create`（Body `{ connectorId, fields }`，返回 `{ ok, record_id, fields, data }`）、`.../bitable/update`（Body `{ connectorId, recordId, fields }`，返回 `{ ok, record_id, fields, data }`）
+                      - 飞书多维表格 CRUD：`POST ${ZHIYE_CONNECTOR_API}/bitable/list`（Body `{ connectorId, pageSize, pageToken }`，pageSize 最大 100；返回 `{ ok, total, fieldNames, items, data }`，翻页看 `data.has_more` / `data.page_token`）、`.../bitable/create`（Body `{ connectorId, fields }`，返回 `{ ok, record_id, fields, data }`）、`.../bitable/update`（Body `{ connectorId, recordId, fields }`，返回 `{ ok, record_id, fields, data }`）
                       - 查企业员工目录：`POST ${ZHIYE_CONNECTOR_API}/org/employees`（`{ q }`）
                     """);
         } else {
             sb.append("""
-                    - **普通网页前端免后端直发飞书卡片（首选，无需开启云服务、无需搭建后端、预览与发布均可直接生效，零密钥暴露）**：
-                      - `await window.zhiye.feishu.sendCard({ connectorId, title, content, templateColor: 'blue'|'green'|'orange'|'red', fields: [{ label, value }] })`
-                      - 适合表单提交自动推群、异常告警上报、日报/汇总一键发群、状态流转通知等场景；平台自动代发签名与限流，绝不暴露 Webhook 地址。
+                    - **普通网页前端免后端直连飞书卡片与多维表格（首选，无需开启云服务、无需搭建后端、预览与发布均可直接生效，零密钥暴露）**：
+                      - 发飞书卡片：`await window.zhiye.feishu.sendCard({ connectorId, title, content, templateColor: 'blue'|'green'|'orange'|'red', fields: [{ label, value }] })`
+                      - 读写飞书多维表格：`await window.zhiye.bitable.list(connectorId, { pageSize: 50, pageToken })`（返回 `{ ok, total, fieldNames, items, data }`）、`await window.zhiye.bitable.create(connectorId, fields)`、`await window.zhiye.bitable.update(connectorId, recordId, fields)`（仅当清单中标注「可读写」时生成写入功能）
+                      - 平台服务端自动代管鉴权（兼容个人飞书授权 Device Flow 与应用身份自动回退）、签名与限流，绝不暴露任何密钥或 Token。
                     """);
         }
         if (cloudEnabled) {
@@ -226,10 +241,12 @@ public class EnterpriseConnectorService {
         List<Map<String, Object>> enabled = listEnabledForWorkspace(ws);
         if (enabled.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("\n\n【当前工作空间可用飞书生态连接器（免密托管，对话可随时调用）】\n");
-        sb.append("当用户要求读取/查询/统计飞书多维表格，或要求基于多维表格做成看板/应用时，**请直接调用 `bitable_list` 读取真实字段和记录**；仅当用户明确要求写入记录或发送群通知时，再调用 `bitable_create` 或 `feishu_send_card`（飞书群机器人 Webhook 已绑定目标群，发卡片无需询问群 ID；做成普通网页应用时直接用 `window.zhiye.feishu.sendCard` 免后端发卡）：\n");
+        sb.append("当用户要求读取/查询/统计飞书多维表格，或要求基于多维表格做成看板/应用时，**请直接调用 `bitable_list` 读取真实字段和记录**；仅当用户明确要求写入记录或发送群通知时，再调用 `bitable_create` 或 `feishu_send_card`（飞书群机器人 Webhook 已绑定目标群，发卡片无需询问群 ID；做成普通网页应用时直接用 `window.zhiye.feishu.sendCard` 与 `window.zhiye.bitable.list` 免后端直连）：\n");
         for (Map<String, Object> c : enabled) {
             String kind = String.valueOf(c.getOrDefault("kind", ""));
-            String label = "feishu_bitable".equals(kind) ? "飞书多维表格" : "feishu_app".equals(kind) ? "飞书开放应用" : "飞书群机器人（已绑定目标群）";
+            String label = "feishu_bitable".equals(kind)
+                    ? ("飞书多维表格" + (Boolean.FALSE.equals(c.get("writable")) ? "（仅只读）" : "（可读写）"))
+                    : "feishu_app".equals(kind) ? "飞书开放应用" : "飞书群机器人（已绑定目标群）";
             sb.append("- **").append(c.get("name")).append("**（connectorId: `").append(c.get("id")).append("`，").append(label).append("）\n");
         }
         return sb.toString();
@@ -337,10 +354,19 @@ public class EnterpriseConnectorService {
                        rate_limit_per_min = excluded.rate_limit_per_min,
                        updated_at = now()
                 """).params(id, effectiveWs, name, kind, mode, enabled, Json.write(config), secretsEnc, rateLimit).update();
-        tokenCache.remove(id);
-        final String cachePrefix = id + "|";
+        final String connId = id;
+        final String cachePrefix = connId + "|";
+        tokenCache.keySet().removeIf(k -> k.equals(connId) || k.startsWith(cachePrefix));
+        fallbackIdentityCache.remove(connId);
         wikiAppTokenCache.keySet().removeIf(k -> k.startsWith(cachePrefix));
         return toView(findById(id).orElseThrow());
+    }
+
+    /** 授权状态变化后清空该工作空间的双身份回退缓存，确保新授权或撤权立即生效。 */
+    public void clearFallbackAuthCacheForWorkspace(String ws) {
+        if (ws == null || ws.isBlank()) return;
+        fallbackIdentityCache.clear();
+        wikiAppTokenCache.clear();
     }
 
     /**
@@ -359,12 +385,17 @@ public class EnterpriseConnectorService {
             }
         }
         // 支持用户直接粘贴飞书多维表格浏览器链接，自动提取 appToken / wikiToken & tableId；编辑时以新链接为准覆盖旧值
+        String kind = normalized.path("kind").asText("feishu_bot").trim().toLowerCase(Locale.ROOT);
+        ObjectNode cfg = normalized.has("config") && normalized.get("config").isObject()
+                ? (ObjectNode) normalized.get("config") : Json.obj();
         String bitableUrl = normalized.path("bitableUrl").asText("").trim();
         if (!bitableUrl.isEmpty()) {
-            ObjectNode cfg = normalized.has("config") && normalized.get("config").isObject()
-                    ? (ObjectNode) normalized.get("config") : Json.obj();
             cfg.put("bitableUrl", bitableUrl);
             extractBitableUrl(bitableUrl, cfg, true);
+            normalized.set("config", cfg);
+        }
+        if ("feishu_bitable".equals(kind)) {
+            cfg.put("authMode", normalizeBitableAuthMode(cfg.path("authMode").asText("")));
             normalized.set("config", cfg);
         }
         // 统一使用真实公域飞书直连模式（live），若填写了 Webhook URL 则立即做 SSRF 白名单校验
@@ -387,8 +418,10 @@ public class EnterpriseConnectorService {
 
     public void delete(String id) {
         jdbc.sql("delete from enterprise_connector where id = ?").param(id).update();
-        tokenCache.remove(id);
-        final String cachePrefix = id + "|";
+        final String connId = id;
+        final String cachePrefix = connId + "|";
+        tokenCache.keySet().removeIf(k -> k.equals(connId) || k.startsWith(cachePrefix));
+        fallbackIdentityCache.remove(connId);
         wikiAppTokenCache.keySet().removeIf(k -> k.startsWith(cachePrefix));
     }
 
@@ -413,7 +446,7 @@ public class EnterpriseConnectorService {
         if (!isVisibleToWorkspace(conn, ws)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "CONNECTOR_FORBIDDEN", "无权访问或测试其他工作空间的私有连接器");
         }
-        return testConnectorRow(conn, customCard);
+        return testConnectorRow(conn, ws, customCard);
     }
 
     public Map<String, Object> testConnector(String connectorId) {
@@ -421,12 +454,12 @@ public class EnterpriseConnectorService {
     }
 
     public Map<String, Object> testConnector(String connectorId, JsonNode customCard) {
-        return testConnectorRow(requireEnabledConnector(connectorId), customCard);
+        return testConnectorRow(requireEnabledConnector(connectorId), null, customCard);
     }
 
-    private Map<String, Object> testConnectorRow(ConnectorRow conn, JsonNode customCard) {
+    private Map<String, Object> testConnectorRow(ConnectorRow conn, String callerWs, JsonNode customCard) {
         if ("feishu_bitable".equals(conn.kind())) {
-            return bitableList(conn.id(), null, Map.of("pageSize", 5));
+            return executeBitableList(conn, callerWs, null, Map.of("pageSize", 5), false);
         }
         boolean hasCustom = customCard != null && customCard.isObject()
                 && (!customCard.path("title").asText("").isBlank() || !customCard.path("content").asText("").isBlank());
@@ -652,84 +685,418 @@ public class EnterpriseConnectorService {
         }
     }
 
-    /** 多维表格 App Token：直接用配置的 base 链接；如果配的是 wiki 链接，用租户令牌解析 wiki 节点背后的 bitable。 */
-    private String bitableAppToken(ConnectorRow conn, String apiBase, String tenantToken, Map<String, Object> opts) {
-        ObjectNode cfg = conn.config().deepCopy();
-        String savedUrl = cfg.path("bitableUrl").asText("").trim();
-        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
-        String direct = optStr(opts, "appToken", cfg.path("bitableAppToken").asText(cfg.path("appToken").asText("")));
-        if (!direct.isBlank()) return direct;
-        String wikiToken = cfg.path("wikiToken").asText("").trim();
-        if (wikiToken.isBlank()) return "";
-        return resolveWikiAppToken(conn, apiBase, tenantToken, wikiToken);
+    public static String normalizeBitableAuthMode(String raw) {
+        String s = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (AUTH_USER_OAUTH.equals(s) || "oauth".equals(s) || "personal".equals(s) || "user".equals(s)) {
+            return AUTH_USER_OAUTH;
+        }
+        if (AUTH_TENANT_APP.equals(s) || "app".equals(s) || "tenant".equals(s)) {
+            return AUTH_TENANT_APP;
+        }
+        return AUTH_TENANT_APP;
     }
 
-    /** 多维表格 Table ID：优先显式参数，其次配置字段，最后从保存的 bitableUrl 兜底提取。 */
-    private String bitableTableId(ConnectorRow conn, Map<String, Object> opts) {
-        ObjectNode cfg = conn.config().deepCopy();
-        String savedUrl = cfg.path("bitableUrl").asText("").trim();
-        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
-        return optStr(opts, "tableId", cfg.path("bitableTableId").asText(cfg.path("tableId").asText("")));
+    public static String bitableAuthLabel(String authMode) {
+        return AUTH_USER_OAUTH.equals(normalizeBitableAuthMode(authMode)) ? "个人飞书授权" : "应用身份";
     }
 
-    private String resolveWikiAppToken(ConnectorRow conn, String apiBase, String tenantToken, String wikiToken) {
-        String cacheKey = conn.id() + "|" + wikiToken;
-        CachedToken cached = wikiAppTokenCache.get(cacheKey);
-        if (cached != null && cached.expiresAt().isAfter(Instant.now())) return cached.token();
-        String url = apiBase + "/open-apis/wiki/v2/spaces/get_node?token="
-                + java.net.URLEncoder.encode(wikiToken, StandardCharsets.UTF_8);
-        validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
+    @FunctionalInterface
+    private interface BitableRequestFn {
+        HttpResponse<String> execute(BitableAuth auth) throws Exception;
+    }
+
+    private record FeishuHttpResult(
+            int status, String body, JsonNode parsed, int feishuCode, String feishuMsg, boolean ok, BitableAuth auth
+    ) {}
+
+    private record ResolvedTokenTarget(String value, BitableAuth auth) {}
+
+    private String resolveEffectiveWorkspace(ConnectorRow conn, String callerWs, String appId) {
+        if (conn != null && conn.workspaceId() != null && !conn.workspaceId().isBlank()) {
+            return conn.workspaceId();
+        }
+        if (callerWs != null && !callerWs.isBlank()) return callerWs;
+        if (appId != null && !appId.isBlank()) return workspaceOfApp(appId);
+        return null;
+    }
+
+    private BitableAuth resolveBitableAuth(ConnectorRow conn, String effectiveWs, boolean forceRefresh) throws Exception {
+        String authMode = normalizeBitableAuthMode(conn.config().path("authMode").asText(""));
+        if (AUTH_USER_OAUTH.equals(authMode)) {
+            if (feishuOAuth == null) {
+                throw ApiException.validation("当前环境未启用个人飞书授权服务");
+            }
+            FeishuOAuthService.UserTokenResult tok = feishuOAuth.getValidAccessToken(effectiveWs, forceRefresh);
+            String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), tok.apiBase(), "https://open.feishu.cn")
+                    .replaceAll("/+$", "");
+            return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), false);
+        }
+
+        // tenant_app：若开启无权限自动回退个人授权，且近期刚回退成功，优先直接走个人授权减少一次 403 往返
+        boolean fallbackEnabled = conn.config().path("fallbackToUserOAuth").asBoolean(false);
+        if (fallbackEnabled && !forceRefresh && conn.id() != null && !conn.id().isBlank() && feishuOAuth != null) {
+            CachedToken cachedFb = fallbackIdentityCache.get(conn.id());
+            if (cachedFb != null && Instant.now().isBefore(cachedFb.expiresAt())
+                    && AUTH_USER_OAUTH.equals(cachedFb.token())
+                    && feishuOAuth.isWorkspaceAuthorized(effectiveWs)) {
+                try {
+                    FeishuOAuthService.UserTokenResult tok = feishuOAuth.getValidAccessToken(effectiveWs, false);
+                    String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), tok.apiBase(), "https://open.feishu.cn")
+                            .replaceAll("/+$", "");
+                    return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), true);
+                } catch (Exception ignored) {
+                    fallbackIdentityCache.remove(conn.id());
+                }
+            }
+        }
+
+        boolean useWsApp = conn.config().path("useWorkspaceApp").asBoolean(false);
+        if (useWsApp) {
+            if (feishuOAuth == null) {
+                throw ApiException.validation("当前环境未启用工作区飞书应用配置");
+            }
+            FeishuOAuthService.WorkspaceAppCredentials wac = feishuOAuth.getWorkspaceAppCredentials(effectiveWs);
+            String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), wac.apiBase(), "https://open.feishu.cn")
+                    .replaceAll("/+$", "");
+            if (forceRefresh && conn.id() != null) {
+                tokenCache.remove(conn.id() + "|" + wac.appId());
+            }
+            String tenantTok = getTenantAccessTokenForApp(conn, apiBase, wac.appId(), wac.appSecret());
+            return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false);
+        }
+
+        JsonNode secrets = decryptSecrets(conn);
+        String apiBase = apiBaseOf(conn);
+        if (forceRefresh && conn.id() != null) {
+            final String prefix = conn.id() + "|";
+            tokenCache.keySet().removeIf(k -> k.equals(conn.id()) || k.startsWith(prefix));
+        }
+        String tenantTok = getTenantAccessToken(conn, apiBase, secrets);
+        return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false);
+    }
+
+    private FeishuHttpResult executeBitableHttp(ConnectorRow conn, String effectiveWs, BitableAuth initialAuth,
+                                                BitableRequestFn reqFn) throws Exception {
+        BitableAuth cur = initialAuth;
+        FeishuHttpResult res = parseFeishuResp(reqFn.execute(cur), cur);
+        if (res.ok()) return res;
+
+        // 1) Token 过期或失效：强制刷新一次令牌重试
+        if (res.status() == 401 || FEISHU_TOKEN_RETRY_CODES.contains(res.feishuCode())) {
+            if (AUTH_USER_OAUTH.equals(cur.mode()) && feishuOAuth != null && effectiveWs != null) {
+                FeishuOAuthService.UserTokenResult refreshed = feishuOAuth.getValidAccessToken(effectiveWs, true);
+                BitableAuth next = new BitableAuth(
+                        AUTH_USER_OAUTH,
+                        firstNonBlank(conn.config().path("apiBase").asText(""), refreshed.apiBase(), cur.apiBase()).replaceAll("/+$", ""),
+                        refreshed.accessToken(),
+                        cur.fallbackUsed());
+                res = parseFeishuResp(reqFn.execute(next), next);
+                if (res.ok()) return res;
+                cur = next;
+            } else if (AUTH_TENANT_APP.equals(cur.mode())) {
+                BitableAuth next = resolveBitableAuth(conn, effectiveWs, true);
+                res = parseFeishuResp(reqFn.execute(next), next);
+                if (res.ok()) return res;
+                cur = next;
+            }
+        }
+
+        // 2) 应用身份遇 403 / 无文档协作者权限：若启用 fallbackToUserOAuth 且工作区已个人授权，自动回退个人身份重试并缓存 5 分钟
+        boolean fallbackEnabled = conn.config().path("fallbackToUserOAuth").asBoolean(false);
+        boolean isPermErr = res.status() == 403 || FEISHU_PERMISSION_FALLBACK_CODES.contains(res.feishuCode());
+        if (AUTH_TENANT_APP.equals(cur.mode()) && fallbackEnabled && isPermErr
+                && feishuOAuth != null && feishuOAuth.isWorkspaceAuthorized(effectiveWs)) {
+            log.info("Bitable tenant_app permission error (status={}, code={}) on connector={}, auto-falling back to user_oauth ws={}",
+                    res.status(), res.feishuCode(), conn.id(), effectiveWs);
+            FeishuOAuthService.UserTokenResult userTok = feishuOAuth.getValidAccessToken(effectiveWs, false);
+            String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), userTok.apiBase(), cur.apiBase())
+                    .replaceAll("/+$", "");
+            BitableAuth fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, userTok.accessToken(), true);
+            FeishuHttpResult fbRes = parseFeishuResp(reqFn.execute(fbAuth), fbAuth);
+            if (!fbRes.ok() && (fbRes.status() == 401 || FEISHU_TOKEN_RETRY_CODES.contains(fbRes.feishuCode()))) {
+                FeishuOAuthService.UserTokenResult refreshed = feishuOAuth.getValidAccessToken(effectiveWs, true);
+                fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, refreshed.accessToken(), true);
+                fbRes = parseFeishuResp(reqFn.execute(fbAuth), fbAuth);
+            }
+            if (fbRes.ok() && conn.id() != null && !conn.id().isBlank()) {
+                fallbackIdentityCache.put(conn.id(), new CachedToken(AUTH_USER_OAUTH, Instant.now().plusSeconds(300)));
+            }
+            return fbRes;
+        }
+        return res;
+    }
+
+    private static FeishuHttpResult parseFeishuResp(HttpResponse<String> resp, BitableAuth auth) {
+        String body = resp.body() == null ? "" : resp.body();
+        JsonNode parsed = null;
         try {
+            if (!body.isBlank()) parsed = Json.read(body);
+        } catch (Exception ignored) {}
+        int code = parsed != null ? parsed.path("code").asInt(0) : 0;
+        String msg = parsed != null ? parsed.path("msg").asText(parsed.path("message").asText("")) : "";
+        boolean ok = resp.statusCode() >= 200 && resp.statusCode() < 300 && code == 0;
+        return new FeishuHttpResult(resp.statusCode(), body, parsed != null ? parsed : Json.obj(), code, msg, ok, auth);
+    }
+
+    /**
+     * 解析多维表格 App Token：
+     * - 当 allowOverrideTarget=false（所有应用运行态与自检）严格锁定连接器自身配置，忽略调用方传入的 appToken，防止越权读取工作区其他表；
+     * - 支持 /base/ 直连与 /wiki/ 知识库节点自动解析（兼容个人飞书授权与无权限自动回退）。
+     */
+    private ResolvedTokenTarget bitableAppToken(ConnectorRow conn, String effectiveWs, BitableAuth auth,
+                                                Map<String, Object> opts, boolean allowOverrideTarget) throws Exception {
+        ObjectNode cfg = conn.config().deepCopy();
+        String savedUrl = cfg.path("bitableUrl").asText("").trim();
+        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
+        String configuredDirect = cfg.path("bitableAppToken").asText(cfg.path("appToken").asText("")).trim();
+        String direct = allowOverrideTarget ? optStr(opts, "appToken", configuredDirect) : configuredDirect;
+        if (!direct.isBlank()) return new ResolvedTokenTarget(direct, auth);
+        String wikiToken = cfg.path("wikiToken").asText("").trim();
+        if (wikiToken.isBlank()) return new ResolvedTokenTarget("", auth);
+        return resolveWikiAppToken(conn, effectiveWs, auth, wikiToken);
+    }
+
+    /** 多维表格 Table ID：当 allowOverrideTarget=false 时严格锁定连接器配置的表 ID。 */
+    private String bitableTableId(ConnectorRow conn, Map<String, Object> opts, boolean allowOverrideTarget) {
+        ObjectNode cfg = conn.config().deepCopy();
+        String savedUrl = cfg.path("bitableUrl").asText("").trim();
+        if (!savedUrl.isEmpty()) extractBitableUrl(savedUrl, cfg, false);
+        String configured = cfg.path("bitableTableId").asText(cfg.path("tableId").asText("")).trim();
+        return allowOverrideTarget ? optStr(opts, "tableId", configured) : configured;
+    }
+
+    private ResolvedTokenTarget resolveWikiAppToken(ConnectorRow conn, String effectiveWs, BitableAuth auth, String wikiToken) throws Exception {
+        String cacheKey = (conn.id() == null ? "probe" : conn.id()) + "|" + auth.mode() + "|" + wikiToken;
+        if (conn.id() != null && !conn.id().isBlank()) {
+            CachedToken cached = wikiAppTokenCache.get(cacheKey);
+            if (cached != null && cached.expiresAt().isAfter(Instant.now())) {
+                return new ResolvedTokenTarget(cached.token(), auth);
+            }
+        }
+        FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
+            String url = a.apiBase() + "/open-apis/wiki/v2/spaces/get_node?token="
+                    + java.net.URLEncoder.encode(wikiToken, StandardCharsets.UTF_8);
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
-                    .header("Authorization", "Bearer " + tenantToken).GET().build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            JsonNode parsed = Json.read(resp.body());
-            if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
-                int feishuCode = parsed != null ? parsed.path("code").asInt(resp.statusCode()) : resp.statusCode();
-                String feishuMsg = parsed != null ? parsed.path("msg").asText("") : "";
-                throw new IllegalStateException(
-                        "解析飞书 Wiki 节点失败（code=" + feishuCode + (feishuMsg.isBlank() ? "" : ", " + feishuMsg)
-                                + "）。请确认飞书自建应用已开通 wiki:wiki:readonly 权限，且已将该应用添加为该知识库/多维表格的协作者；原始响应："
-                                + truncate(resp.body(), 240));
+                    .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
+            return http.send(req, HttpResponse.BodyHandlers.ofString());
+        });
+        if (!res.ok()) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_WIKI_RESOLVE_FAILED",
+                    formatBitableError(res, conn, false, "解析飞书 Wiki 节点"));
+        }
+        JsonNode node = res.parsed().path("data").path("node");
+        String objType = node.path("obj_type").asText("");
+        String objToken = node.path("obj_token").asText("");
+        if (!"bitable".equals(objType) || objToken.isBlank()) {
+            throw ApiException.validation("这个飞书 Wiki 链接指向的是「" + (objType.isBlank() ? "未知类型" : objType)
+                    + "」，不是多维表格；请改用多维表格自己的 /base/ 链接，或选择指向多维表格的 Wiki 节点");
+        }
+        if (conn.id() != null && !conn.id().isBlank()) {
+            String winningKey = conn.id() + "|" + res.auth().mode() + "|" + wikiToken;
+            wikiAppTokenCache.put(winningKey, new CachedToken(objToken, Instant.now().plusSeconds(1800)));
+        }
+        return new ResolvedTokenTarget(objToken, res.auth());
+    }
+
+    /** 当连接器未指定 tableId 时，自动探测多维表格的第一个数据表 ID。 */
+    private ResolvedTokenTarget resolveFirstTableId(ConnectorRow conn, String effectiveWs, BitableAuth auth, String appToken) throws Exception {
+        FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
+            String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables?page_size=20";
+            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                    .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
+            return http.send(req, HttpResponse.BodyHandlers.ofString());
+        });
+        if (!res.ok()) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_FAILED",
+                    formatBitableError(res, conn, false, "探测多维表格数据表"));
+        }
+        JsonNode items = res.parsed().path("data").path("items");
+        if (items.isArray() && !items.isEmpty()) {
+            String tid = items.get(0).path("table_id").asText("").trim();
+            if (!tid.isBlank()) return new ResolvedTokenTarget(tid, res.auth());
+        }
+        return new ResolvedTokenTarget("", res.auth());
+    }
+
+    /**
+     * 配置弹窗内一键探测多维表格的数据表清单与字段名：
+     * - 支持未保存草稿参数或编辑中的已有连接器（可复用已保存密钥）；
+     * - 自动识别 /base/ 与 /wiki/ 链接，兼容个人飞书授权、应用身份（含复用工作区应用）及无权限自动回退。
+     */
+    public Map<String, Object> probeBitableTables(String ws, JsonNode body) {
+        if (ws == null || ws.isBlank()) throw ApiException.validation("缺少工作空间上下文");
+        JsonNode b = body == null ? Json.obj() : body;
+        String existingId = b.path("connectorId").asText(b.path("id").asText("")).trim();
+        ConnectorRow existing = null;
+        if (!existingId.isEmpty()) {
+            existing = findById(existingId).orElse(null);
+            if (existing != null && !isVisibleToWorkspace(existing, ws)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "CONNECTOR_FORBIDDEN", "无权探测其他工作空间的私有连接器");
             }
-            JsonNode node = parsed.path("data").path("node");
-            String objType = node.path("obj_type").asText("");
-            String objToken = node.path("obj_token").asText("");
-            if (!"bitable".equals(objType) || objToken.isBlank()) {
-                throw ApiException.validation("这个飞书 Wiki 链接指向的是「" + (objType.isBlank() ? "未知类型" : objType)
-                        + "」，不是多维表格；请改用多维表格自己的 /base/ 链接，或选择指向多维表格的 Wiki 节点");
+        }
+
+        ObjectNode cfg = existing != null && existing.config() != null && existing.config().isObject()
+                ? (ObjectNode) existing.config().deepCopy() : Json.obj();
+        if (b.has("config") && b.get("config").isObject()) {
+            b.get("config").fields().forEachRemaining(e -> cfg.set(e.getKey(), e.getValue()));
+        }
+        String bitableUrl = firstNonBlank(b.path("bitableUrl").asText(""), cfg.path("bitableUrl").asText(""));
+        if (!bitableUrl.isEmpty()) {
+            cfg.put("bitableUrl", bitableUrl);
+            extractBitableUrl(bitableUrl, cfg, true);
+        }
+        String authMode = normalizeBitableAuthMode(firstNonBlank(
+                b.path("authMode").asText(""), cfg.path("authMode").asText("")));
+        cfg.put("authMode", authMode);
+        if (b.has("useWorkspaceApp")) cfg.put("useWorkspaceApp", b.path("useWorkspaceApp").asBoolean(false));
+        if (b.has("fallbackToUserOAuth")) cfg.put("fallbackToUserOAuth", b.path("fallbackToUserOAuth").asBoolean(false));
+        String appId = firstNonBlank(b.path("appId").asText(""), cfg.path("appId").asText(""));
+        if (!appId.isEmpty()) cfg.put("appId", appId);
+        String apiBaseOverride = firstNonBlank(b.path("apiBase").asText(""), cfg.path("apiBase").asText(""));
+        if (!apiBaseOverride.isEmpty()) cfg.put("apiBase", apiBaseOverride);
+        String explicitTable = firstNonBlank(b.path("tableId").asText(""), cfg.path("tableId").asText(""), cfg.path("bitableTableId").asText(""));
+        if (!explicitTable.isEmpty()) {
+            cfg.put("tableId", explicitTable);
+            cfg.put("bitableTableId", explicitTable);
+        }
+
+        // 合并草稿密钥（优先请求传入的新 appSecret，其次复用编辑连接器已有加密密钥）
+        ObjectNode mergedSecrets = existing != null ? (ObjectNode) decryptSecrets(existing).deepCopy() : Json.obj();
+        String secretInput = firstNonBlank(b.path("appSecret").asText(""), b.path("secrets").path("appSecret").asText(""));
+        if (!secretInput.isEmpty()) mergedSecrets.put("appSecret", secretInput);
+        String encSecrets = mergedSecrets.isEmpty() ? null : crypto.encrypt(Json.write(mergedSecrets));
+
+        ConnectorRow tempConn = new ConnectorRow(
+                existing != null ? existing.id() : "probe_" + Ids.newId("tmp"),
+                ws,
+                existing != null ? existing.name() : "探测草稿",
+                "feishu_bitable",
+                "live",
+                true,
+                cfg,
+                encSecrets,
+                60,
+                Instant.now(),
+                Instant.now());
+
+        try {
+            BitableAuth auth = resolveBitableAuth(tempConn, ws, false);
+            ResolvedTokenTarget resolvedApp = bitableAppToken(tempConn, ws, auth, Map.of(), false);
+            String appToken = resolvedApp.value();
+            auth = resolvedApp.auth();
+            if (appToken.isBlank()) {
+                throw ApiException.validation("请先粘贴包含 /base/ 或 /wiki/ 的完整飞书多维表格链接");
             }
-            wikiAppTokenCache.put(cacheKey, new CachedToken(objToken, Instant.now().plusSeconds(1800)));
-            return objToken;
+
+            FeishuHttpResult tablesRes = executeBitableHttp(tempConn, ws, auth, a -> {
+                String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables?page_size=50";
+                validateOutboundUrl(url, tempConn.config(), allowLoopbackForTest);
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                        .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
+                return http.send(req, HttpResponse.BodyHandlers.ofString());
+            });
+            if (!tablesRes.ok()) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_PROBE_FAILED",
+                        formatBitableError(tablesRes, tempConn, false, "探测数据表"));
+            }
+            auth = tablesRes.auth();
+
+            List<Map<String, Object>> tables = new ArrayList<>();
+            JsonNode tItems = tablesRes.parsed().path("data").path("items");
+            if (tItems.isArray()) {
+                for (JsonNode it : tItems) {
+                    String tid = it.path("table_id").asText("").trim();
+                    if (tid.isEmpty()) continue;
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("tableId", tid);
+                    t.put("name", it.path("name").asText(tid));
+                    t.put("revision", it.path("revision").asInt(0));
+                    tables.add(t);
+                }
+            }
+            String selectedTableId = explicitTable;
+            if (selectedTableId.isEmpty() && !tables.isEmpty()) {
+                selectedTableId = String.valueOf(tables.get(0).get("tableId"));
+            }
+
+            List<String> fieldNames = new ArrayList<>();
+            if (!selectedTableId.isEmpty()) {
+                final String targetTid = selectedTableId;
+                FeishuHttpResult fieldsRes = executeBitableHttp(tempConn, ws, auth, a -> {
+                    String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + targetTid + "/fields?page_size=50";
+                    validateOutboundUrl(url, tempConn.config(), allowLoopbackForTest);
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                            .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
+                    return http.send(req, HttpResponse.BodyHandlers.ofString());
+                });
+                if (fieldsRes.ok()) {
+                    auth = fieldsRes.auth();
+                    JsonNode fItems = fieldsRes.parsed().path("data").path("items");
+                    if (fItems.isArray()) {
+                        for (JsonNode f : fItems) {
+                            String fname = f.path("field_name").asText("").trim();
+                            if (!fname.isEmpty()) fieldNames.add(fname);
+                        }
+                    }
+                }
+            }
+
+            boolean writable = AUTH_USER_OAUTH.equals(auth.mode())
+                    ? (feishuOAuth != null && feishuOAuth.canWorkspaceWriteBitable(ws))
+                    : true;
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("appToken", appToken);
+            out.put("selectedTableId", selectedTableId);
+            out.put("tables", tables);
+            out.put("fieldNames", fieldNames);
+            out.put("authModeUsed", auth.mode());
+            out.put("authLabel", bitableAuthLabel(auth.mode()));
+            out.put("fallbackUsed", auth.fallbackUsed());
+            out.put("writable", writable);
+            return out;
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_WIKI_RESOLVE_FAILED", "解析飞书 Wiki 链接失败：" + e.getMessage());
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_PROBE_FAILED", "探测多维表格失败：" + e.getMessage());
         }
     }
 
     public Map<String, Object> bitableList(String connectorId, String appId, Map<String, Object> opts) {
         ConnectorRow conn = resolveConnector(connectorId, appId, "feishu_bitable", "feishu_app");
-        return executeBitableList(conn, appId, opts);
+        return executeBitableList(conn, null, appId, opts, false);
     }
 
-    /** 对话 / Runner 安全只读探查：严格按当前工作空间隔离。 */
+    /** 对话 / Runner 安全只读探查：严格按当前工作空间隔离，并锁定连接器绑定的表格目标。 */
     public Map<String, Object> bitableListForWorkspace(String ws, String connectorIdOrName, String appId, Map<String, Object> opts) {
         ConnectorRow conn = resolveConnectorForWorkspace(ws, connectorIdOrName, "feishu_bitable", "feishu_app");
-        return executeBitableList(conn, appId, opts);
+        return executeBitableList(conn, ws, appId, opts, false);
     }
 
-    private Map<String, Object> executeBitableList(ConnectorRow conn, String appId, Map<String, Object> opts) {
+    private Map<String, Object> executeBitableList(ConnectorRow conn, String callerWs, String appId,
+                                                   Map<String, Object> opts, boolean allowOverrideTarget) {
         enforceRateLimit(conn);
         long t0 = System.currentTimeMillis();
         try {
-            JsonNode secrets = decryptSecrets(conn);
-            String apiBase = apiBaseOf(conn);
-            String token = getTenantAccessToken(conn, apiBase, secrets);
-            String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = bitableTableId(conn, opts);
-            if (appToken.isBlank() || tableId.isBlank()) {
-                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
+            String effectiveWs = resolveEffectiveWorkspace(conn, callerWs, appId);
+            BitableAuth auth = resolveBitableAuth(conn, effectiveWs, false);
+            ResolvedTokenTarget resolvedApp = bitableAppToken(conn, effectiveWs, auth, opts, allowOverrideTarget);
+            String appToken = resolvedApp.value();
+            auth = resolvedApp.auth();
+            if (appToken.isBlank()) {
+                throw ApiException.validation("缺少多维表格 appToken，请在连接器中粘贴包含 /base/ 或 /wiki/ 的完整多维表格链接");
+            }
+            String tableId = bitableTableId(conn, opts, allowOverrideTarget);
+            if (tableId.isBlank()) {
+                ResolvedTokenTarget firstTbl = resolveFirstTableId(conn, effectiveWs, auth, appToken);
+                tableId = firstTbl.value();
+                auth = firstTbl.auth();
+            }
+            if (tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 tableId，请点击「探测数据表」选择目标表或粘贴含 ?table= 的完整链接");
             }
             int pageSize = 20;
             String pageToken = "";
@@ -741,27 +1108,47 @@ public class EnterpriseConnectorService {
                 Object pt = opts.containsKey("pageToken") ? opts.get("pageToken") : opts.get("page_token");
                 if (pt != null) pageToken = String.valueOf(pt).trim();
             }
-            pageSize = Math.max(1, Math.min(100, pageSize));
-            String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records?page_size=" + pageSize;
-            if (!pageToken.isEmpty()) url += "&page_token=" + java.net.URLEncoder.encode(pageToken, java.nio.charset.StandardCharsets.UTF_8);
-            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
-                    .header("Authorization", "Bearer " + token).GET().build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            JsonNode parsed = Json.read(resp.body());
-            if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
-                throw new IllegalStateException("多维表格查询失败: " + truncate(resp.body(), 300));
+            final int finalPageSize = Math.max(1, Math.min(100, pageSize));
+            final String finalPageToken = pageToken;
+            final String finalTableId = tableId;
+
+            FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
+                String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + finalTableId
+                        + "/records?page_size=" + finalPageSize;
+                if (!finalPageToken.isEmpty()) {
+                    url += "&page_token=" + java.net.URLEncoder.encode(finalPageToken, StandardCharsets.UTF_8);
+                }
+                validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                        .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
+                return http.send(req, HttpResponse.BodyHandlers.ofString());
+            });
+            if (!res.ok()) {
+                throw new IllegalStateException(formatBitableError(res, conn, false, "查询多维表格记录"));
             }
-            JsonNode dataNode = parsed.path("data");
-            int total = dataNode.path("total").asInt(dataNode.path("items").isArray() ? dataNode.path("items").size() : 0);
-            recordAudit(conn.id(), appId, "bitable.list", "ok", System.currentTimeMillis() - t0, "appToken=" + appToken, "total=" + total, null);
+            JsonNode dataNode = res.parsed().path("data");
+            JsonNode itemsNode = dataNode.path("items");
+            int total = dataNode.path("total").asInt(itemsNode.isArray() ? itemsNode.size() : 0);
+            LinkedHashSet<String> fieldNames = new LinkedHashSet<>();
+            if (itemsNode.isArray()) {
+                for (JsonNode it : itemsNode) {
+                    JsonNode f = it.path("fields");
+                    if (f != null && f.isObject()) f.fieldNames().forEachRemaining(fieldNames::add);
+                }
+            }
+            recordAudit(conn.id(), appId, "bitable.list", "ok", System.currentTimeMillis() - t0,
+                    "appToken=" + appToken + " auth=" + res.auth().mode() + (res.auth().fallbackUsed() ? "(fallback)" : ""),
+                    "total=" + total, null);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true);
             out.put("mode", "live");
             out.put("connectorId", conn.id());
             out.put("connectorName", conn.name());
+            out.put("authModeUsed", res.auth().mode());
+            out.put("fallbackUsed", res.auth().fallbackUsed());
             out.put("total", total);
-            out.put("items", dataNode.path("items"));
+            out.put("fieldNames", new ArrayList<>(fieldNames));
+            out.put("items", itemsNode);
             out.put("data", dataNode);
             return out;
         } catch (Exception e) {
@@ -772,44 +1159,62 @@ public class EnterpriseConnectorService {
 
     public Map<String, Object> bitableCreate(String connectorId, String appId, Map<String, Object> fields, Map<String, Object> opts) {
         ConnectorRow conn = resolveConnector(connectorId, appId, "feishu_bitable", "feishu_app");
-        return executeBitableCreate(conn, appId, fields, opts);
+        return executeBitableCreate(conn, null, appId, fields, opts, false);
     }
 
     /** 对话中按用户明确要求写入多维表格记录：严格按当前工作空间隔离。 */
     public Map<String, Object> bitableCreateForWorkspace(String ws, String connectorIdOrName, String appId,
                                                          Map<String, Object> fields, Map<String, Object> opts) {
         ConnectorRow conn = resolveConnectorForWorkspace(ws, connectorIdOrName, "feishu_bitable", "feishu_app");
-        return executeBitableCreate(conn, appId, fields, opts);
+        return executeBitableCreate(conn, ws, appId, fields, opts, false);
     }
 
-    private Map<String, Object> executeBitableCreate(ConnectorRow conn, String appId, Map<String, Object> fields, Map<String, Object> opts) {
+    private Map<String, Object> executeBitableCreate(ConnectorRow conn, String callerWs, String appId,
+                                                     Map<String, Object> fields, Map<String, Object> opts,
+                                                     boolean allowOverrideTarget) {
         enforceRateLimit(conn);
         long t0 = System.currentTimeMillis();
         try {
-            JsonNode secrets = decryptSecrets(conn);
-            String apiBase = apiBaseOf(conn);
-            String token = getTenantAccessToken(conn, apiBase, secrets);
-            String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = bitableTableId(conn, opts);
-            if (appToken.isBlank() || tableId.isBlank()) {
-                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
+            String effectiveWs = resolveEffectiveWorkspace(conn, callerWs, appId);
+            BitableAuth auth = resolveBitableAuth(conn, effectiveWs, false);
+            ResolvedTokenTarget resolvedApp = bitableAppToken(conn, effectiveWs, auth, opts, allowOverrideTarget);
+            String appToken = resolvedApp.value();
+            auth = resolvedApp.auth();
+            if (appToken.isBlank()) {
+                throw ApiException.validation("缺少多维表格 appToken，请在连接器中粘贴包含 /base/ 或 /wiki/ 的完整多维表格链接");
             }
-            String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records";
-            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
-            HttpResponse<String> resp = postJson(url, Json.write(Map.of("fields", fields == null ? Map.of() : fields)), Map.of("Authorization", "Bearer " + token));
-            JsonNode parsed = Json.read(resp.body());
-            if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
-                throw new IllegalStateException("多维表格写入失败: " + truncate(resp.body(), 300));
+            String tableId = bitableTableId(conn, opts, allowOverrideTarget);
+            if (tableId.isBlank()) {
+                ResolvedTokenTarget firstTbl = resolveFirstTableId(conn, effectiveWs, auth, appToken);
+                tableId = firstTbl.value();
+                auth = firstTbl.auth();
             }
-            JsonNode dataNode = parsed.path("data");
+            if (tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 tableId，请点击「探测数据表」选择目标表或粘贴含 ?table= 的完整链接");
+            }
+            final String finalTableId = tableId;
+            final String payload = Json.write(Map.of("fields", fields == null ? Map.of() : fields));
+
+            FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
+                String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + finalTableId + "/records";
+                validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
+                return postJson(url, payload, Map.of("Authorization", "Bearer " + a.bearerToken()));
+            });
+            if (!res.ok()) {
+                throw new IllegalStateException(formatBitableError(res, conn, true, "写入多维表格记录"));
+            }
+            JsonNode dataNode = res.parsed().path("data");
             JsonNode recNode = dataNode.path("record");
             String recId = recNode.path("record_id").asText(recNode.path("id").asText(dataNode.path("record_id").asText("")));
-            recordAudit(conn.id(), appId, "bitable.create", "ok", System.currentTimeMillis() - t0, "create", truncate(resp.body(), 200), null);
+            recordAudit(conn.id(), appId, "bitable.create", "ok", System.currentTimeMillis() - t0,
+                    "create auth=" + res.auth().mode(), truncate(res.body(), 200), null);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true);
             out.put("mode", "live");
             out.put("connectorId", conn.id());
             out.put("connectorName", conn.name());
+            out.put("authModeUsed", res.auth().mode());
+            out.put("fallbackUsed", res.auth().fallbackUsed());
             out.put("record_id", recId);
             out.put("recordId", recId);
             out.put("fields", recNode.path("fields"));
@@ -823,40 +1228,62 @@ public class EnterpriseConnectorService {
 
     public Map<String, Object> bitableUpdate(String connectorId, String appId, String recordId, Map<String, Object> fields, Map<String, Object> opts) {
         ConnectorRow conn = resolveConnector(connectorId, appId, "feishu_bitable", "feishu_app");
+        return executeBitableUpdate(conn, null, appId, recordId, fields, opts, false);
+    }
+
+    private Map<String, Object> executeBitableUpdate(ConnectorRow conn, String callerWs, String appId, String recordId,
+                                                     Map<String, Object> fields, Map<String, Object> opts,
+                                                     boolean allowOverrideTarget) {
         enforceRateLimit(conn);
         long t0 = System.currentTimeMillis();
         try {
-            JsonNode secrets = decryptSecrets(conn);
-            String apiBase = apiBaseOf(conn);
-            String token = getTenantAccessToken(conn, apiBase, secrets);
-            String appToken = bitableAppToken(conn, apiBase, token, opts);
-            String tableId = bitableTableId(conn, opts);
-            if (appToken.isBlank() || tableId.isBlank()) {
-                throw ApiException.validation("缺少多维表格 bitableAppToken 或 bitableTableId，请在连接器中粘贴包含 /base/ 或 /wiki/ 且带 ?table= 的完整多维表格链接");
-            }
             if (recordId == null || recordId.isBlank()) {
                 throw ApiException.validation("缺少待更新的多维表格记录 ID（recordId）");
             }
-            String url = apiBase + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + tableId + "/records/" + recordId;
-            validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + token)
-                    .PUT(HttpRequest.BodyPublishers.ofString(Json.write(Map.of("fields", fields == null ? Map.of() : fields))))
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            JsonNode parsed = Json.read(resp.body());
-            if (resp.statusCode() >= 400 || (parsed != null && parsed.path("code").asInt(0) != 0)) {
-                throw new IllegalStateException("多维表格更新失败: " + truncate(resp.body(), 300));
+            String effectiveWs = resolveEffectiveWorkspace(conn, callerWs, appId);
+            BitableAuth auth = resolveBitableAuth(conn, effectiveWs, false);
+            ResolvedTokenTarget resolvedApp = bitableAppToken(conn, effectiveWs, auth, opts, allowOverrideTarget);
+            String appToken = resolvedApp.value();
+            auth = resolvedApp.auth();
+            if (appToken.isBlank()) {
+                throw ApiException.validation("缺少多维表格 appToken，请在连接器中粘贴包含 /base/ 或 /wiki/ 的完整多维表格链接");
             }
-            JsonNode dataNode = parsed.path("data");
+            String tableId = bitableTableId(conn, opts, allowOverrideTarget);
+            if (tableId.isBlank()) {
+                ResolvedTokenTarget firstTbl = resolveFirstTableId(conn, effectiveWs, auth, appToken);
+                tableId = firstTbl.value();
+                auth = firstTbl.auth();
+            }
+            if (tableId.isBlank()) {
+                throw ApiException.validation("缺少多维表格 tableId，请点击「探测数据表」选择目标表或粘贴含 ?table= 的完整链接");
+            }
+            final String finalTableId = tableId;
+            final String payload = Json.write(Map.of("fields", fields == null ? Map.of() : fields));
+
+            FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
+                String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + finalTableId + "/records/" + recordId;
+                validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer " + a.bearerToken())
+                        .PUT(HttpRequest.BodyPublishers.ofString(payload))
+                        .build();
+                return http.send(req, HttpResponse.BodyHandlers.ofString());
+            });
+            if (!res.ok()) {
+                throw new IllegalStateException(formatBitableError(res, conn, true, "更新多维表格记录"));
+            }
+            JsonNode dataNode = res.parsed().path("data");
             JsonNode recNode = dataNode.path("record");
             String recId = recNode.path("record_id").asText(recordId);
-            recordAudit(conn.id(), appId, "bitable.update", "ok", System.currentTimeMillis() - t0, "recordId=" + recordId, "ok", null);
+            recordAudit(conn.id(), appId, "bitable.update", "ok", System.currentTimeMillis() - t0,
+                    "recordId=" + recordId + " auth=" + res.auth().mode(), "ok", null);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true);
             out.put("mode", "live");
             out.put("connectorId", conn.id());
+            out.put("authModeUsed", res.auth().mode());
+            out.put("fallbackUsed", res.auth().fallbackUsed());
             out.put("record_id", recId);
             out.put("recordId", recId);
             out.put("fields", recNode.path("fields"));
@@ -866,6 +1293,25 @@ public class EnterpriseConnectorService {
             recordAudit(conn.id(), appId, "bitable.update", "error", System.currentTimeMillis() - t0, "update", null, e.getMessage());
             throw e instanceof ApiException ae ? ae : new ApiException(HttpStatus.BAD_GATEWAY, "BITABLE_FAILED", e.getMessage());
         }
+    }
+
+    private String formatBitableError(FeishuHttpResult res, ConnectorRow conn, boolean writeOp, String actionLabel) {
+        int code = res.feishuCode() != 0 ? res.feishuCode() : res.status();
+        String msg = res.feishuMsg();
+        boolean isPerm = res.status() == 403 || FEISHU_PERMISSION_FALLBACK_CODES.contains(res.feishuCode());
+        if (isPerm) {
+            if (AUTH_USER_OAUTH.equals(res.auth().mode())) {
+                if (writeOp) {
+                    return actionLabel + "无写入权限（code=" + code + "）：当前个人飞书授权（如星Claw默认权限）可能仅包含多维表格只读权限（bitable:app:readonly），"
+                            + "或你对该表无编辑权限。如需写回飞书，请在飞书应用补充开通 bitable:app 权限并在「生态管理」重新授权。";
+                }
+                return actionLabel + "无访问权限（code=" + code + (msg.isBlank() ? "" : ", " + msg)
+                        + "）：请确认你的个人飞书账号有该文档/多维表格的查看权限，且应用已开通相应只读权限（bitable:app:readonly / wiki:wiki:readonly）。";
+            }
+            return actionLabel + "被飞书拒绝（code=" + code + (msg.isBlank() ? "" : ", " + msg)
+                    + "）：应用身份需在目标多维表格右上角「··· → 添加文档应用」授权给该应用；若不方便逐表添加，建议改用「个人飞书授权」或在连接器中开启「无权限时自动回退个人飞书授权」。";
+        }
+        return actionLabel + "失败（code=" + code + (msg.isBlank() ? "" : ", " + msg) + "）：" + truncate(res.body(), 240);
     }
 
     // ==================== 3. 企业组织员工目录查询（云函数 ctx.org.searchEmployees） ====================
@@ -1084,14 +1530,19 @@ public class EnterpriseConnectorService {
     }
 
     private String getTenantAccessToken(ConnectorRow conn, String apiBase, JsonNode secrets) throws Exception {
-        CachedToken cached = tokenCache.get(conn.id());
-        if (cached != null && Instant.now().isBefore(cached.expiresAt())) {
-            return cached.token();
-        }
         String appId = conn.config().path("appId").asText(secrets.path("appId").asText("")).trim();
         String appSecret = secrets.path("appSecret").asText("").trim();
         if (appId.isEmpty() || appSecret.isEmpty()) {
-            throw ApiException.validation("调用飞书开放平台需配置 App ID 与 App Secret");
+            throw ApiException.validation("调用飞书开放平台需配置 App ID 与 App Secret（或开启复用当前工作区已保存的飞书应用）");
+        }
+        return getTenantAccessTokenForApp(conn, apiBase, appId, appSecret);
+    }
+
+    private String getTenantAccessTokenForApp(ConnectorRow conn, String apiBase, String appId, String appSecret) throws Exception {
+        String cacheKey = conn.id() + "|" + appId;
+        CachedToken cached = tokenCache.get(cacheKey);
+        if (cached != null && Instant.now().isBefore(cached.expiresAt())) {
+            return cached.token();
         }
         String url = apiBase + "/open-apis/auth/v3/tenant_access_token/internal";
         validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
@@ -1102,7 +1553,7 @@ public class EnterpriseConnectorService {
         }
         String tok = parsed.path("tenant_access_token").asText("");
         int expireSec = Math.max(60, parsed.path("expire").asInt(7200) - 120);
-        tokenCache.put(conn.id(), new CachedToken(tok, Instant.now().plusSeconds(expireSec)));
+        tokenCache.put(cacheKey, new CachedToken(tok, Instant.now().plusSeconds(expireSec)));
         return tok;
     }
 
@@ -1209,8 +1660,23 @@ public class EnterpriseConnectorService {
         m.put("kind", r.kind());
         m.put("mode", r.mode());
         m.put("enabled", r.enabled());
-        m.put("config", r.config() == null ? Json.obj() : r.config());
+        JsonNode cfg = r.config() == null ? Json.obj() : r.config();
+        m.put("config", cfg);
         m.put("hasSecrets", r.secretsEnc() != null && !r.secretsEnc().isBlank());
+        if ("feishu_bitable".equals(r.kind())) {
+            String authMode = normalizeBitableAuthMode(cfg.path("authMode").asText(""));
+            m.put("authMode", authMode);
+            m.put("authLabel", bitableAuthLabel(authMode));
+            if (AUTH_USER_OAUTH.equals(authMode) && feishuOAuth != null) {
+                m.put("oauthReady", feishuOAuth.isWorkspaceAuthorized(r.workspaceId()));
+                m.put("writable", feishuOAuth.canWorkspaceWriteBitable(r.workspaceId()));
+            } else {
+                m.put("writable", true);
+            }
+        } else if ("feishu_bot".equals(r.kind())) {
+            m.put("authMode", "webhook");
+            m.put("authLabel", "群机器人 Webhook");
+        }
         m.put("rateLimitPerMin", r.rateLimitPerMin());
         m.put("createdAt", Db.iso(r.createdAt()));
         m.put("updatedAt", Db.iso(r.updatedAt()));

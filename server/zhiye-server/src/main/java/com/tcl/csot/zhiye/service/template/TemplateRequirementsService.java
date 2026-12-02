@@ -38,7 +38,7 @@ public class TemplateRequirementsService {
             "(?:zhiye|ctx)\\.source\\.query\\(\\s*['\"`]([a-z][a-z0-9_]{1,47})['\"`]|sourceKey\\s*[:=]\\s*['\"`]([a-z][a-z0-9_]{1,47})['\"`]");
     private static final Pattern CONN_ID = Pattern.compile("\\b(conn_[a-zA-Z0-9_-]{4,48})\\b");
     private static final Pattern FEISHU_CARD_CALL = Pattern.compile("(?:ctx|zhiye)\\.feishu\\.sendCard|/feishu/send-card");
-    private static final Pattern BITABLE_CALL = Pattern.compile("ctx\\.bitable\\.|/bitable/(?:list|create|update)");
+    private static final Pattern BITABLE_CALL = Pattern.compile("(?:ctx|zhiye)\\.bitable\\.|/bitable/(?:list|create|update)");
     private static final Pattern DOTENV_KEY = Pattern.compile("(?m)^\\s*(?:export\\s+)?([A-Z][A-Z0-9_]{1,63})\\s*=");
 
     private static final Set<String> SAFE_DOTENV_NAMES = Set.of(
