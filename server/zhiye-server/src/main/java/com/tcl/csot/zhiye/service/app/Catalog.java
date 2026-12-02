@@ -35,7 +35,7 @@ public final class Catalog {
             "(命令行|脚本|批处理|shell|bash|python|py\\s*程序|python3|node\\.?js|\\bnode\\b|javascript|\\bjs\\s*脚本|\\bjs\\s*程序|typescript|\\bts\\s*脚本|excel|excel数据|表格清洗|数据清洗|数据处理|csv|日志分析|爬虫|定时任务脚本|自动化脚本|cli)",
             java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern EXPLICIT_NO_PAGE_SCRIPT = java.util.regex.Pattern.compile(
-            "(不要页面|不需要页面|无页面|没有页面|纯脚本|纯命令行|只写脚本|python\\s*脚本|py\\s*脚本|js\\s*脚本|node\\.?js\\s*脚本|node\\s*脚本|命令行工具)",
+            "(不要页面|不需要页面|无需页面|不要网页|不需要网页|无需网页|不要界面|不需要界面|无需界面|不要前端|不需要前端|无页面|没有页面|纯脚本|纯命令行|只写脚本|python\\s*脚本|py\\s*脚本|js\\s*脚本|node\\.?js\\s*脚本|node\\s*脚本|命令行工具)",
             java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern WEB_HINT = java.util.regex.Pattern.compile(
             "(网页|页面|网站|官网|看板|仪表盘|界面|按钮|表单|H5|前端)", java.util.regex.Pattern.CASE_INSENSITIVE);

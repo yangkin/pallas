@@ -1,12 +1,15 @@
 package com.tcl.csot.zhiye;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.tcl.csot.zhiye.service.app.AppService;
+import com.tcl.csot.zhiye.service.chat.AskService;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.support.Client;
 import com.tcl.csot.zhiye.support.IntegrationTest;
 import com.tcl.csot.zhiye.util.Json;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.util.List;
 import java.util.Map;
@@ -26,6 +29,8 @@ class AppAssistantServiceTest extends IntegrationTest {
     static { System.setProperty("KIMI_API_KEY", System.getenv().getOrDefault("KIMI_API_KEY", "test-key")); }
 
     @Autowired CloudService cloud;
+    @Autowired AppService appService;
+    @Autowired JdbcClient jdbc;
 
     private JsonNode previewCfg(Client c, String appId) {
         String url = local(c.ok(c.get("/api/apps/" + appId)).path("previewUrl").asText());
@@ -201,5 +206,82 @@ class AppAssistantServiceTest extends IntegrationTest {
         JsonNode batch = c.ok(c.get("/api/assistant/apps"));
         assertThat(batch.path(appId).path("enabled").asBoolean()).isTrue();
         assertThat(batch.path(appId).path("name").asText()).isEqualTo("Pallas 应用助手");
+    }
+
+    private static void waitActiveTask(Client c, JsonNode app) {
+        String tid = app.path("activeTask").path("id").asText("");
+        if (!tid.isBlank()) c.waitTask(tid);
+    }
+
+    @Test
+    void scriptAndSkillAppsCannotEnableAssistantAndAutoDisableOnShapeSwitch() {
+        Client c = client();
+
+        // 1. 无页面 Python 脚本（通过 prompt 识别为 script）：创建时带 assistantEnabled=true 必须自动跳过，不能开启
+        JsonNode scriptApp = c.ok(c.post("/api/apps", Map.of(
+                "type", "日常开发",
+                "prompt", "写一个 Python 命令行脚本批量清洗 CSV 里的重复行，不需要网页界面",
+                "assistantEnabled", true
+        )));
+        waitActiveTask(c, scriptApp);
+        String scriptId = scriptApp.path("id").asText();
+        assertThat(scriptApp.path("projectKind").asText()).isEqualTo("script");
+        assertThat(c.ok(c.get("/api/apps/" + scriptId + "/assistant")).path("enabled").asBoolean()).isFalse();
+
+        // 手动强行 PUT 开启必须返回 400 校验拦截
+        Client.Res scriptPut = c.send("PUT", "/api/apps/" + scriptId + "/assistant", Map.of("enabled", true), Map.of());
+        assertThat(scriptPut.status()).isEqualTo(400);
+        assertThat(scriptPut.body()).contains("暂不支持悬浮 AI 助手");
+
+        // 2. 通过 preferredShape=script 创建同样必须拦截不启用
+        JsonNode prefScriptApp = c.ok(c.post("/api/apps", Map.of(
+                "type", "日常开发",
+                "prompt", "帮我批量处理报表文件",
+                "preferredShape", "script",
+                "assistantEnabled", true
+        )));
+        waitActiveTask(c, prefScriptApp);
+        String prefScriptId = prefScriptApp.path("id").asText();
+        assertThat(prefScriptApp.path("projectKind").asText()).isEqualTo("script");
+        assertThat(c.ok(c.get("/api/apps/" + prefScriptId + "/assistant")).path("enabled").asBoolean()).isFalse();
+
+        // 3. 开发skill（无网页界面）：创建时带 assistantEnabled=true 跳过，手动 PUT 返回 400
+        JsonNode skillApp = c.ok(c.post("/api/apps", Map.of(
+                "type", "开发skill",
+                "prompt", "编写一个 8D 质量报告审查 skill",
+                "assistantEnabled", true
+        )));
+        waitActiveTask(c, skillApp);
+        String skillId = skillApp.path("id").asText();
+        assertThat(skillApp.path("projectKind").asText()).isEqualTo("skill");
+        assertThat(c.ok(c.get("/api/apps/" + skillId + "/assistant")).path("enabled").asBoolean()).isFalse();
+        assertThat(c.send("PUT", "/api/apps/" + skillId + "/assistant", Map.of("enabled", true), Map.of()).status())
+                .isEqualTo(400);
+
+        // 4. 先建普通网页应用（开启 AI 助手），在计划阶段切换形态为 script → 自动关闭 AI 助手并从批量状态排除
+        JsonNode webApp = c.ok(c.post("/api/apps", Map.of(
+                "type", "日常开发",
+                "prompt", "帮我做一个数据整理工具",
+                "assistantEnabled", true
+        )));
+        waitActiveTask(c, webApp);
+        String webId = webApp.path("id").asText();
+        assertThat(c.ok(c.get("/api/apps/" + webId + "/assistant")).path("enabled").asBoolean()).isTrue();
+        assertThat(c.ok(c.get("/api/assistant/apps")).has(webId)).isTrue();
+
+        // 查该应用归属 workspace，并模拟计划阶段模型决定切为无页面脚本
+        String ws = jdbc.sql("select workspace_id from app where id = ?").param(webId).query(String.class).single();
+        jdbc.sql("update app set phase = 'plan' where id = ?").param(webId).update();
+        appService.applyPlanChatOutcome(ws, webId,
+                new AskService.PlanChatResult("已改为无页面 Python 脚本", "# 脚本计划", "", false, "script"));
+
+        assertThat(c.ok(c.get("/api/apps/" + webId)).path("projectKind").asText()).isEqualTo("script");
+        assertThat(c.ok(c.get("/api/apps/" + webId + "/assistant")).path("enabled").asBoolean()).isFalse();
+
+        JsonNode batch = c.ok(c.get("/api/assistant/apps"));
+        assertThat(batch.has(scriptId)).isFalse();
+        assertThat(batch.has(prefScriptId)).isFalse();
+        assertThat(batch.has(skillId)).isFalse();
+        assertThat(batch.has(webId)).isFalse();
     }
 }

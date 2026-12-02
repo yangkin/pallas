@@ -239,18 +239,22 @@ public class AppAssistantConfigService {
     // ==================== 应用级开关与配置 ====================
 
     public Map<String, Object> getForOwner(String ws, String appId) {
-        requireApp(ws, appId);
+        AppRow app = requireApp(ws, appId);
+        if (app.noPreview()) return defaultDisabled(appId).toMap();
         return loadAppConfig(appId).toMap();
     }
 
-    /** 批量返回当前工作空间下所有已配置/已开启 AI 助手的应用状态（供「生态 → AI 助手」已有应用热开关列表使用）。 */
+    /** 批量返回当前工作空间下所有已配置/已开启 AI 助手的应用状态（排除无页面的脚本与技能包，供「生态 → AI 助手」已有应用热开关使用）。 */
     public Map<String, Map<String, Object>> listWorkspaceAppStates(String ws) {
         Map<String, Map<String, Object>> out = new LinkedHashMap<>();
         jdbc.sql("""
                 select aa.app_id, aa.enabled, aa.name, aa.updated_at
                   from app_assistant aa
                   join app a on a.id = aa.app_id
-                 where a.workspace_id = ? and a.deleted_at is null
+                 where a.workspace_id = ?
+                   and a.deleted_at is null
+                   and coalesce(a.project_kind, '') not in ('script', 'skill')
+                   and a.type <> '开发skill'
                 """).params(ws).query((rs, i) -> {
             String aid = rs.getString("app_id");
             Map<String, Object> item = new LinkedHashMap<>();
@@ -339,9 +343,11 @@ public class AppAssistantConfigService {
         return loadAppConfig(appId).toMap();
     }
 
-    /** 新建应用时一键启用（从创造页或会话页「生态」弹窗勾选带入）。 */
+    /** 新建应用时一键启用（从创造页或会话页「生态」弹窗勾选带入；无页面的脚本/技能包直接跳过）。 */
     public void enableOnCreate(String ws, String appId, String presetId) {
         if (appId == null || appId.isBlank()) return;
+        AppRow app = apps.find(ws, appId).orElse(null);
+        if (app == null || app.noPreview()) return;
         PresetRow p = findPreset(ws, presetId).orElseGet(this::builtinPreset);
         String dbPresetId = p.builtin() ? null : p.id();
         String name = p.builtin() ? DEFAULT_NAME : p.name();
@@ -354,6 +360,14 @@ public class AppAssistantConfigService {
                 """).params(appId, dbPresetId, name, p.welcomeMessage(), p.systemPersona(), p.knowledgeText(),
                 Json.write(p.quickPrompts()), Json.write(p.mcpServerKeys()), p.feishuConnectorId(),
                 Json.write(p.capabilities().toMap())).update();
+        cache.remove(appId);
+    }
+
+    /** 应用形态切换为无页面脚本/技能包时，自动关闭已开启的悬浮 AI 助手并清理运行态缓存。 */
+    public void disable(String appId) {
+        if (appId == null || appId.isBlank()) return;
+        jdbc.sql("update app_assistant set enabled = false, updated_at = now() where app_id = ? and enabled = true")
+                .param(appId).update();
         cache.remove(appId);
     }
 
@@ -386,10 +400,14 @@ public class AppAssistantConfigService {
 
     private AppConfig loadAppConfig(String appId) {
         return jdbc.sql("""
-                select app_id, enabled, preset_id, name, welcome_message, system_persona, knowledge_text,
-                       quick_prompts, mcp_server_keys, feishu_connector_id, capabilities, updated_at
-                  from app_assistant
-                 where app_id = ?
+                select aa.app_id, aa.enabled, aa.preset_id, aa.name, aa.welcome_message, aa.system_persona, aa.knowledge_text,
+                       aa.quick_prompts, aa.mcp_server_keys, aa.feishu_connector_id, aa.capabilities, aa.updated_at
+                  from app_assistant aa
+                  join app a on a.id = aa.app_id
+                 where aa.app_id = ?
+                   and a.deleted_at is null
+                   and coalesce(a.project_kind, '') not in ('script', 'skill')
+                   and a.type <> '开发skill'
                 """).param(appId).query(AppAssistantConfigService::mapAppConfig)
                 .optional().orElseGet(() -> defaultDisabled(appId));
     }

@@ -120,11 +120,17 @@ export function ChatPage() {
   const [picker, setPicker] = useState<null | { via: 'button' } | { via: 'mention'; start: number; query: string }>(null);
   const [ecoOpen, setEcoOpen] = useState(false);
   const [ecosystems, setEcosystems] = useState<EcosystemItem[]>([]);
-  const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(initial?.assistant ?? null);
+  const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(
+    initial?.type === '开发skill' ? null : (initial?.assistant ?? null),
+  );
+  const canUseAssistant = type !== '开发skill';
+  useEffect(() => {
+    if (!canUseAssistant && assistantPick) setAssistantPick(null);
+  }, [canUseAssistant, assistantPick]);
   const [sourceTouched, setSourceTouched] = useState(false);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
-  const ecoBadgeCount = ecosystems.length + sources.length + (assistantPick ? 1 : 0);
+  const ecoBadgeCount = ecosystems.length + sources.length + (canUseAssistant && assistantPick ? 1 : 0);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
@@ -288,7 +294,7 @@ export function ChatPage() {
         ...(billingOf(models, model) ? { billingType: billingOf(models, model)! } : {}),
         ...(attachments.length ? { assetIds: attachments.map((a) => a.id) } : {}),
         ...(buildSkills.length ? { skillAppIds: buildSkills.map((s) => s.id) } : {}),
-        ...(assistantPick ? { assistantEnabled: true, assistantPresetId: assistantPick.presetId } : {}),
+        ...(canUseAssistant && assistantPick ? { assistantEnabled: true, assistantPresetId: assistantPick.presetId } : {}),
       });
       qc.setQueryData(['app', app.id], app);
       void qc.invalidateQueries({ queryKey: ['apps'] });
@@ -686,10 +692,10 @@ export function ChatPage() {
                 }
               }}
             />
-            {attachments.length || composer.pending.length || skills.length || ecosystems.length || sources.length || assistantPick ? (
+            {attachments.length || composer.pending.length || skills.length || ecosystems.length || sources.length || (canUseAssistant && assistantPick) ? (
               <div className="attachments">
                 <ComposerCapabilityTray
-                  assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
+                  assistant={canUseAssistant && assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
                   sources={sources}
                   onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
                   onClearSources={() => void changeSources([])}
@@ -819,12 +825,16 @@ export function ChatPage() {
         onPickSource={(s) => void changeSources(sources.some((x) => x.id === s.id) ? sources : [...sources, { id: s.id, name: s.name }])}
         onRemoveSource={(sid) => void changeSources(sources.filter((s) => s.id !== sid))}
         onClearSources={() => void changeSources([])}
-        assistantEnabled={Boolean(assistantPick)}
-        assistantPresetId={assistantPick?.presetId}
-        onToggleAssistant={(enabled, preset) => {
-          if (!enabled) setAssistantPick(null);
-          else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
-        }}
+        assistantEnabled={canUseAssistant && Boolean(assistantPick)}
+        assistantPresetId={canUseAssistant ? assistantPick?.presetId : undefined}
+        onToggleAssistant={
+          canUseAssistant
+            ? (enabled, preset) => {
+                if (!enabled) setAssistantPick(null);
+                else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
+              }
+            : undefined
+        }
       />
     </div>
   );

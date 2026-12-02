@@ -187,10 +187,15 @@ export function CreatePage() {
   const [assistantPick, setAssistantPick] = useState<null | { presetId: string; name: string }>(null);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
-  const ecoBadgeCount = ecosystems.length + f.sources.length + (assistantPick ? 1 : 0);
   // 默认不选类型：直接进对话，类型由模型在构建时判断；也可以手动指定一个类型作为提示
   const typeChosen = f.typeChosen;
   const setTypeChosen = (typeChosen: boolean) => f.set({ typeChosen });
+  // 技能包（开发skill）没有网页界面，不支持挂载悬浮 AI 助手；切到该标签时自动清掉已选状态
+  const canUseAssistant = !(typeChosen && f.type === '开发skill');
+  useEffect(() => {
+    if (!canUseAssistant && assistantPick) setAssistantPick(null);
+  }, [canUseAssistant, assistantPick]);
+  const ecoBadgeCount = ecosystems.length + f.sources.length + (canUseAssistant && assistantPick ? 1 : 0);
   const skillBtn = useRef<HTMLButtonElement>(null);
   const ecoBtn = useRef<HTMLButtonElement>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -316,7 +321,7 @@ export function CreatePage() {
         attachments: f.attachments,
         skills: f.skills,
         sources: f.sources,
-        ...(assistantPick ? { assistant: assistantPick } : {}),
+        ...(canUseAssistant && assistantPick ? { assistant: assistantPick } : {}),
       };
       f.set({ type: '开发网站', prompt: '', attachments: [], skills: [], sources: [], typeChosen: false });
       setAssistantPick(null);
@@ -569,10 +574,10 @@ export function CreatePage() {
             }
           }}
         />
-        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length || f.sources.length || assistantPick ? (
+        {f.attachments.length || composer.pending.length || f.skills.length || ecosystems.length || f.sources.length || (canUseAssistant && assistantPick) ? (
           <div className="attachments">
             <ComposerCapabilityTray
-              assistant={assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
+              assistant={canUseAssistant && assistantPick ? { name: assistantPick.name, onRemove: () => setAssistantPick(null) } : null}
               sources={f.sources}
               onRemoveSource={(id) => f.set({ sources: useCreateForm.getState().sources.filter((x) => x.id !== id) })}
               onClearSources={() => f.set({ sources: [] })}
@@ -641,7 +646,7 @@ export function CreatePage() {
               className={`skill-button${ecoBadgeCount ? ' on' : ''}`}
               aria-label="选择企业生态能力"
               aria-expanded={ecoOpen}
-              title="一键开启应用 AI 助手，或接入飞书机器人、多维表格、企业知识 MCP 与 AGW 接口"
+              title={canUseAssistant ? '一键开启应用 AI 助手，或接入飞书机器人、多维表格、企业知识 MCP 与 AGW 接口' : '接入飞书机器人、多维表格、企业知识 MCP 与 AGW 接口'}
               onClick={() => setEcoOpen((v) => !v)}
             >
               <Icon name="globe" />
@@ -972,12 +977,16 @@ export function CreatePage() {
         }}
         onRemoveSource={(sid) => f.set({ sources: useCreateForm.getState().sources.filter((x) => x.id !== sid) })}
         onClearSources={() => f.set({ sources: [] })}
-        assistantEnabled={Boolean(assistantPick)}
-        assistantPresetId={assistantPick?.presetId}
-        onToggleAssistant={(enabled, preset) => {
-          if (!enabled) setAssistantPick(null);
-          else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
-        }}
+        assistantEnabled={canUseAssistant && Boolean(assistantPick)}
+        assistantPresetId={canUseAssistant ? assistantPick?.presetId : undefined}
+        onToggleAssistant={
+          canUseAssistant
+            ? (enabled, preset) => {
+                if (!enabled) setAssistantPick(null);
+                else setAssistantPick({ presetId: preset?.id || 'builtin-default', name: preset?.name || 'Pallas 应用助手' });
+              }
+            : undefined
+        }
       />
     </div>
   );

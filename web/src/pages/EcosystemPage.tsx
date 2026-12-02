@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import { qk } from '../api/queries';
-import { isScriptApp, type DataSourceInfo } from '../api/types';
+import { hasNoPreview, type DataSourceInfo } from '../api/types';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 import { Modal } from '../components/Modal';
@@ -57,7 +57,7 @@ export function EcosystemPage() {
     [mcpQ.data, kw],
   );
   const eligibleApps = useMemo(
-    () => (appsQ.data ?? []).filter((a) => a.type !== '开发skill' && !isScriptApp(a)),
+    () => (appsQ.data ?? []).filter((a) => !hasNoPreview(a)),
     [appsQ.data],
   );
   const appAstStates = appAstStatesQ.data ?? {};
@@ -700,7 +700,7 @@ export function EcosystemPage() {
               <p>
                 {query || appFilter !== 'all'
                   ? '尝试清空搜索关键词或切换到「全部」查看所有已有应用。'
-                  : '在「创造」页生成任意网页、看板或全栈应用后，它们都会出现在这里供你一键热开启。'}
+                  : '仅支持带网页界面的应用（静态页、React、Vue、全栈）；技能包与无页面脚本不支持挂载悬浮助手。'}
               </p>
               {query || appFilter !== 'all' ? (
                 <button
@@ -731,6 +731,15 @@ export function EcosystemPage() {
                         ? 'book'
                         : 'globe';
                 const customName = st?.name && st.name !== 'Pallas 应用助手' ? st.name : null;
+                const phaseLabel = app.publishedVersionId
+                  ? '已发布'
+                  : app.phase === 'ready' || Boolean(app.currentVersion)
+                    ? '预览中'
+                    : app.phase === 'generating'
+                      ? '生成中'
+                      : app.phase === 'plan' || app.phase === 'planning'
+                        ? '计划中'
+                        : '未就绪';
                 return (
                   <article key={app.id} className={`ast-app-card${on ? ' is-on' : ''}`}>
                     <div className="ast-app-card-top">
@@ -742,7 +751,7 @@ export function EcosystemPage() {
                           <b className="ast-app-name" title={app.name}>{app.name}</b>
                           <div className="ast-app-subline">
                             <i className={`ast-live-dot${app.publishedVersionId ? '' : ' is-idle'}`} aria-hidden="true" />
-                            <span>{app.publishedVersionId ? '已发布' : '预览中'}</span>
+                            <span>{phaseLabel}</span>
                             <span>·</span>
                             <span>{app.type}</span>
                           </div>

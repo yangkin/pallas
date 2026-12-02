@@ -154,7 +154,7 @@ public class AppService {
         if (!skillAppIds.isEmpty())
             jdbc.sql("update app set skill_app_ids = ?::jsonb where id = ?").params(Json.write(skillAppIds), id).update();
         dataSources.bindAll(id, sourceIds);
-        if (!skill && !script && Boolean.TRUE.equals(req.assistantEnabled()) && appAssistants != null) {
+        if (!row.noPreview() && Boolean.TRUE.equals(req.assistantEnabled()) && appAssistants != null) {
             appAssistants.enableOnCreate(ws, id, req.assistantPresetId());
         }
         try {
@@ -337,6 +337,9 @@ public class AppService {
                 };
                 git.initFromTemplate(appId, tpl);
                 apps.update(appId, "project_kind", targetKind);
+                if (("script".equals(targetKind) || "skill".equals(targetKind)) && appAssistants != null) {
+                    appAssistants.disable(appId);
+                }
                 if ("service".equals(targetKind) && !Catalog.FULLSTACK_TYPE.equals(cur.type())) {
                     apps.update(appId, "type", Catalog.FULLSTACK_TYPE);
                 } else if (!"service".equals(targetKind) && Catalog.FULLSTACK_TYPE.equals(cur.type())) {

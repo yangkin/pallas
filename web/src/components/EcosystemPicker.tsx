@@ -386,13 +386,14 @@ export function EcosystemPickerModal({
 
   const selectedIds = new Set(selected.map((x) => x.id));
   const pickedSrcSet = new Set(pickedSourceIds ?? []);
+  const effectiveAssistantOn = Boolean(onToggleAssistant && assistantEnabled);
   const showAssistant = Boolean(onToggleAssistant) && cat === 'all' && (!kw || '应用 ai 助手 悬浮 副驾驶 图表 统计 研报 word pdf'.includes(kw));
   const hasAnyList = connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
-  const totalPicked = (assistantEnabled ? 1 : 0) + selected.length + pickedSrcSet.size;
+  const totalPicked = (effectiveAssistantOn ? 1 : 0) + selected.length + pickedSrcSet.size;
   const showTabs = [allConnectors.length > 0, allMcp.length > 0, allSources.length > 0].filter(Boolean).length >= 2;
 
   const handleClearAll = () => {
-    if (assistantEnabled && onToggleAssistant) onToggleAssistant(false);
+    if (effectiveAssistantOn && onToggleAssistant) onToggleAssistant(false);
     if (onClearEcosystems) onClearEcosystems();
     else selected.forEach((it) => onToggle(it));
     if (onClearSources) onClearSources();
@@ -406,7 +407,7 @@ export function EcosystemPickerModal({
           <Icon name="search" />
           <input
             ref={searchRef}
-            placeholder="搜索 AI 助手、飞书、MCP 或 AGW 接口"
+            placeholder={onToggleAssistant ? '搜索 AI 助手、飞书、MCP 或 AGW 接口' : '搜索飞书、MCP 或 AGW 接口'}
             aria-label="搜索生态能力"
             value={q}
             onChange={(e) => setQ(e.target.value)}
