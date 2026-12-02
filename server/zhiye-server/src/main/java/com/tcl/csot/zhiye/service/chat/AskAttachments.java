@@ -38,7 +38,7 @@ public class AskAttachments {
     static final int TEXT_CHARS = 20000;
     /** 全部文本附件合计上限 */
     static final int TOTAL_TEXT_CHARS = 40000;
-    /** 图片超过这个大小就不带（上传上限 10MB，太大的 base64 会让请求很慢） */
+    /** 图片超过这个大小就不带（单文件上传上限 20MB，太大的 base64 会让多模态请求很慢） */
     static final long IMAGE_BYTES = 6L * 1024 * 1024;
     /** 单条消息直接发给多模态模型的图片总张数与总字节预算（超出仍保留在附件里，构建时会全部拷进项目） */
     static final int MAX_VISION_IMAGES = 8;
@@ -211,6 +211,8 @@ public class AskAttachments {
             if (isDocx(name, m)) return docxText(data);
             if (lower.endsWith(".xlsx")) return xlsxText(data);
             if (lower.endsWith(".pptx")) return pptxText(data);
+            if (lower.endsWith(".zip") || "application/zip".equalsIgnoreCase(m) || "application/x-zip-compressed".equalsIgnoreCase(m))
+                return zipSummary(name, data);
             if (m.equals("image/svg+xml") || lower.endsWith(".svg")) return new String(data, StandardCharsets.UTF_8);
         } catch (Exception e) {
             log.warn("提取附件文字失败 {}：{}", name, e.getMessage());
@@ -520,5 +522,124 @@ public class AskAttachments {
     /** 收敛多余空行和首尾空白 */
     private static String tidy(String s) {
         return s.replaceAll("[ \\t]+\\n", "\n").replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    /** 校验 ZIP 条目安全路径（防 Zip-Slip 穿越、过滤系统垃圾与依赖目录）；非法返回 null。 */
+    public static String safeZipEntryPath(String rawName) {
+        if (rawName == null || rawName.isBlank() || rawName.indexOf('\0') >= 0) return null;
+        String norm = rawName.replace('\\', '/').replaceFirst("^/+", "");
+        if (norm.isEmpty() || norm.endsWith("/")) return null;
+        String[] segs = norm.split("/");
+        for (String s : segs) {
+            if (s.isEmpty() || ".".equals(s) || "..".equals(s)) return null;
+            if ("__MACOSX".equals(s) || ".DS_Store".equals(s) || "Thumbs.db".equals(s)
+                    || ".git".equals(s) || "node_modules".equals(s)) return null;
+        }
+        return norm;
+    }
+
+    /** 带硬上限地读取当前 ZipEntry，防止压缩炸弹撑爆内存。 */
+    public static byte[] readZipEntryBounded(ZipInputStream in, long maxBytes) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) return null;
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    /** 安全解读用户上传的 ZIP 压缩包：列出文件目录清单并提炼关键文本/文档/表格内容（防 Zip-Slip 与 Zip-Bomb，兼容 GBK 中文文件名）。 */
+    static String zipSummary(String zipName, byte[] data) throws Exception {
+        try {
+            return zipSummaryWithCharset(zipName, data, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException gbkFallback) {
+            return zipSummaryWithCharset(zipName, data, java.nio.charset.Charset.forName("GBK"));
+        }
+    }
+
+    private static String zipSummaryWithCharset(String zipName, byte[] data, java.nio.charset.Charset cs) throws Exception {
+        List<String> manifest = new ArrayList<>();
+        StringBuilder previews = new StringBuilder();
+        int totalFiles = 0;
+        int previewCount = 0;
+        int previewChars = 0;
+        long bytesBudget = 20L * 1024 * 1024;
+        final int maxManifest = 120;
+        final int maxPreviewFiles = 10;
+        final int maxPerPreviewChars = 2400;
+        final int maxTotalPreviewChars = 12000;
+
+        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(data), cs)) {
+            ZipEntry e;
+            int seen = 0;
+            while ((e = in.getNextEntry()) != null && seen++ < 2000) {
+                if (e.isDirectory()) continue;
+                String norm = safeZipEntryPath(e.getName());
+                if (norm == null) continue;
+                totalFiles++;
+                String lower = norm.toLowerCase();
+                boolean previewableText = lower.matches(".*\\.(md|markdown|txt|csv|json|ya?ml|xml|sql|log|html?|css|scss|js|jsx|mjs|ts|tsx|vue|py|java|go|sh|properties|env\\.example)$");
+                boolean previewableDoc = lower.matches(".*\\.(docx|xlsx|pptx|pdf)$");
+
+                long declaredSize = e.getSize();
+                byte[] entryBytes = null;
+                if ((previewableText || previewableDoc)
+                        && previewCount < maxPreviewFiles
+                        && previewChars < maxTotalPreviewChars
+                        && bytesBudget > 0) {
+                    long cap = Math.min(2L * 1024 * 1024, bytesBudget);
+                    entryBytes = readZipEntryBounded(in, cap);
+                    if (entryBytes != null) {
+                        bytesBudget -= entryBytes.length;
+                        declaredSize = entryBytes.length;
+                    }
+                }
+                if (manifest.size() < maxManifest) {
+                    manifest.add(declaredSize >= 0
+                            ? norm + " (" + formatShortBytes(declaredSize) + ")"
+                            : norm);
+                }
+                if (entryBytes != null && entryBytes.length > 0) {
+                    String content = previewableText
+                            ? (lower.endsWith(".csv") ? csvProfile(entryBytes) : new String(entryBytes, StandardCharsets.UTF_8))
+                            : extract(norm, "", entryBytes);
+                    if (content != null && !content.isBlank()) {
+                        String trimmed = tidy(content);
+                        int room = Math.min(maxPerPreviewChars, maxTotalPreviewChars - previewChars);
+                        if (trimmed.length() > room) trimmed = trimmed.substring(0, Math.max(0, room)) + "\n…（已截断）";
+                        if (!trimmed.isBlank()) {
+                            previews.append("\n### 压缩包内文件：`").append(norm).append("`\n").append(trimmed).append('\n');
+                            previewChars += trimmed.length();
+                            previewCount++;
+                        }
+                    }
+                }
+            }
+        }
+        if (totalFiles == 0) {
+            return "ZIP 压缩包「" + (zipName == null ? "archive.zip" : zipName) + "」内未检测到有效文件。";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("ZIP 压缩包「").append(zipName == null ? "archive.zip" : zipName)
+                .append("」共包含 ").append(totalFiles).append(" 个有效文件（构建应用时会自动安全解压至 `public/assets/<文件名>-unpacked/` 供完整读取与引用）：\n\n");
+        sb.append("### 文件清单\n");
+        for (String item : manifest) sb.append("- `").append(item).append("`\n");
+        if (totalFiles > manifest.size()) {
+            sb.append("- … 其余 ").append(totalFiles - manifest.size()).append(" 个文件略\n");
+        }
+        if (!previews.isEmpty()) {
+            sb.append("\n### 关键文件内容预览").append(previews);
+        }
+        return sb.toString().trim();
+    }
+
+    private static String formatShortBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 }

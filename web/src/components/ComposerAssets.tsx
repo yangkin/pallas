@@ -13,7 +13,7 @@ import {
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 
-const MAX_ASSET_MB = 10;
+const MAX_ASSET_MB = 20;
 const UPLOAD_CONCURRENCY = 3;
 
 export interface PendingUpload {

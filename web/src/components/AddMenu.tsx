@@ -22,7 +22,7 @@ interface AddMenuButtonProps {
   placement?: 'bottom' | 'top';
 }
 
-const MAX_ASSET_MB = 10;
+const MAX_ASSET_MB = 20;
 
 /** 上传一批文件为参考素材（选择文件、粘贴文件共用）。返回成功上传的份数。 */
 export async function attachFiles(
@@ -187,7 +187,7 @@ export function AddMenuButton({
         type="file"
         multiple
         hidden
-        accept="image/*,application/pdf,text/*,.md,.txt,.csv,.json,.docx,.xlsx,.pptx"
+        accept="image/*,application/pdf,application/zip,application/x-zip-compressed,text/*,.md,.txt,.csv,.json,.docx,.xlsx,.pptx,.zip"
         onChange={(e) => {
           void upload(e.target.files);
           e.target.value = '';
@@ -202,7 +202,7 @@ export function AddMenuButton({
             aria-label="上传文件或图片"
             aria-disabled={!canUpload || uploading}
             className="add-menu-item"
-            title={canUpload ? `图片、PDF、Word/Excel/PPT 与文本，最多 ${maxAttachments} 份、单个 ≤ ${MAX_ASSET_MB} MB；也支持直接粘贴或拖入输入框` : '创建应用时可以添加参考文件'}
+            title={canUpload ? `图片、PDF、Word/Excel/PPT、ZIP 压缩包与文本，最多 ${maxAttachments} 份、单个 ≤ ${MAX_ASSET_MB} MB；也支持直接粘贴或拖入输入框` : '创建应用时可以添加参考文件'}
             onClick={() => {
               if (!canUpload || uploading) return toast(canUpload ? '正在上传…' : '创建应用时可以添加参考文件。');
               close();

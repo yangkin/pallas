@@ -1439,6 +1439,15 @@ public class TaskExecutor {
                                 .forEach(p -> out.add(dir + stem + "-media/" + p.getFileName()));
                     } catch (Exception ignored) { }
                 }
+                Path unpackedDir = ctx.workspace.resolve(dir + stem + "-unpacked");
+                if (Files.isDirectory(unpackedDir)) {
+                    try (var stream = Files.walk(unpackedDir, 6)) {
+                        stream.filter(Files::isRegularFile)
+                                .sorted(Comparator.comparing(p -> unpackedDir.relativize(p).toString()))
+                                .limit(40)
+                                .forEach(p -> out.add(dir + stem + "-unpacked/" + unpackedDir.relativize(p).toString().replace('\\', '/')));
+                    } catch (Exception ignored) { }
+                }
             });
         }
         return out;
@@ -1522,9 +1531,59 @@ public class TaskExecutor {
                     String md = "# " + origName + "\n\n" + extracted + "\n";
                     Files.writeString(workspace.resolve(dir + stem + "-parsed.md"), md, java.nio.charset.StandardCharsets.UTF_8);
                 }
+            } else if (lower.endsWith(".zip") || "application/zip".equalsIgnoreCase(mime) || "application/x-zip-compressed".equalsIgnoreCase(mime)) {
+                unpackZipAsset(workspace, dir, stem, origName, data);
             }
         } catch (Exception e) {
             log.warn("自动解包文档素材失败 {}：{}", origName, e.getMessage());
+        }
+    }
+
+    /** 安全解压用户作为参考附件上传的 .zip 到 <dir><stem>-unpacked/ 并生成索引 Markdown（严防 Zip-Slip 与 Zip-Bomb）。 */
+    private static void unpackZipAsset(Path workspace, String dir, String stem, String origName, byte[] data) throws Exception {
+        try {
+            unpackZipAssetWithCharset(workspace, dir, stem, origName, data, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException gbkFallback) {
+            unpackZipAssetWithCharset(workspace, dir, stem, origName, data, java.nio.charset.Charset.forName("GBK"));
+        }
+    }
+
+    private static void unpackZipAssetWithCharset(Path workspace, String dir, String stem, String origName, byte[] data,
+                                                  java.nio.charset.Charset cs) throws Exception {
+        String unpackRel = dir + stem + "-unpacked/";
+        Path unpackDir = workspace.resolve(unpackRel).normalize();
+        List<String> extracted = new ArrayList<>();
+        long totalBytes = 0;
+        final int maxFiles = 300;
+        final long maxTotalBytes = 100L * 1024 * 1024;
+        final long maxSingleFile = 20L * 1024 * 1024;
+
+        try (var zin = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(data), cs)) {
+            java.util.zip.ZipEntry entry;
+            int seen = 0;
+            while ((entry = zin.getNextEntry()) != null && seen++ < 2000 && extracted.size() < maxFiles) {
+                if (entry.isDirectory()) continue;
+                String norm = com.tcl.csot.zhiye.service.chat.AskAttachments.safeZipEntryPath(entry.getName());
+                if (norm == null) continue;
+                Path dest = unpackDir.resolve(norm).normalize();
+                if (!dest.startsWith(unpackDir)) continue;
+                long remaining = Math.min(maxSingleFile, maxTotalBytes - totalBytes);
+                if (remaining <= 0) break;
+                byte[] fileBytes = com.tcl.csot.zhiye.service.chat.AskAttachments.readZipEntryBounded(zin, remaining);
+                if (fileBytes == null) continue;
+                totalBytes += fileBytes.length;
+                Files.createDirectories(dest.getParent());
+                Files.write(dest, fileBytes);
+                extracted.add(unpackRel + norm);
+            }
+        }
+        if (!extracted.isEmpty()) {
+            StringBuilder md = new StringBuilder();
+            md.append("# ").append(origName).append("（ZIP 压缩包已自动解包）\n\n");
+            md.append("> 共安全解压 ").append(extracted.size()).append(" 个文件至 `").append(unpackRel)
+                    .append("`，可直接读取、解析或引用其中的图片、数据与参考代码。\n\n");
+            for (String p : extracted) md.append("- `").append(p).append("`\n");
+            Files.writeString(workspace.resolve(dir + stem + "-parsed.md"), md.toString(), java.nio.charset.StandardCharsets.UTF_8);
         }
     }
 

@@ -31,7 +31,11 @@ public class AssetService {
 
     public Map<String, Object> upload(String ws, MultipartFile file) throws Exception {
         if (file == null || file.isEmpty()) throw ApiException.validation("请选择一个文件");
-        if (file.getSize() > props.importer().assetMaxBytes()) throw ApiException.validation("素材最多 10 MB");
+        long maxBytes = props.importer().assetMaxBytes();
+        if (file.getSize() > maxBytes) {
+            long maxMb = Math.max(1, maxBytes / (1024L * 1024L));
+            throw ApiException.validation("素材最多 " + maxMb + " MB");
+        }
         String name = file.getOriginalFilename() == null ? "file" : Path.of(file.getOriginalFilename()).getFileName().toString();
         String mime = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
         String lower = name.toLowerCase();
@@ -40,9 +44,11 @@ public class AssetService {
         }
         boolean ok = mime.startsWith("image/") || mime.equals("application/pdf") || mime.startsWith("text/")
                 || mime.contains("officedocument")
-                || lower.matches(".*\\.(png|jpe?g|gif|webp|svg|pdf|txt|md|markdown|csv|json|log|ya?ml|docx|xlsx|pptx)$");
-        if (!ok) throw ApiException.validation("只支持图片、PDF、新版 Office（.docx/.xlsx/.pptx）和文本文件");
+                || mime.equals("application/zip") || mime.equals("application/x-zip-compressed")
+                || lower.matches(".*\\.(png|jpe?g|gif|webp|svg|pdf|txt|md|markdown|csv|json|log|ya?ml|docx|xlsx|pptx|zip)$");
+        if (!ok) throw ApiException.validation("只支持图片、PDF、新版 Office（.docx/.xlsx/.pptx）、ZIP 压缩包和文本文件");
         if (lower.endsWith(".svg")) mime = "image/svg+xml";
+        else if (lower.endsWith(".zip")) mime = "application/zip";
         String id = Ids.newId("as");
         String key = "assets/" + ws + "/" + id;
         byte[] data = file.getBytes();
