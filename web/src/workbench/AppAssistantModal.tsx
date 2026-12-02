@@ -23,7 +23,7 @@ const CAP_LABELS: Array<{ key: keyof AssistantCapabilities; label: string; desc:
   { key: 'dataSources', label: '已绑定数据源', desc: '只读调用本应用绑定的 AGW 企业接口并聚合' },
   { key: 'bitable', label: '飞书多维表格', desc: '查询工作空间授权的多维表格记录与字段' },
   { key: 'mcp', label: '知识库 / MCP', desc: '检索下方勾选的企业知识库与只读 MCP 工具' },
-  { key: 'reportExport', label: '研报导出', desc: '支持一键导出 Word (.docx) / 打印 PDF / CSV / PNG' },
+  { key: 'reportExport', label: '研报导出', desc: '支持一键直接下载 Word (.docx) / PDF / CSV / PNG' },
   { key: 'feishuPush', label: '推飞书群卡片', desc: '访客主动点击时可将报告摘要推送到指定飞书群' },
 ];
 

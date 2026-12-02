@@ -19,6 +19,7 @@ import com.tcl.csot.zhiye.service.llm.UsageHook;
 import com.tcl.csot.zhiye.service.mcp.McpRegistryService;
 import com.tcl.csot.zhiye.service.source.DataSourceService;
 import com.tcl.csot.zhiye.util.Json;
+import com.tcl.csot.zhiye.util.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,8 +32,10 @@ import java.io.InputStreamReader;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 /**
  * 生态级「应用 AI 助手」运行时内核（api 与 site 双进程共享）：
@@ -44,12 +47,18 @@ import java.util.function.BooleanSupplier;
 @Service
 public class AppAssistantService {
     private static final Logger log = LoggerFactory.getLogger(AppAssistantService.class);
-    private static final int MAX_MESSAGES = 24;
+    private static final int MAX_MESSAGES = 16;
     private static final int MAX_PROMPT_CHARS = 12_000;
-    private static final int MAX_PAGE_CONTEXT_CHARS = 24_000;
+    private static final int MAX_PAGE_CONTEXT_CHARS = 8_000;
     private static final int MAX_TOOL_ROUNDS = 10;
-    private static final int MAX_TOKENS = 8000;
+    private static final int MAX_TOKENS_QA = 2400;
+    private static final int MAX_TOKENS_REPORT = 6000;
     private static final int PER_MINUTE = 40;
+    private static final Pattern REPORT_INTENT = Pattern.compile(
+            "(报告|研报|复盘|总结|汇报|简报|导出|word|pdf|docx)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STYLE_OR_SVG_TAG = Pattern.compile(
+            "<(style|svg)[^>]*>[\\s\\S]*?</\\1>", Pattern.CASE_INSENSITIVE);
+    private final Map<String, String> repoBriefCache = new ConcurrentHashMap<>();
 
     @FunctionalInterface
     public interface Sink {
@@ -176,11 +185,12 @@ public class AppAssistantService {
         List<String> allowedMcpKeys = cfg.capabilities().mcp() ? cfg.mcpServerKeys() : List.of();
 
         JsonNode pageCtx = cfg.capabilities().pageContext() ? reqBody.get("pageContext") : null;
-        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText);
+        boolean wantsReport = REPORT_INTENT.matcher(userText).find();
         ArrayNode tools = buildToolDefs(cloudOn, !boundSources.isEmpty(), !wsBitables.isEmpty(), !allowedMcpKeys.isEmpty());
+        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText, !tools.isEmpty(), wantsReport);
 
         AssistantDataAggregator aggregator = new AssistantDataAggregator();
-        List<Map<String, Object>> provenance = new ArrayList<>();
+        List<Map<String, Object>> provenance = Collections.synchronizedList(new ArrayList<>());
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
             String pt = pageCtx.path("title").asText("").trim();
             provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
@@ -189,6 +199,8 @@ public class AppAssistantService {
         StringBuilder answer = new StringBuilder();
         long totalTokens = 0;
         int emptyRetries = 0;
+        int maxTokens = wantsReport ? MAX_TOKENS_REPORT : MAX_TOKENS_QA;
+        boolean disableFastThinking = false;
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
@@ -196,8 +208,8 @@ public class AppAssistantService {
                 ObjectNode payload = Json.obj();
                 payload.put("model", route.model());
                 payload.put("stream", true);
-                payload.put("max_tokens", MAX_TOKENS);
-                payload.put("reasoning_effort", "low");
+                payload.put("max_tokens", maxTokens);
+                boolean usedFastThinking = !disableFastThinking && applyFastMode(payload, route);
                 payload.putObject("stream_options").put("include_usage", true);
                 payload.set("messages", msgs.deepCopy());
                 if (allowTools) payload.set("tools", tools);
@@ -205,9 +217,19 @@ public class AppAssistantService {
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder roundText = new StringBuilder();
                 StringBuilder roundThinking = new StringBuilder();
+                boolean emittedThinkStatus = false;
 
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions",
                         Json.write(payload).getBytes(StandardCharsets.UTF_8));
+                // 若个别兼容网关不支持 thinking={"type":"disabled"} 返回 400，无缝降级为 reasoning_effort=low 重试一次
+                if (res.statusCode() == 400 && usedFastThinking) {
+                    try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
+                    disableFastThinking = true;
+                    payload.remove("thinking");
+                    payload.put("reasoning_effort", "low");
+                    res = upstream.send(route, "POST", "/chat/completions",
+                            Json.write(payload).getBytes(StandardCharsets.UTF_8));
+                }
                 try (InputStream in = res.body()) {
                     if (cancelled.getAsBoolean()) return;
                     if (res.statusCode() >= 400) {
@@ -237,7 +259,13 @@ public class AppAssistantService {
                         JsonNode tc = delta.get("tool_calls");
                         if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
                         JsonNode rc = delta.get("reasoning_content");
-                        if (rc != null && rc.isTextual()) roundThinking.append(rc.asText());
+                        if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) {
+                            roundThinking.append(rc.asText());
+                            if (!emittedThinkStatus && answer.length() == 0) {
+                                emittedThinkStatus = true;
+                                sink.emit("status", Json.obj().put("label", "正在快速整理分析结论…"));
+                            }
+                        }
                         JsonNode cont = delta.get("content");
                         if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
                             roundText.append(cont.asText());
@@ -278,8 +306,8 @@ public class AppAssistantService {
                 if (roundThinking.length() > 0) assistantMsg.put("reasoning_content", roundThinking.toString());
                 assistantMsg.set("tool_calls", toolCalls.deepCopy());
 
-                for (JsonNode call : toolCalls) {
-                    if (cancelled.getAsBoolean()) return;
+                if (toolCalls.size() == 1) {
+                    JsonNode call = toolCalls.get(0);
                     String id = call.path("id").asText("");
                     String fn = call.path("function").path("name").asText("");
                     String argsRaw = call.path("function").path("arguments").asText("{}");
@@ -289,6 +317,35 @@ public class AppAssistantService {
                             wsBitables, allowedMcpKeys, aggregator, provenance, fn, argsRaw);
                     sink.emit("step_done", Json.obj().put("label", cleanStepLabel(label)).put("detail", tr.summary()));
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", tr.output());
+                } else {
+                    // 多数据源 / 多工具并发执行，显著缩短总查询耗时
+                    sink.emit("status", Json.obj().put("label", "正在并行查询 " + toolCalls.size() + " 项数据…"));
+                    List<CompletableFuture<ToolExecResult>> futures = new ArrayList<>(toolCalls.size());
+                    List<String> ids = new ArrayList<>(toolCalls.size());
+                    List<String> labels = new ArrayList<>(toolCalls.size());
+                    for (JsonNode call : toolCalls) {
+                        String id = call.path("id").asText("");
+                        String fn = call.path("function").path("name").asText("");
+                        String argsRaw = call.path("function").path("arguments").asText("{}");
+                        ids.add(id);
+                        labels.add(toolLabel(fn, argsRaw));
+                        CompletableFuture<ToolExecResult> fut = new CompletableFuture<>();
+                        Threads.start("ast-tool", () -> {
+                            try {
+                                fut.complete(execTool(app, cfg, who, visitorLogin, origin, cloudOn, boundSources,
+                                        wsBitables, allowedMcpKeys, aggregator, provenance, fn, argsRaw));
+                            } catch (Throwable t) {
+                                fut.complete(new ToolExecResult("工具执行异常：" + cap(String.valueOf(t.getMessage()), 200), "执行异常"));
+                            }
+                        });
+                        futures.add(fut);
+                    }
+                    for (int i = 0; i < futures.size(); i++) {
+                        if (cancelled.getAsBoolean()) return;
+                        ToolExecResult tr = futures.get(i).join();
+                        sink.emit("step_done", Json.obj().put("label", cleanStepLabel(labels.get(i))).put("detail", tr.summary()));
+                        msgs.addObject().put("role", "tool").put("tool_call_id", ids.get(i)).put("content", tr.output());
+                    }
                 }
                 if (cancelled.getAsBoolean()) return;
                 sink.emit("status", Json.obj().put("label", "正在整理分析结论与可视化图表…"));
@@ -301,7 +358,8 @@ public class AppAssistantService {
                 wrap.put("model", route.model());
                 wrap.put("stream", true);
                 wrap.put("max_tokens", 2400);
-                wrap.put("reasoning_effort", "low");
+                if (!disableFastThinking) applyFastMode(wrap, route);
+                else wrap.put("reasoning_effort", "low");
                 ArrayNode finalMsgs = msgs.deepCopy();
                 finalMsgs.addObject().put("role", "system")
                         .put("content", "数据查询轮次已达上限。请直接基于已获取的数据和计算结果给出清晰结论与可视化组件，不要再调用工具；如某维度数据不足请坦诚说明。");
@@ -497,13 +555,25 @@ public class AppAssistantService {
         }
     }
 
+    /** 对 Kimi / Moonshot / GLM 路由关闭隐式 CoT 思考，首字延迟从 ~3-8s 降至 ~1s；其他路由保持安全低推理。 */
+    private static boolean applyFastMode(ObjectNode payload, LlmRoute route) {
+        String id = ((route.model() == null ? "" : route.model()) + " " + (route.provider() == null ? "" : route.provider())).toLowerCase();
+        if (id.contains("kimi") || id.contains("moonshot") || id.contains("glm")) {
+            payload.putObject("thinking").put("type", "disabled");
+            return true;
+        }
+        payload.put("reasoning_effort", "low");
+        return false;
+    }
+
     private ArrayNode buildMessages(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
                                     boolean cloudOn, List<DataSourceService.Source> boundSources,
                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
-                                    JsonNode pageCtx, JsonNode history, String userText) {
+                                    JsonNode pageCtx, JsonNode history, String userText,
+                                    boolean hasTools, boolean wantsReport) {
         ArrayNode msgs = Json.M.createArrayNode();
         msgs.addObject().put("role", "system").put("content",
-                buildSystemPrompt(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys));
+                buildSystemPrompt(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, hasTools, wantsReport));
         if (history != null && history.isArray()) {
             int start = Math.max(0, history.size() - MAX_MESSAGES);
             for (int i = start; i < history.size(); i++) {
@@ -511,15 +581,14 @@ public class AppAssistantService {
                 String role = h.path("role").asText("");
                 String content = h.path("content").asText("").trim();
                 if (("user".equals(role) || "assistant".equals(role)) && !content.isEmpty()) {
-                    msgs.addObject().put("role", role).put("content", cap(content, 4000));
+                    msgs.addObject().put("role", role).put("content", cap(content, 2400));
                 }
             }
         }
         StringBuilder userPrompt = new StringBuilder(userText);
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
             String ctxStr = cap(Json.write(pageCtx), MAX_PAGE_CONTEXT_CHARS);
-            userPrompt.append("\n\n【当前页面实时上下文快照（用户此刻屏幕可见内容，若问题直接问当前屏显指标/筛选态可优先参考；若问全年/全量统计请调用对应数据源或云表核验）】\n")
-                    .append(ctxStr);
+            userPrompt.append("\n\n【当前页面可见快照】\n").append(ctxStr);
         }
         msgs.addObject().put("role", "user").put("content", userPrompt.toString());
         return msgs;
@@ -527,113 +596,94 @@ public class AppAssistantService {
 
     private String buildSystemPrompt(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
                                      boolean cloudOn, List<DataSourceService.Source> boundSources,
-                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys) {
+                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
+                                     boolean hasTools, boolean wantsReport) {
         StringBuilder sb = new StringBuilder();
         String assistantName = cfg.name() == null || cfg.name().isBlank() ? AppAssistantConfigService.DEFAULT_NAME : cfg.name();
-        sb.append("你是嵌入在应用「").append(app.name()).append("」中的顶级 AI 数据分析与业务副驾驶「").append(assistantName).append("」。\n");
+        sb.append("你是应用「").append(app.name()).append("」内置的 AI 数据分析副驾驶「").append(assistantName).append("」。\n");
         if (cfg.systemPersona() != null && !cfg.systemPersona().isBlank()) {
-            sb.append("\n【作者设定角色与口吻】\n").append(cfg.systemPersona()).append('\n');
+            sb.append("【口吻】").append(cfg.systemPersona()).append('\n');
         }
         sb.append("""
 
-                【核心原则（必须严格遵守）】
-                1. **严禁胡编数据、严禁心算误差**：
-                   - 涉及任何数据统计（总和/均值/计数/分组/TopN/占比/环比）时，必须先调工具取数，再调用 `aggregate_dataset`（或 `cloud_aggregate` / 数据源原生 SQL 聚合）做确定性计算；绝不允许靠肉眼心算多行明细。
-                   - 如果接口返回的数据明显受限于分页（例如单页仅 20/50 条且 `has_more=true` 或未覆盖全量）且无法拉齐，必须坦诚告知受限范围，绝不能拿部分分页冒充全年/全量总数。
-                   - 每次给出关键数字结论时，用一句话说明口径（来源、筛选范围、计算字段），让管理层敢放心采信。
-                   - 如果需要分析两步接口（例如先调「获取报表 SQL」再调「执行 SQL 查询数据湖」），请主动连续调用完成，不要让用户手工拼接。
-                2. **严格只读与权限边界**：你只做只读查询、统计分析、知识问答与研报编写，绝不声称修改了数据库或系统代码。
-                3. **视觉呈现铁律（绝不向用户倾倒原始 JSON！）**：
-                   - 用简洁、专业、直接给结论的简体中文回答；默认**禁止**把原始 JSON 代码块直接扔给业务用户。
-                   - 优先使用下方「生成式业务组件协议」将数字、趋势、明细和报告渲染成精美视觉组件，正文做精炼解读。
-
-                【生成式业务组件协议（在 Markdown 中按需嵌入，块内必须是合法单对象 JSON，紧跟结束符 `:::`）】
-                1) **核心指标卡组**（适合展示 1～4 个关键数字指标）：
-                :::kpi
-                {"items":[{"label":"今年总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up","note":"1-11月汇总"}]}
-                :::
-                （trend 可选 "up"|"down"|"flat"）
-
-                2) **交互式图表卡**（适合趋势、对比、占比、排行）：
-                :::chart
-                {"type":"bar","title":"各产线效益对比（万元）","subtitle":"2026年1-11月","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"T1","value":420.5},{"name":"T2","value":386.2}]}
-                :::
-                （type 支持 "bar"柱状图 | "line"折线图 | "area"面积图 | "donut"环形占比图 | "hbar"横向排行条）
-
-                3) **增强可导出数据表**（适合异常明细、多列对比，支持排序与一键导出 Excel/CSV）：
-                :::table
-                {"title":"异常波动明细","columns":[{"key":"dept","label":"部门"},{"key":"amount","label":"金额(万)","align":"right"},{"key":"status","label":"状态","badge":true}],"rows":[{"dept":"Array","amount":128.4,"status":"偏低"}]}
-                :::
-
-                4) **分级洞察与告警卡**（level 可选 "info"|"success"|"warn"|"danger"）：
-                :::callout
-                {"level":"warn","title":"9 月效益异常回落","body":"主要受 T2 产线停机检修影响，单月环比下滑 18.2%，建议重点复盘备件周转。"}
-                :::
-
-                5) **完整分析报告（当用户要求「做一份报告 / 写复盘 / 出总结报告」时使用）**：
-                先放一句简短导语，再输出一个 `:::report` 块（前端会自动渲染成可宽屏展开、一键导出 Word/PDF/推飞书的精美研报卡片）：
-                :::report
-                {"title":"2026年1-11月效益分析报告","subtitle":"数据范围：2026-01 ~ 2026-11","summary":"一句话执行摘要（用于封面与飞书推送）","kpis":[{"label":"累计总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up"}],"markdown":"## 一、总体概览\\n...完整结构化 Markdown 报告正文（可含表格、分点洞察与建议）...","charts":[{"type":"line","title":"月度效益趋势","xKey":"month","yKey":"value","unit":"万元","data":[{"month":"1月","value":110}]}]}
-                :::
-
-                6) **智能追问芯片**（每次回答末尾放 2～3 个用户最可能点选的下一步，简短 ≤16 字）：
-                :::next
-                {"items":["按厂区拆解对比","查看异常月份明细","生成完整分析报告"]}
-                :::
-
+                【核心原则】
+                1. **先给结论再呈图表、严禁编数与原始 JSON**：用简洁专业简体中文作答，先输出 1～2 句核心结论让用户秒读，再按需嵌入下方组件；绝不倾倒原始 JSON 代码块。
+                2. **只读安全**：仅做只读分析与问答，绝不声称修改数据库或代码；引用关键数字时一句话写清来源口径。
                 """);
-
-        // 自动装配应用自身知识
-        sb.append("【当前应用基础画像】\n");
-        sb.append("- 应用名称：").append(app.name()).append("（类型：").append(app.type()).append("，形态：").append(app.projectKind()).append("）\n");
-        if (app.description() != null && !app.description().isBlank()) {
-            sb.append("- 应用简介：").append(app.description()).append('\n');
+        if (hasTools) {
+            sb.append("""
+                3. **多源精确统计**：凡涉全量/分组汇总，必须先调工具取数，再调 `aggregate_dataset`（或 `cloud_aggregate`）做确定性计算，禁止肉眼心算；若接口分页受限须坦诚说明范围；两步接口（如先取 SQL 再执行）主动连续调用完成。
+                """);
         }
-        if (who != null && !who.anonymous()) {
-            sb.append("- 当前访客：").append(who.name() != null && !who.name().isBlank() ? who.name() : who.loginName())
-                    .append("（工号：").append(who.loginName()).append(who.admin() ? "，管理员" : "，普通成员").append("）\n");
+        sb.append("""
+
+                【视觉组件协议（块内必须为单对象 JSON，紧跟 `:::` 结束）】
+                - `:::kpi`：{"items":[{"label":"总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up","note":"说明"}]}（trend: up|down|flat）
+                - `:::chart`：{"type":"bar","title":"标题","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"T1","value":420.5}]}（type: bar|line|area|donut|hbar）
+                - `:::table`：{"title":"明细","columns":[{"key":"dept","label":"部门"},{"key":"val","label":"数值","align":"right","badge":false}],"rows":[{"dept":"T1","val":128.4}]}
+                - `:::callout`：{"level":"warn","title":"异常提示","body":"说明"}（level: info|success|warn|danger）
+                - `:::next`（每次末尾 2～3 个 ≤16 字追问）：{"items":["按厂区对比","查看异常明细","生成完整分析报告"]}
+                """);
+        if (wantsReport) {
+            sb.append("""
+                - `:::report`（用户要报告/复盘/Word/PDF 时必须使用，先给 1～2 句简短导语再输出本块，前端支持一键直接下载 Word 与 PDF）：
+                :::report
+                {"title":"分析报告标题","subtitle":"数据范围","summary":"一句话执行摘要","kpis":[{"label":"指标","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up"}],"markdown":"## 一、总体概览\\n完整结构化 Markdown 正文（含表格与建议）","charts":[{"type":"bar","title":"图表标题","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"A","value":100}]}]}
+                :::
+                """);
         } else {
-            sb.append("- 当前访客：未登录公开访客\n");
+            sb.append("- 若用户要完整报告/复盘/Word/PDF，可输出 `:::report`（含 title/subtitle/summary/kpis/markdown/charts 字段）。\n");
+        }
+
+        // 自动装配应用自身知识（精简压缩 token，显著降低首字耗时）
+        sb.append("\n【当前应用画像】").append(app.name()).append("（").append(app.type()).append(" / ").append(app.projectKind()).append("）");
+        if (app.description() != null && !app.description().isBlank()) {
+            sb.append("：").append(cap(app.description(), 140));
+        }
+        sb.append('\n');
+        if (who != null && !who.anonymous()) {
+            sb.append("【当前访客】").append(who.name() != null && !who.name().isBlank() ? who.name() : who.loginName())
+                    .append("（").append(who.loginName()).append(who.admin() ? "，管理员" : "，成员").append("）\n");
         }
         if (cfg.knowledgeText() != null && !cfg.knowledgeText().isBlank()) {
-            sb.append("\n【作者配置的专属业务口径与知识库】\n").append(cap(cfg.knowledgeText(), 5000)).append('\n');
+            sb.append("\n【专属业务口径】\n").append(cap(cfg.knowledgeText(), 3500)).append('\n');
         }
         if (app.planDoc() != null && !app.planDoc().isBlank()) {
-            sb.append("\n【应用设计计划与业务说明】\n").append(cap(app.planDoc(), 2400)).append('\n');
+            sb.append("\n【应用说明】\n").append(cap(app.planDoc(), 1000)).append('\n');
         }
         String repoBrief = loadRepoKnowledge(app);
         if (!repoBrief.isEmpty()) {
-            sb.append("\n【应用核心代码与指标口径参考】\n").append(repoBrief).append('\n');
+            sb.append("\n【应用结构参考】\n").append(repoBrief).append('\n');
         }
         if (cloudOn) {
             var tables = cloud.tables(app.id());
             if (!tables.isEmpty()) {
-                sb.append("\n【已启用云服务数据表（可用 cloud_query / cloud_aggregate 只读查询）】\n");
+                sb.append("\n【云表（cloud_query / cloud_aggregate）】\n");
                 for (var t : tables) {
-                    sb.append("- 表 `").append(t.get("name")).append("`：列=").append(cap(Json.write(t.get("columns")), 400)).append('\n');
+                    sb.append("- `").append(t.get("name")).append("`：").append(cap(Json.write(t.get("columns")), 300)).append('\n');
                 }
             }
         }
         if (!boundSources.isEmpty()) {
-            sb.append("\n【当前应用已绑定的企业数据源（可用 source_query 实时查询，然后用 aggregate_dataset 精确统计）】\n");
+            sb.append("\n【已绑定数据源（source_query → aggregate_dataset）】\n");
             for (var s : boundSources) {
                 sb.append("- `").append(s.key()).append("`（").append(s.name()).append("，").append(s.method()).append("）：")
-                        .append(cap(s.description() == null ? "" : s.description(), 160));
+                        .append(cap(s.description() == null ? "" : s.description(), 140));
                 if (s.params() != null && !s.params().isEmpty()) {
-                    sb.append(" | 参数：").append(cap(Json.write(s.params()), 360));
+                    sb.append(" | 参数：").append(cap(Json.write(s.params()), 300));
                 }
                 sb.append('\n');
             }
-            sb.append("提示：参数里 `_body`（json）代表完整 JSON 请求体，嵌套对象/数组（如 variables）需放进 `_body`。\n");
+            sb.append("提示：嵌套 JSON 请求体传 `_body`。\n");
         }
         if (!wsBitables.isEmpty()) {
-            sb.append("\n【可用飞书多维表格（可用 bitable_list 只读拉取）】\n");
+            sb.append("\n【飞书多维表格（bitable_list）】\n");
             for (var b : wsBitables) {
                 sb.append("- connectorId=`").append(b.get("id")).append("`（").append(b.get("name")).append("）\n");
             }
         }
         if (!allowedMcpKeys.isEmpty() && mcpRegistry != null) {
-            sb.append("\n【授权挂载的企业知识库 / MCP（可用 mcp_call 实时检索）】\n");
+            sb.append("\n【企业知识库 / MCP（mcp_call）】\n");
             for (String k : allowedMcpKeys) {
                 sb.append("- serverKey=`").append(k).append("`\n");
             }
@@ -646,18 +696,29 @@ public class AppAssistantService {
         try {
             String commit = versions.find(app.currentVersionId()).map(v -> v.gitCommit()).orElse(null);
             if (commit == null) return "";
+            String cacheKey = app.id() + ":" + commit;
+            String cached = repoBriefCache.get(cacheKey);
+            if (cached != null) return cached;
             StringBuilder out = new StringBuilder();
-            int budget = 3600;
+            int budget = 1400;
             for (String path : List.of("docs/PROJECT_NOTES.md", "src/App.tsx", "src/App.vue", "index.html", "server/index.mjs")) {
                 if (budget <= 0) break;
                 var bytes = git.readFile(app.id(), commit, path).orElse(null);
                 if (bytes == null) continue;
                 String text = new String(bytes, StandardCharsets.UTF_8);
-                if (text.length() > budget) text = text.substring(0, budget) + "\n…（已截断）";
+                // 剔除内联 CSS/SVG 噪声，只保留语义代码与文案结构，减少无谓 token 消耗
+                if (path.endsWith(".html")) {
+                    text = STYLE_OR_SVG_TAG.matcher(text).replaceAll("");
+                }
+                text = text.replaceAll("[ \\t]{2,}", " ").replaceAll("\\n{3,}", "\n\n").trim();
+                if (text.length() > budget) text = text.substring(0, budget) + "\n…";
                 budget -= text.length();
                 out.append("--- ").append(path).append(" ---\n").append(text).append('\n');
             }
-            return out.toString();
+            String result = out.toString();
+            if (repoBriefCache.size() > 200) repoBriefCache.clear();
+            repoBriefCache.put(cacheKey, result);
+            return result;
         } catch (Exception e) {
             return "";
         }

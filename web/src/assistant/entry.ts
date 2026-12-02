@@ -4,7 +4,7 @@ import { ASSISTANT_CSS } from './styles';
 import { collectPageContext } from './contextCollector';
 import { downloadSvgAsPng, renderChartSvg, resolveKeys } from './charts';
 import { PENDING_LABELS, parseAssistantContent, type ChartSpec, type ReportSpec, type TableSpec } from './protocol';
-import { exportReportDocx, exportReportMarkdown, exportReportPrintPdf, exportTableCsv } from './reportExport';
+import { exportReportDocx, exportReportMarkdown, exportReportPdf, exportTableCsv, messageToReportSpec } from './reportExport';
 import {
   pushReportFeishu,
   stopAssistantRun,
@@ -327,7 +327,13 @@ class PallasAppAssistant extends HTMLElement {
         if (rep) { exportReportDocx(rep); this.showToast('已导出 Word (.docx) 报告'); }
       } else if (act === 'report-pdf') {
         const rep = this.resolveReport(target.dataset.rid);
-        if (rep) exportReportPrintPdf(rep);
+        if (rep) void this.handleExportPdf(rep, target as HTMLButtonElement);
+      } else if (act === 'msg-docx') {
+        const rep = this.resolveMessageReport(target.dataset.mid);
+        if (rep) { exportReportDocx(rep); this.showToast('已导出 Word (.docx)'); }
+      } else if (act === 'msg-pdf') {
+        const rep = this.resolveMessageReport(target.dataset.mid);
+        if (rep) void this.handleExportPdf(rep, target as HTMLButtonElement);
       } else if (act === 'report-md') {
         const rep = this.resolveReport(target.dataset.rid);
         if (rep) { exportReportMarkdown(rep); this.showToast('已导出 Markdown 报告'); }
@@ -395,6 +401,35 @@ class PallasAppAssistant extends HTMLElement {
   private resolveReport(rid?: string): ReportSpec | null {
     if (rid && this.reportRegistry.has(rid)) return this.reportRegistry.get(rid)!;
     return this.activeReport;
+  }
+
+  private resolveMessageReport(mid?: string): ReportSpec | null {
+    if (!mid) return null;
+    const idx = this.messages.findIndex((m) => m.id === mid);
+    if (idx < 0) return null;
+    const m = this.messages[idx];
+    const parts = parseAssistantContent(m.content, false);
+    const prevUser = idx > 0 && this.messages[idx - 1].role === 'user' ? this.messages[idx - 1].content.trim() : '';
+    const title = prevUser
+      ? prevUser.replace(/\s+/g, ' ').slice(0, 32)
+      : `${this.cfg.assistant?.name || 'Pallas 应用助手'} · 分析结论`;
+    return messageToReportSpec(parts, title);
+  }
+
+  private async handleExportPdf(rep: ReportSpec, btn: HTMLButtonElement): Promise<void> {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = '生成 PDF…';
+    try {
+      await exportReportPdf(rep);
+      this.showToast('已导出 PDF 报告');
+    } catch (err) {
+      this.showToast(err instanceof Error ? err.message : 'PDF 导出失败，请稍后重试');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
   }
 
   private async handlePushFeishu(rep: ReportSpec, btn: HTMLButtonElement): Promise<void> {
@@ -477,7 +512,7 @@ class PallasAppAssistant extends HTMLElement {
       rafPending = true;
       requestAnimationFrame(() => {
         rafPending = false;
-        this.renderMessages(true);
+        this.updateLiveBubble(assistantMsg);
       });
     };
 
@@ -567,7 +602,22 @@ class PallasAppAssistant extends HTMLElement {
     }
   }
 
+  /** 流式增量更新：仅重绘当前正在生成的单条消息节点，避免反复全量重绘历史对话与 SVG 图表。 */
+  private updateLiveBubble(m: StoredMessage): void {
+    const el = this.bodyEl.querySelector<HTMLElement>(`article[data-msg-id="${m.id}"]`);
+    if (!el) {
+      this.renderMessages(true);
+      return;
+    }
+    el.innerHTML = this.renderAssistantBubbleInner(m, true);
+    this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
+  }
+
   private renderAssistantBubble(m: StoredMessage, isLive: boolean): string {
+    return `<article class="p-msg assistant" data-msg-id="${esc(m.id)}">${this.renderAssistantBubbleInner(m, isLive)}</article>`;
+  }
+
+  private renderAssistantBubbleInner(m: StoredMessage, isLive: boolean): string {
     const html: string[] = [];
 
     // 透明执行步骤轨迹
@@ -602,14 +652,18 @@ class PallasAppAssistant extends HTMLElement {
 
     const parts = parseAssistantContent(m.content, isLive);
     let nextChips: string[] = [];
+    let hasReportCard = false;
+    let hasRichVisual = false;
 
     parts.forEach((part, pi) => {
       const key = `${m.id}_${pi}`;
       if (part.kind === 'markdown') {
         html.push(`<div class="p-md">${renderMd(part.text)}</div>`);
       } else if (part.kind === 'pending') {
-        html.push(`<div class="p-pending-block"><span class="p-spinner"></span><span>${esc(PENDING_LABELS[part.blockType])}</span></div>`);
+        const hintHtml = part.hint ? `<span style="opacity:.75;margin-left:4px">${esc(part.hint)}</span>` : '';
+        html.push(`<div class="p-pending-block"><span class="p-spinner"></span><span>${esc(PENDING_LABELS[part.blockType])}${hintHtml}</span></div>`);
       } else if (part.kind === 'kpi') {
+        hasRichVisual = true;
         html.push(`
           <div class="p-kpi-grid">
             ${part.items
@@ -635,11 +689,13 @@ class PallasAppAssistant extends HTMLElement {
           </div>
         `);
       } else if (part.kind === 'chart') {
+        hasRichVisual = true;
         const existing = this.chartRegistry.get(key);
         const entry = existing ? { ...existing, spec: part.spec } : { spec: part.spec, mode: 'chart' as const };
         this.chartRegistry.set(key, entry);
         html.push(this.renderChartCard(key, entry));
       } else if (part.kind === 'table') {
+        hasRichVisual = true;
         const existing = this.tableRegistry.get(key);
         const entry = existing ? { ...existing, spec: part.spec } : { spec: part.spec, sortKey: '', sortAsc: false, filter: '' };
         this.tableRegistry.set(key, entry);
@@ -652,6 +708,7 @@ class PallasAppAssistant extends HTMLElement {
           </div>
         `);
       } else if (part.kind === 'report') {
+        hasReportCard = true;
         this.reportRegistry.set(key, part.spec);
         html.push(this.renderReportCard(key, part.spec));
       } else if (part.kind === 'next') {
@@ -661,6 +718,17 @@ class PallasAppAssistant extends HTMLElement {
 
     if (m.error) {
       html.push(`<div class="p-err">${esc(m.error)}</div>`);
+    }
+
+    // 对非研报卡片但含图表/指标/长分析的回答，也支持一键导出 Word / PDF
+    const ast = this.cfg.assistant;
+    if (!isLive && !m.error && !hasReportCard && ast?.reportExport && (hasRichVisual || m.content.trim().length >= 140)) {
+      html.push(`
+        <div class="p-msg-export-bar">
+          <button type="button" class="p-mini-btn" data-act="msg-docx" data-mid="${esc(m.id)}">导出 Word</button>
+          <button type="button" class="p-mini-btn" data-act="msg-pdf" data-mid="${esc(m.id)}">导出 PDF</button>
+        </div>
+      `);
     }
 
     // 数据溯源条
@@ -690,7 +758,7 @@ class PallasAppAssistant extends HTMLElement {
       `);
     }
 
-    return `<article class="p-msg assistant">${html.join('')}</article>`;
+    return html.join('');
   }
 
   private renderChartCard(cid: string, entry: { spec: ChartSpec; mode: 'chart' | 'table' }): string {
@@ -800,7 +868,7 @@ class PallasAppAssistant extends HTMLElement {
         <div class="p-report-actions">
           <button type="button" class="p-mini-btn primary" data-act="report-open" data-rid="${esc(rid)}">展开沉浸阅读</button>
           ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-docx" data-rid="${esc(rid)}">导出 Word</button>` : ''}
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-pdf" data-rid="${esc(rid)}">打印 / PDF</button>` : ''}
+          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-pdf" data-rid="${esc(rid)}">导出 PDF</button>` : ''}
           ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-md" data-rid="${esc(rid)}">Markdown</button>` : ''}
           ${ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu" data-rid="${esc(rid)}">推送飞书群</button>` : ''}
         </div>
@@ -843,7 +911,7 @@ class PallasAppAssistant extends HTMLElement {
         </div>
         <div class="p-card-tools">
           ${ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-docx">导出 Word</button>` : ''}
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-pdf">打印 / PDF</button>` : ''}
+          ${ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-pdf">导出 PDF</button>` : ''}
           ${ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu">推飞书群</button>` : ''}
           <button type="button" class="p-mini-btn" data-act="report-close">返回对话</button>
         </div>

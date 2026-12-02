@@ -27,8 +27,8 @@ public class AssistantDataAggregator {
     private final Map<String, Dataset> datasets = new LinkedHashMap<>();
     private int seq = 0;
 
-    /** 从任意常见 API JSON 载荷里自动抽取记录数组并注册为 datasetId。 */
-    public ObjectNode store(String label, JsonNode payload) {
+    /** 从任意常见 API JSON 载荷里自动抽取记录数组并注册为 datasetId（线程安全，支持并发多工具写入）。 */
+    public synchronized ObjectNode store(String label, JsonNode payload) {
         if (datasets.size() >= MAX_DATASETS) {
             String oldest = datasets.keySet().iterator().next();
             datasets.remove(oldest);
@@ -55,7 +55,7 @@ public class AssistantDataAggregator {
         return describe(ds);
     }
 
-    public Dataset get(String datasetId) {
+    public synchronized Dataset get(String datasetId) {
         return datasetId == null ? null : datasets.get(datasetId.trim());
     }
 

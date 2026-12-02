@@ -62,7 +62,7 @@ export type AssistantPart =
   | { kind: 'callout'; spec: CalloutSpec }
   | { kind: 'report'; spec: ReportSpec }
   | { kind: 'next'; items: string[] }
-  | { kind: 'pending'; blockType: BlockType };
+  | { kind: 'pending'; blockType: BlockType; hint?: string };
 
 const OPEN_RE = /^:::(kpi|chart|table|callout|report|next)\s*$/m;
 const CLOSE_RE = /^:::\s*$/m;
@@ -90,9 +90,16 @@ export function parseAssistantContent(raw: string, streaming = false): Assistant
     const afterOpen = rest.slice(m.index + m[0].length).replace(/^\n/, '');
     const closeMatch = CLOSE_RE.exec(afterOpen);
     if (!closeMatch) {
-      // 未闭合块：流式阶段渲染骨架，结束阶段尝试容错解析
+      // 未闭合块：流式阶段渲染骨架，并实时抽取已流出的标题与进度字数，显著降低等待焦虑
       if (streaming) {
-        parts.push({ kind: 'pending', blockType });
+        const tm = /"title"\s*:\s*"([^"\\]{2,40})/.exec(afterOpen);
+        const chars = afterOpen.trim().length;
+        const hint = tm
+          ? `《${tm[1]}》${chars > 60 ? ` · 已生成 ${chars} 字` : ''}`
+          : chars > 80
+            ? `已生成 ${chars} 字…`
+            : undefined;
+        parts.push({ kind: 'pending', blockType, hint });
       } else {
         const parsed = tryBuildBlock(blockType, afterOpen.trim());
         if (parsed) parts.push(parsed);

@@ -389,6 +389,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   padding: 2px 7px; border-radius: 999px;
   background: #f8fafc; border: 1px solid #e2e8f0; color: #475569;
 }
+.p-msg-export-bar {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 8px;
+}
 .p-next-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .p-next-chip {
   padding: 5px 10px; border-radius: 999px;
