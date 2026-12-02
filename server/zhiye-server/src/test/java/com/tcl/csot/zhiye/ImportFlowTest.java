@@ -188,4 +188,48 @@ class ImportFlowTest extends IntegrationTest {
             assertThat(ids(c)).isEqualTo(before);
         }
     }
+
+    @Test
+    void skillZipWithScriptsImportsAsSkillNotScriptOrService() throws Exception {
+        Client c = client();
+        byte[] data = zip(Map.of(
+                "yield-audit-skill/SKILL.md", "---\nname: yield-audit\ndescription: 产线良率巡检与异常定位技能\n---\n# 产线良率巡检技能\n使用 `scripts/audit.py` 计算良率波动。",
+                "yield-audit-skill/scripts/audit.py", "import json, sys\nprint(json.dumps({'ok': True}))\n",
+                "yield-audit-skill/scripts/requirements.txt", "flask==3.0.0\n",
+                "yield-audit-skill/references/metrics.md", "# 指标口径\n良率 = 良品数 / 投入数\n"
+        ));
+        JsonNode m = c.ok(c.upload("/api/imports/upload", "yield-audit-skill.zip", "application/zip", data, Map.of()));
+        assertThat(m.path("deployable").asBoolean()).isTrue();
+        assertThat(m.path("projectKind").asText()).isEqualTo("skill");
+        assertThat(m.path("framework").asText()).isEqualTo("Agent Skill");
+        assertThat(m.path("candidates").size()).isEqualTo(1);
+        assertThat(m.path("candidates").get(0).path("kind").asText()).isEqualTo("skill");
+
+        // 即使请求里传了默认「开发网站」，后端对 skill 候选仍自动纠正为「开发skill」+ projectKind=skill，且不走部署或脚本运行
+        JsonNode r = c.ok(c.post("/api/imports", Map.of(
+                "uploadId", m.path("uploadId").asText(),
+                "name", "良率巡检技能",
+                "type", "开发网站",
+                "projectKind", "skill",
+                "rootDir", ""
+        )));
+        String appId = r.path("app").path("id").asText();
+        JsonNode done = c.waitTask(r.path("task").path("id").asText());
+        assertThat(done.path("status").asText()).as(done.toString()).isEqualTo("SUCCEEDED");
+        assertThat(done.path("result").path("projectKind").asText()).isEqualTo("skill");
+
+        JsonNode app = c.ok(c.get("/api/apps/" + appId));
+        assertThat(app.path("projectKind").asText()).isEqualTo("skill");
+        assertThat(app.path("type").asText()).isEqualTo("开发skill");
+        assertThat(app.path("framework").asText()).isEqualTo("Agent Skill");
+        assertThat(app.path("previewUrl").isNull()).isTrue();
+
+        String vid = app.path("currentVersion").path("id").asText();
+        JsonNode files = c.ok(c.get("/api/versions/" + vid + "/files"));
+        assertThat(files.toString()).contains("\"SKILL.md\"").contains("\"scripts/audit.py\"").contains("\"references/metrics.md\"");
+
+        // 立刻出现在「我的技能」列表中（GET /api/apps?type=开发skill）
+        JsonNode mySkills = c.ok(c.get("/api/apps?type=" + java.net.URLEncoder.encode("开发skill", StandardCharsets.UTF_8)));
+        assertThat(mySkills.findValues("id").stream().map(JsonNode::asText).toList()).contains(appId);
+    }
 }

@@ -912,7 +912,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 ? '模板复刻已停止，应用已保留，可以点「重新复刻」继续完成。'
                 : '生成已停止，进度已保存，可以点「继续」接着做。'
             : app.source === 'import'
-              ? '代码已经导入并部署，可以继续打磨。'
+              ? skill
+                ? '技能包已导入，可在「代码」中查看、对话迭代，或在「技能」菜单中直接挂载复用。'
+                : '代码已经导入并部署，可以继续打磨。'
               : '你的想法，已经有了新的模样。';
 
   return (
@@ -948,7 +950,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           )
         ) : (
         <UserBubble
-          content={app.prompt || (app.source === 'import' ? `导入「${app.name}」代码并部署。` : '')}
+          content={app.prompt || (app.source === 'import' ? (skill ? `导入「${app.name}」技能包。` : `导入「${app.name}」代码并部署。`) : '')}
           createdAt={app.createdAt}
           canEdit={phase === 'ready'}
           files={
@@ -2153,7 +2155,7 @@ function CompletionCard({
     <div className="completion-content">
       <div className="completed-line">
         <Icon name="check" />
-        {imported ? '代码导入与部署' : skill ? '已完成技能包' : '已完成页面与交互'}
+        {imported ? (skill ? '技能包导入完成' : '代码导入与部署') : skill ? '已完成技能包' : '已完成页面与交互'}
       </div>
       <div className="next-steps">
         <button type="button" className="text-button" onClick={() => { useChat.getState().requestFocus(); toast('在下方输入框继续描述要改的地方'); }}>
@@ -2170,11 +2172,11 @@ function CompletionCard({
           <>
             <p>
               <Icon name="check" />
-              {app.framework ?? '项目'} 源码已保存
+              {skill ? 'SKILL.md、参考资料与脚本文件已保存' : `${app.framework ?? '项目'} 源码已保存`}
             </p>
             <p>
               <Icon name="check" />
-              构建与预览部署已完成
+              {skill ? '已加入「我的技能」，支持对话挂载与发布到 SkillHub' : '构建与预览部署已完成'}
             </p>
           </>
         ) : (

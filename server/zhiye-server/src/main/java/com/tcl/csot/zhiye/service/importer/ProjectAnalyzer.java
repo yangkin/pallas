@@ -58,6 +58,15 @@ public final class ProjectAnalyzer {
     private record Node(String dir, String framework, String tool, String reason, JsonNode pkg) {}
 
     private Report run() {
+        // 0. 最高优先级：根目录直接包含 SKILL.md 时识别为 Agent Skill 技能包，绝不被 scripts/*.py 或脚本依赖误判成部署/在线脚本！
+        String rootSkillMd = findSkillMdFile("");
+        if (rootSkillMd != null) {
+            Candidate skillCand = new Candidate("", "skill", "Agent Skill", "根目录 · Agent Skill（技能包）", false);
+            List<Warning> warnings = new ArrayList<>();
+            skillWarnings("", rootSkillMd, warnings);
+            return new Report("Agent Skill", true, null, "skill", "", List.of(skillCand), warnings);
+        }
+
         List<String> dirs = projectDirs();
         Map<String, Node> nodes = new LinkedHashMap<>();
         String backend = null, backendDir = null;
@@ -86,6 +95,12 @@ public final class ProjectAnalyzer {
             String lbl = "根目录 · " + s.framework() + "（单体服务托管）";
             candidates.add(new Candidate("", "service", s.framework(), lbl, false));
         }
+        // 子目录包含 SKILL.md（例如压缩包除技能目录外还附带了顶层 README）：优先于无页面脚本识别为 Agent Skill 技能包
+        if (candidates.isEmpty()) {
+            for (String sd : shallowSkillDirs()) {
+                candidates.add(new Candidate(sd, "skill", "Agent Skill", labelFor(sd, "Agent Skill（技能包）"), false));
+            }
+        }
         // 纯 Python / Node.js 无页面脚本项目探测（不依赖前端页面或常驻 HTTP 端口）
         if (candidates.isEmpty()) {
             String scriptFw = detectHeadlessScriptFramework();
@@ -98,6 +113,10 @@ public final class ProjectAnalyzer {
 
         Candidate primary = candidates.get(0);
         List<Warning> warnings = new ArrayList<>();
+        if ("skill".equals(primary.kind())) {
+            skillWarnings(primary.dir(), findSkillMdFile(primary.dir()), warnings);
+            return new Report(primary.framework(), true, null, primary.kind(), primary.dir(), candidates, warnings);
+        }
         if ("service".equals(primary.kind())) {
             serviceSpec.ifPresent(s -> serviceWarnings(s, warnings));
             return new Report(primary.framework(), true, null, primary.kind(), primary.dir(), candidates, warnings);
@@ -240,10 +259,56 @@ public final class ProjectAnalyzer {
 
     private int rank(Candidate c) {
         int depth = c.dir().isEmpty() ? 0 : c.dir().split("/").length;
-        int score = c.prebuilt() ? 300 : "service".equals(c.kind()) ? -10 : "vite".equals(c.kind()) ? 0 : 100;
+        int score = c.prebuilt() ? 300 : "skill".equals(c.kind()) ? -20 : "service".equals(c.kind()) ? -10 : "vite".equals(c.kind()) ? 0 : 100;
         String first = c.dir().isEmpty() ? "" : c.dir().split("/")[0].toLowerCase();
         if (!c.dir().isEmpty() && FRONT_DIR_HINTS.stream().noneMatch(first::contains)) score += 20;
         return score + depth * 10;
+    }
+
+    /** 检查目录内是否直接存在 SKILL.md（忽略大小写），返回完整相对路径或 null。 */
+    private String findSkillMdFile(String dir) {
+        String prefix = dir.isEmpty() ? "" : dir + "/";
+        for (String p : files.keySet()) {
+            if (!p.startsWith(prefix)) continue;
+            String rest = p.substring(prefix.length());
+            if (!rest.contains("/") && "skill.md".equalsIgnoreCase(rest)) return p;
+        }
+        return null;
+    }
+
+    /** 查找顶层 1 级非隐藏子目录中包含 SKILL.md 的技能包目录。 */
+    private List<String> shallowSkillDirs() {
+        Set<String> out = new TreeSet<>();
+        for (String p : files.keySet()) {
+            int idx = p.indexOf('/');
+            if (idx <= 0) continue;
+            String top = p.substring(0, idx);
+            if (top.startsWith(".")) continue;
+            String rest = p.substring(idx + 1);
+            if (!rest.contains("/") && "skill.md".equalsIgnoreCase(rest)) {
+                out.add(top);
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    private void skillWarnings(String dir, String skillMdPath, List<Warning> out) {
+        out.add(info("skill-package", "识别为 Agent Skill 技能包",
+                "检测到 " + (skillMdPath == null ? "SKILL.md" : skillMdPath)
+                        + "，将按技能包流程直接保存至「我的技能」（不触发应用部署或脚本运行）；导入后可在工作台查看/迭代、在「技能」菜单挂载复用，或一键发布到 SkillHub。"));
+        if (dir != null && !dir.isEmpty()) {
+            out.add(info("subdir", "只导入技能目录", "技能包位于 " + dir + "/ 目录下，将只导入该目录作为技能根路径。"));
+        }
+        if (skillMdPath != null) {
+            String md = reader.apply(skillMdPath);
+            if (md != null) {
+                var meta = com.tcl.csot.zhiye.service.skillhub.SkillMeta.parse(md);
+                if (meta.rawName() == null || meta.rawName().isBlank() || meta.description() == null || meta.description().isBlank()) {
+                    out.add(info("skill-frontmatter", "建议完善 SKILL.md 元数据",
+                            "未检测到完整的 YAML 头部（name / description），导入后可在工作台让 AI 自动补齐，方便在技能菜单检索和发布到 SkillHub。"));
+                }
+            }
+        }
     }
 
     private static final Pattern LOCALHOST_URL = Pattern.compile("https?://(?:localhost|127\\.0\\.0\\.1):\\d{2,5}");

@@ -1161,6 +1161,10 @@ public class TaskExecutor {
             Files.copy(in, archive, StandardCopyOption.REPLACE_EXISTING);
         }
         String requestedKind = input.path("projectKind").asText("static");
+        if ("skill".equals(requestedKind)) {
+            runSkillImport(ctx, app, input, archive);
+            return;
+        }
         if ("service".equals(requestedKind)) {
             runServiceImport(ctx, app, input, archive);
             return;
@@ -1209,6 +1213,27 @@ public class TaskExecutor {
         jdbc.sql("update app set visible = true, phase = 'ready', updated_at = now() where id = ?").param(app.id()).update();
         ObjectNode result = Json.obj().put("framework", framework).put("projectKind", kind);
         result.set("notes", notes);
+        succeed(ctx, ver.id(), result);
+    }
+
+    /** Agent Skill 技能包导入流程：安全解包保留 SKILL.md + scripts/references → 提交 V1 → 直接进入技能工作台并可供「技能」挂载与发布。 */
+    private void runSkillImport(TaskContext ctx, AppRow app, JsonNode input, Path archive) throws Exception {
+        phase(ctx, "RUNNING", "正在解包并校验技能包", 25);
+        var imp = props.importer();
+        var limits = new com.tcl.csot.zhiye.service.importer.ImportInspector.Limits(
+                imp.maxUploadBytes(), imp.maxFiles(), imp.maxUnpackedBytes(), imp.maxFileBytes());
+        String rootDir = input.path("rootDir").asText("");
+        int extracted = com.tcl.csot.zhiye.service.importer.ImportInspector.extractZipToDir(archive, ctx.workspace, rootDir, limits);
+        events.emit(ctx.id(), "tool", Map.of("id", "skill-unpack", "name", "import", "summary", "导入 Agent Skill 技能包 · " + extracted + " 个文件", "state", "end", "ok", true));
+        jdbc.sql("update app set project_kind = 'skill', type = ?, framework = 'Agent Skill' where id = ?")
+                .params(Catalog.SKILL_TYPE, app.id()).update();
+        app = apps.findById(app.id()).orElseThrow();
+        phase(ctx, "COMMITTING", "正在保存技能包版本", 85);
+        VersionRow ver = commit(ctx, app, "导入 Agent Skill 技能包", "import", false);
+        jdbc.sql("update app set visible = true, phase = 'ready', updated_at = now() where id = ?").param(app.id()).update();
+        ObjectNode result = Json.obj()
+                .put("framework", "Agent Skill")
+                .put("projectKind", "skill");
         succeed(ctx, ver.id(), result);
     }
 

@@ -430,7 +430,7 @@ export interface ImportManifest {
   name: string;
   format: 'html' | 'zip' | 'script';
   framework: string;
-  projectKind?: 'static' | 'vite' | 'service' | 'script' | null;
+  projectKind?: 'static' | 'vite' | 'service' | 'script' | 'skill' | null;
   deployable: boolean;
   unsupportedReason: string | null;
   fileCount: number;
@@ -443,7 +443,7 @@ export interface ImportManifest {
 
 export interface ImportCandidate {
   dir: string;
-  kind: 'static' | 'vite' | 'service' | 'script';
+  kind: 'static' | 'vite' | 'service' | 'script' | 'skill';
   framework: string;
   label: string;
   prebuilt: boolean;

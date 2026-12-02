@@ -157,7 +157,9 @@ public class ImportService {
         String id = Ids.newId("app");
         String kind = candidate.path("kind").asText("static");
         String framework = candidate.path("framework").asText();
-        AppRow row = new AppRow(id, ws, name, true, type, "导入的" + framework + "项目", "", "", "lavender", false, "适中", "auto",
+        String effectiveType = "skill".equals(kind) ? Catalog.SKILL_TYPE : type;
+        String promptSummary = "skill".equals(kind) ? "导入的 Agent Skill 技能包" : ("导入的" + framework + "项目");
+        AppRow row = new AppRow(id, ws, name, true, effectiveType, promptSummary, "", "", "lavender", false, "适中", "auto",
                 false, "generating", "import", framework, kind, false, Ids.slug(), List.of(), null, null, null, null, null);
         apps.insert(row);
         try { git.initEmpty(id); } catch (Exception e) { apps.softDelete(id); throw new IllegalStateException(e); }

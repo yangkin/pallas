@@ -57,14 +57,18 @@ function footerText(m: ImportManifest, selectedKey: string) {
   const c = chosen(m, selectedKey);
   const risks = selectedKey === primaryKey(m) ? (m.warnings ?? []).filter((w) => w.level === 'risk').length : 0;
   const what =
-    c?.kind === 'service'
-      ? '自动构建并启动单体服务托管'
-      : c?.kind === 'script'
-        ? '保存为无页面脚本项目，支持工作台在线运行'
-        : c?.kind === 'vite'
-          ? '安装依赖、构建并部署'
-          : '保存文件并部署';
-  return `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}，完成后进入应用工作台。${risks ? `体检发现 ${risks} 项风险，部署后部分功能可能不可用。` : ''}`;
+    c?.kind === 'skill'
+      ? '按技能包流程保存为我的技能（不触发应用部署）'
+      : c?.kind === 'service'
+        ? '自动构建并启动单体服务托管'
+        : c?.kind === 'script'
+          ? '保存为无页面脚本项目，支持工作台在线运行'
+          : c?.kind === 'vite'
+            ? '安装依赖、构建并部署'
+            : '保存文件并部署';
+  return c?.kind === 'skill'
+    ? `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}，完成后进入技能工作台，可在「技能」菜单复用或发布到 SkillHub。`
+    : `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}，完成后进入应用工作台。${risks ? `体检发现 ${risks} 项风险，部署后部分功能可能不可用。` : ''}`;
 }
 
 function ImportReport({
@@ -96,13 +100,15 @@ function ImportReport({
                   <small>
                     {x.prebuilt
                       ? '已构建产物，直接部署，不安装依赖'
-                      : x.kind === 'service'
-                        ? `${x.framework} · 单体后端/全栈托管`
-                        : x.kind === 'script'
-                          ? `${x.framework} · 无页面脚本在线运行`
-                          : x.kind === 'vite'
-                            ? `${x.framework} · 从源码构建`
-                            : x.framework}
+                      : x.kind === 'skill'
+                        ? `${x.framework} · 导入为我的技能包（不部署）`
+                        : x.kind === 'service'
+                          ? `${x.framework} · 单体后端/全栈托管`
+                          : x.kind === 'script'
+                            ? `${x.framework} · 无页面脚本在线运行`
+                            : x.kind === 'vite'
+                              ? `${x.framework} · 从源码构建`
+                              : x.framework}
                   </small>
                 </span>
               </label>
@@ -215,6 +221,8 @@ function Dialog() {
         const deployPending = Boolean(res?.deployPending) || res?.status === 'failed';
         if (deployPending) {
           toast('源码已保存为 V1，但服务启动未就绪：请打开「服务托管」查看日志并补齐配置后重试。', 'error');
+        } else if (res?.projectKind === 'skill') {
+          toast('技能包已导入完成，可在工作台查看或在对话「技能」中直接挂载使用。');
         } else {
           toast('代码已导入并部署完成。');
         }
@@ -269,7 +277,7 @@ function Dialog() {
       setManifest(m);
       setSelectedKey(initKey);
       const initKind = initCandidate?.kind ?? m.projectKind;
-      setType(initKind === 'service' ? '全栈应用' : initKind === 'script' ? '日常开发' : '开发网站');
+      setType(initKind === 'skill' ? '开发skill' : initKind === 'service' ? '全栈应用' : initKind === 'script' ? '日常开发' : '开发网站');
       setName((m.name || checked.name).slice(0, 40));
       keyRef.current = null;
       setPhase('review');
@@ -364,7 +372,7 @@ function Dialog() {
         {phase === 'deploying' ? (
           <section className="code-import-progress" role="status" aria-live="polite">
             <span className="code-project-badge">{manifest?.framework ?? '导入部署'}</span>
-            <h2>正在准备你的应用</h2>
+            <h2>{chosen(manifest!, selectedKey)?.kind === 'skill' ? '正在导入你的技能包' : '正在准备你的应用'}</h2>
             <p>
               {name} · {stream.phaseLabel || '等待任务开始'}
             </p>
@@ -409,9 +417,9 @@ function Dialog() {
               }}
             >
               <FolderArt />
-              <h2>代码导入</h2>
-              <p>支持静态网页、前端工程、Python / Node.js / Java / Go / Dockerfile 单体服务，以及纯脚本（.py / .js / .mjs）</p>
-              <p>自动识别运行形态：网页与全栈自动托管，纯脚本导入后可直接在线运行传参、查看输出与 AI 迭代</p>
+              <h2>代码与技能导入</h2>
+              <p>支持静态网页、前端工程、Agent Skill 技能包（含 SKILL.md）、Python / Node.js / Java / Go 单体服务与纯脚本</p>
+              <p>自动识别形态：Skill 包直通「我的技能」（不部署），网页与全栈自动托管，纯脚本支持在线运行与 AI 迭代</p>
               <p>
                 拖拽项目文件夹、.zip、.html 或 .py / .js 脚本到这里，或{' '}
                 <button type="button" className="code-inline" disabled={busy} onClick={() => fileRef.current?.click()}>
@@ -473,7 +481,7 @@ function Dialog() {
                   selectedKey={selectedKey}
                   onSelect={(c) => {
                     setSelectedKey(candidateKey(c));
-                    setType(c.kind === 'service' ? '全栈应用' : c.kind === 'script' ? '日常开发' : '开发网站');
+                    setType(c.kind === 'skill' ? '开发skill' : c.kind === 'service' ? '全栈应用' : c.kind === 'script' ? '日常开发' : '开发网站');
                     keyRef.current = null;
                   }}
                 />
@@ -501,7 +509,12 @@ function Dialog() {
                     disabled={!manifest.deployable || submitting || !name.trim()}
                     onClick={() => void deploy()}
                   >
-                    {submitting ? '正在提交…' : '导入并部署'} <span>↗</span>
+                    {submitting
+                      ? '正在提交…'
+                      : chosen(manifest, selectedKey)?.kind === 'skill'
+                        ? '导入技能包'
+                        : '导入并部署'}{' '}
+                    <span>↗</span>
                   </button>
                 </div>
               </section>
