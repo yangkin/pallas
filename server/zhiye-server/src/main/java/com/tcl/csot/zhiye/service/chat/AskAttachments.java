@@ -561,17 +561,25 @@ public class AskAttachments {
         }
     }
 
+    private static int zipEntryPriority(String normPath) {
+        String lower = normPath.toLowerCase();
+        String base = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
+        if ("skill.md".equals(base)) return 0;
+        if ("readme.md".equals(base) || "agents.md".equals(base) || "claude.md".equals(base)) return 1;
+        if (lower.endsWith(".md") || lower.endsWith(".markdown") || base.equals("package.json") || base.endsWith(".yaml") || base.endsWith(".yml")) return 2;
+        return 3;
+    }
+
     private static String zipSummaryWithCharset(String zipName, byte[] data, java.nio.charset.Charset cs) throws Exception {
+        record Candidate(String path, int priority, boolean text, byte[] bytes) {}
         List<String> manifest = new ArrayList<>();
-        StringBuilder previews = new StringBuilder();
+        List<Candidate> candidates = new ArrayList<>();
         int totalFiles = 0;
-        int previewCount = 0;
-        int previewChars = 0;
         long bytesBudget = 20L * 1024 * 1024;
         final int maxManifest = 120;
-        final int maxPreviewFiles = 10;
-        final int maxPerPreviewChars = 2400;
-        final int maxTotalPreviewChars = 12000;
+        final int maxCandidates = 40;
+        final int maxPreviewFiles = 12;
+        final int maxTotalPreviewChars = 16000;
 
         try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(data), cs)) {
             ZipEntry e;
@@ -584,18 +592,20 @@ public class AskAttachments {
                 String lower = norm.toLowerCase();
                 boolean previewableText = lower.matches(".*\\.(md|markdown|txt|csv|json|ya?ml|xml|sql|log|html?|css|scss|js|jsx|mjs|ts|tsx|vue|py|java|go|sh|properties|env\\.example)$");
                 boolean previewableDoc = lower.matches(".*\\.(docx|xlsx|pptx|pdf)$");
+                int prio = zipEntryPriority(norm);
 
                 long declaredSize = e.getSize();
-                byte[] entryBytes = null;
-                if ((previewableText || previewableDoc)
-                        && previewCount < maxPreviewFiles
-                        && previewChars < maxTotalPreviewChars
-                        && bytesBudget > 0) {
+                // SKILL.md / README.md 即使排在压缩包末尾也始终优先读取，绝不因前序文件多而被跳过
+                boolean shouldRead = (previewableText || previewableDoc)
+                        && bytesBudget > 0
+                        && (prio <= 1 || candidates.size() < maxCandidates);
+                if (shouldRead) {
                     long cap = Math.min(2L * 1024 * 1024, bytesBudget);
-                    entryBytes = readZipEntryBounded(in, cap);
-                    if (entryBytes != null) {
+                    byte[] entryBytes = readZipEntryBounded(in, cap);
+                    if (entryBytes != null && entryBytes.length > 0) {
                         bytesBudget -= entryBytes.length;
                         declaredSize = entryBytes.length;
+                        candidates.add(new Candidate(norm, prio, previewableText, entryBytes));
                     }
                 }
                 if (manifest.size() < maxManifest) {
@@ -603,25 +613,31 @@ public class AskAttachments {
                             ? norm + " (" + formatShortBytes(declaredSize) + ")"
                             : norm);
                 }
-                if (entryBytes != null && entryBytes.length > 0) {
-                    String content = previewableText
-                            ? (lower.endsWith(".csv") ? csvProfile(entryBytes) : new String(entryBytes, StandardCharsets.UTF_8))
-                            : extract(norm, "", entryBytes);
-                    if (content != null && !content.isBlank()) {
-                        String trimmed = tidy(content);
-                        int room = Math.min(maxPerPreviewChars, maxTotalPreviewChars - previewChars);
-                        if (trimmed.length() > room) trimmed = trimmed.substring(0, Math.max(0, room)) + "\n…（已截断）";
-                        if (!trimmed.isBlank()) {
-                            previews.append("\n### 压缩包内文件：`").append(norm).append("`\n").append(trimmed).append('\n');
-                            previewChars += trimmed.length();
-                            previewCount++;
-                        }
-                    }
-                }
             }
         }
         if (totalFiles == 0) {
             return "ZIP 压缩包「" + (zipName == null ? "archive.zip" : zipName) + "」内未检测到有效文件。";
+        }
+        candidates.sort(java.util.Comparator.comparingInt(Candidate::priority));
+        StringBuilder previews = new StringBuilder();
+        int previewCount = 0;
+        int previewChars = 0;
+        for (Candidate c : candidates) {
+            if (previewCount >= maxPreviewFiles || previewChars >= maxTotalPreviewChars) break;
+            String lower = c.path().toLowerCase();
+            String content = c.text()
+                    ? (lower.endsWith(".csv") ? csvProfile(c.bytes()) : new String(c.bytes(), StandardCharsets.UTF_8))
+                    : extract(c.path(), "", c.bytes());
+            if (content == null || content.isBlank()) continue;
+            String trimmed = tidy(content);
+            int perCap = c.priority() == 0 ? 6000 : 2400;
+            int room = Math.min(perCap, maxTotalPreviewChars - previewChars);
+            if (trimmed.length() > room) trimmed = trimmed.substring(0, Math.max(0, room)) + "\n…（已截断）";
+            if (!trimmed.isBlank()) {
+                previews.append("\n### 压缩包内文件：`").append(c.path()).append("`\n").append(trimmed).append('\n');
+                previewChars += trimmed.length();
+                previewCount++;
+            }
         }
         StringBuilder sb = new StringBuilder();
         sb.append("ZIP 压缩包「").append(zipName == null ? "archive.zip" : zipName)

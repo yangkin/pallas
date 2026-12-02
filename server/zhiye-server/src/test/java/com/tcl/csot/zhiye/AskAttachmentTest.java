@@ -110,14 +110,16 @@ class AskAttachmentTest extends IntegrationTest {
         assertThat(rejected.status()).isEqualTo(400);
         assertThat(rejected.body()).contains("20 MB");
 
-        // 2. ZIP 压缩包：包含正常文档、CSV、__MACOSX 噪音与恶意 ../evil.txt 路径穿越
+        // 2. ZIP 压缩包：模拟多文件 Skill 包（SKILL.md 排在末尾），含 CSV、__MACOSX 噪音与恶意 ../evil.txt 路径穿越
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
         try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(bos, StandardCharsets.UTF_8)) {
-            zos.putNextEntry(new java.util.zip.ZipEntry("docs/需求说明.md"));
-            zos.write("# 产线看板需求\n核心指标：良率与稼动率 ZIP_TOKEN_88".getBytes(StandardCharsets.UTF_8));
-            zos.closeEntry();
+            for (int i = 1; i <= 15; i++) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("my-skill/scripts/helper_" + i + ".py"));
+                zos.write(("print('helper " + i + "')\n").getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
 
-            zos.putNextEntry(new java.util.zip.ZipEntry("data/yield.csv"));
+            zos.putNextEntry(new java.util.zip.ZipEntry("my-skill/data/yield.csv"));
             zos.write("产线,良率\nT11-L1,98.5\nT11-L2,97.2\n".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
 
@@ -128,16 +130,20 @@ class AskAttachmentTest extends IntegrationTest {
             zos.putNextEntry(new java.util.zip.ZipEntry("../evil-escape.txt"));
             zos.write("PWNED".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
+
+            zos.putNextEntry(new java.util.zip.ZipEntry("my-skill/SKILL.md"));
+            zos.write("---\nname: my-skill\n---\n# 产线看板 Skill\n核心指标：良率与稼动率 ZIP_TOKEN_88".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
         }
         byte[] zipBytes = bos.toByteArray();
 
-        // 2a. 上传 ZIP 并在对话中提取目录清单与内容摘要（忽略噪音与路径穿越）
+        // 2a. 上传 ZIP 并在对话中优先提取排在末尾的 SKILL.md + 目录清单 + 关键内容（忽略噪音与路径穿越）
         JsonNode zipAsset = c.ok(c.upload("/api/assets", "参考资料包.zip", "application/zip", zipBytes, Map.of()));
         assertThat(zipAsset.path("mime").asText()).isEqualTo("application/zip");
         assertThat(ask(c, "/api/conversations/" + cid + "/ask",
                 Map.of("content", "解析压缩包内容", "assetIds", List.of(zipAsset.path("id").asText()))).status()).isEqualTo(200);
         String promptSent = lastUser().path("content").asText();
-        assertThat(promptSent).contains("参考资料包.zip").contains("docs/需求说明.md").contains("ZIP_TOKEN_88").contains("T11-L1");
+        assertThat(promptSent).contains("参考资料包.zip").contains("my-skill/SKILL.md").contains("ZIP_TOKEN_88");
         assertThat(promptSent).doesNotContain("evil-escape.txt").doesNotContain("PWNED").doesNotContain("__MACOSX");
 
         // 2b. 构建阶段自动安全解包到 *-unpacked/ 且严格拦截 Zip-Slip
@@ -145,8 +151,8 @@ class AskAttachmentTest extends IntegrationTest {
         try {
             com.tcl.csot.zhiye.service.task.TaskExecutor.unpackDocumentAsset(
                     tmpWs, "public/assets/", "参考资料包.zip", "参考资料包.zip", "application/zip", zipBytes, false);
-            assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-unpacked/docs/需求说明.md"))).isTrue();
-            assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-unpacked/data/yield.csv"))).isTrue();
+            assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-unpacked/my-skill/SKILL.md"))).isTrue();
+            assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-unpacked/my-skill/data/yield.csv"))).isTrue();
             assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-parsed.md"))).isTrue();
             assertThat(java.nio.file.Files.exists(tmpWs.resolve("public/assets/evil-escape.txt"))).isFalse();
             assertThat(java.nio.file.Files.exists(tmpWs.resolve("public/assets/参考资料包-unpacked/__MACOSX"))).isFalse();
