@@ -404,6 +404,18 @@ class FeishuBitableZeroAppAuthTest {
         Map<String, Object> docx = userDocs.readDocByUrl(wsA, "https://tcl-csot.feishu.cn/docx/DocxSop01", "");
         assertEquals("docx", docx.get("docKind"));
         assertTrue(String.valueOf(docx.get("content")).contains("T11 巡检规范"));
+        String docxModelText = FeishuUserDocsService.formatReadResultForModel(docx);
+        assertTrue(docxModelText.contains("严禁调用 `feishu_bind_bitable`"), "云文档摘要应显式阻止误调 bitable 绑定");
+
+        // 指向云文档的 Wiki 节点：通过应用身份探测多维表格时，应给出清晰中文引导而非模糊错误
+        ApiException wikiDocxProbeEx = assertThrows(ApiException.class, () -> connectors.probeBitableTables(wsA, Json.read("""
+                {
+                  "bitableUrl": "https://tcl-csot.feishu.cn/wiki/WikiDocx1",
+                  "authMode": "user_oauth"
+                }
+                """)));
+        assertTrue(wikiDocxProbeEx.getMessage().contains("云文档 (docx)"));
+        assertTrue(wikiDocxProbeEx.getMessage().contains("个人身份授权"));
 
         Map<String, Object> sheet = userDocs.readDocByUrl(wsA, "https://tcl-csot.feishu.cn/sheets/Sheet01", "");
         assertEquals("sheet", sheet.get("docKind"));

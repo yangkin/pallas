@@ -528,7 +528,7 @@ export function EcosystemPickerModal({
 
         {showPersonalFeishu || connectors.length > 0 ? (
           <>
-            <div className="eco-pop-group">飞书与多维表格</div>
+            <div className="eco-pop-group">飞书生态</div>
             {showPersonalFeishu ? (() => {
               const on = selectedIds.has('feishu_oauth');
               const writable = Boolean(oauthSt?.canWriteBitable);

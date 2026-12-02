@@ -250,6 +250,23 @@ public class FeishuUserDocsService {
                 if (f.isObject()) f.fieldNames().forEachRemaining(fieldNames::add);
             }
         }
+        // 空表（0 条记录）时补调 fields 接口读取真实表头，避免 AI 误判为无结构或报错
+        if (fieldNames.isEmpty()) {
+            try {
+                ApiCallResult fRes = callWithRefresh(ws, tok, t -> getJson(
+                        t.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + selectedTableId + "/fields?page_size=50",
+                        t.accessToken()));
+                if (fRes.ok()) {
+                    JsonNode fItems = fRes.parsed().path("data").path("items");
+                    if (fItems.isArray()) {
+                        for (JsonNode f : fItems) {
+                            String fn = f.path("field_name").asText("").trim();
+                            if (!fn.isBlank()) fieldNames.add(fn);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("docKind", "bitable");
@@ -451,19 +468,36 @@ public class FeishuUserDocsService {
                 sb.append('\n');
             }
             if (!fields.isEmpty()) sb.append("- 真实表头字段：").append(String.join("、", fields)).append('\n');
-            sb.append("- 记录总数：").append(res.get("total")).append('\n');
+            int total = res.get("total") instanceof Number n ? n.intValue() : 0;
+            sb.append("- 记录总数：").append(total);
+            if (total == 0) {
+                sb.append("（当前为空表，没有业务数据行；如果用户要做看板，请如实提示当前表为空并设计优雅空状态/表头结构，绝不编造假业务数据）");
+            }
+            sb.append('\n');
             String json = Json.write(res.get("items"));
             if (json.length() > 8000) json = json.substring(0, 8000) + "\n…（已截断）";
             sb.append("样本记录：\n```json\n").append(json).append("\n```");
             return sb.toString();
         }
         if ("docx".equals(kind)) {
-            return "飞书云文档「" + title + "」正文内容：\n\n" + res.getOrDefault("content", "");
+            String content = String.valueOf(res.getOrDefault("content", "")).trim();
+            if (content.isEmpty()) {
+                return "飞书云文档「" + title + "」当前正文为空（无数据内容）。注意：这是云文档（非多维表格），严禁调用 feishu_bind_bitable 或生成 window.zhiye.bitable 代码，也不要编造假数据，请如实告知用户文档为空。";
+            }
+            return "飞书云文档「" + title + "」正文内容：\n\n" + content
+                    + "\n\n---\n【类型提示】该链接为飞书云文档（非多维表格），严禁调用 `feishu_bind_bitable` 或生成 `window.zhiye.bitable` 实时接口；"
+                    + "如果用户要求做看板：若文档正文包含真实指标/表格数值，可直接提炼真实内容做静态可视化展示页；若纯文字 SOP/纪要且无统计数据，请如实告知用户该文档无表格数据，并建议改为「文档可视化汇报页 / SOP 交互指南 / 结构化知识卡片」，绝不伪造假数据。";
         }
         if ("sheet".equals(kind)) {
-            String rowsJson = Json.write(res.get("previewRows"));
+            Object rawRows = res.get("previewRows");
+            String rowsJson = Json.write(rawRows);
+            boolean emptyRows = rowsJson == null || rowsJson.equals("[]") || rowsJson.equals("null");
+            if (emptyRows) {
+                return "飞书电子表格「" + title + "」当前为空表（无单元格数据）。注意：这是电子表格（非多维表格），严禁调用 feishu_bind_bitable 或编造假数据，请如实告知用户。";
+            }
             if (rowsJson.length() > 8000) rowsJson = rowsJson.substring(0, 8000) + "\n…（已截断）";
-            return "飞书电子表格「" + title + "」前 30 行预览：\n```json\n" + rowsJson + "\n```";
+            return "飞书电子表格「" + title + "」前 30 行预览：\n```json\n" + rowsJson + "\n```\n"
+                    + "【类型提示】这是飞书电子表格（非多维表格），严禁调用 `feishu_bind_bitable` 或 `window.zhiye.bitable`；如需做看板请基于上述真实数据生成展示页。";
         }
         return String.valueOf(res.getOrDefault("summary", Json.write(res)));
     }

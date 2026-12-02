@@ -216,7 +216,7 @@ export function EcosystemPage() {
       <div className="page-heading">
         <div>
           <h1>生态管理</h1>
-          <p>统一维护飞书机器人、多维表格、AGW 企业接口、知识库 MCP 与内置应用 AI 助手；任意新旧应用一键热开启。</p>
+          <p>统一维护飞书生态、AGW 企业接口、知识库 MCP 与内置应用 AI 助手；任意新旧应用一键热开启。</p>
         </div>
         {tab === 'feishu' ? (
           <button type="button" className="primary-button" onClick={() => setFeishuModal({ existing: null })}>
@@ -247,8 +247,8 @@ export function EcosystemPage() {
         >
           <span className="eco-stat-orb is-green"><Icon name="globe" /></span>
           <span className="eco-stat-meta">
-            <b>飞书与多维表格</b>
-            <small>群机器人 · 个人身份授权 · 应用身份授权</small>
+            <b>飞书生态</b>
+            <small>群机器人 · 个人授权 · 应用授权</small>
           </span>
           <span className="eco-stat-num">
             {(connQ.data?.length ?? 0) + (feishuOAuthQ.data?.connected || feishuOAuthQ.data?.hasApp ? 1 : 0)}
@@ -358,7 +358,10 @@ export function EcosystemPage() {
         return (
           <div className="eco-grid">
             {showOAuthCard ? (
-              <article key="workspace-feishu-oauth" className="eco-card">
+              <article key="workspace-feishu-oauth" className="eco-card has-corner">
+                <span className={`eco-card-corner ${oauthWarn ? 'is-amber' : 'is-personal'}`}>
+                  {oauthWarn ? '个人授权 · 需重授' : '个人身份授权'}
+                </span>
                 <div className="eco-card-head">
                   <span className={`eco-card-icon ${oauthConnected ? 'is-green' : ''}`}>
                     <Icon name={oauthConnected ? 'check' : 'globe'} />
@@ -366,7 +369,6 @@ export function EcosystemPage() {
                   <div className="eco-card-title">
                     <h3>{oauthConnected ? `个人飞书 · ${oauthSt?.name || '飞书账号'}` : '个人飞书（待完成授权）'}</h3>
                     <div className="eco-badges">
-                      <span className="eco-pill is-personal">个人身份授权</span>
                       <span className={`eco-pill ${oauthConnected ? 'is-live' : oauthWarn ? 'is-amber' : 'is-blue'}`}>
                         {oauthConnected ? '已授权 · 自动续期' : oauthWarn ? '授权已失效 · 需重授' : '已保存应用 · 待授权'}
                       </span>
@@ -458,8 +460,19 @@ export function EcosystemPage() {
               const owned = Boolean(c.owned);
               const tr = testResults[id];
               const badge = isBitable ? bitableAuthBadge(c) : null;
+              const cornerClass = !isBitable
+                ? 'is-bot'
+                : badge?.tone === 'green'
+                  ? 'is-personal'
+                  : badge?.tone === 'amber'
+                    ? 'is-amber'
+                    : 'is-app';
+              const cornerLabel = !isBitable ? '群机器人' : badge?.label || '应用身份授权';
               return (
-                <article key={id} className="eco-card">
+                <article key={id} className="eco-card has-corner">
+                  <span className={`eco-card-corner ${cornerClass}`} title={badge?.title}>
+                    {cornerLabel}
+                  </span>
                   <div className="eco-card-head">
                     <span className={`eco-card-icon ${isBitable ? (badge?.tone === 'green' ? 'is-green' : '') : 'is-green'}`}>
                       <Icon name={isBitable ? 'database' : 'globe'} />
@@ -467,15 +480,7 @@ export function EcosystemPage() {
                     <div className="eco-card-title">
                       <h3>{name}</h3>
                       <div className="eco-badges">
-                        {isBitable && badge ? (
-                          <span
-                            className={`eco-pill ${badge.tone === 'green' ? 'is-personal' : badge.tone === 'amber' ? 'is-amber' : 'is-app'}`}
-                            title={badge.title}
-                          >
-                            {badge.label}
-                          </span>
-                        ) : null}
-                        <span className="eco-pill">{isBitable ? '飞书多维表格' : '飞书群机器人'}</span>
+                        <span className="eco-pill">{isBitable ? '飞书多维表格' : 'Webhook 机器人'}</span>
                         {!isBitable ? <span className="eco-pill is-live">已绑定目标群 · 免配群 ID</span> : null}
                         {!isBitable && keyword ? <span className="eco-pill">关键词：{keyword}</span> : null}
                         <span className={`eco-pill ${owned ? 'is-owned' : ''}`}>
@@ -483,6 +488,11 @@ export function EcosystemPage() {
                         </span>
                         <span className="eco-pill">限流 {String(c.rateLimitPerMin ?? 60)}/min</span>
                       </div>
+                      <p className="eco-card-sub">
+                        {isBitable
+                          ? '锁定单张多维表格白名单，支持对话查询、实时看板与安全读写。'
+                          : '免配群 ID 直推交互卡片，支持表单上报、异常告警与工作汇报。'}
+                      </p>
                     </div>
                   </div>
                   {tr ? (

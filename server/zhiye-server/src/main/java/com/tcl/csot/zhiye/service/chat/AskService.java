@@ -100,7 +100,10 @@ public class AskService {
                  · 知识库 / HTTP MCP：直接调用 `mcp_call`（不确定工具名时先调 `mcp_list`）；
                  · 写入多维表格（`bitable_create`）与发送飞书卡片（`feishu_send_card`）**仅在用户明确要求新增记录或发通知时才调用**。
               2. **直接调用与分析场景**（如「帮我调用一下 / 查一下数据 / 看看有哪些字段 / 帮我读一下这份飞书文档」）：立刻调用对应只读工具，拿到真实数据后直接用清晰的 Markdown 表格或要点总结呈现；确实查不到或接口报错时如实反馈原因，绝不编造数据。
-              3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `feishu_read_doc` / `mcp_call`）探测真实字段名与样本记录**；若目标是未预先登记的个人飞书多维表格链接，进入构建前**必须先调用 `feishu_bind_bitable`** 固化为受控连接器并记下返回的 `connectorId` 与只读/可写状态；随后在同一轮回答的第一行单独输出 `[[build:日常开发]]`（明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实字段结构与看板设计方案，系统会立刻带上真实字段进入应用搭建！
+              3. **做成看板 / 搭建应用场景**（如「帮我把返回内容做成看板 / 基于这个数据源或飞书多维表格做一个应用」）：**务必先调用只读工具（`source_query` / `bitable_list` / `feishu_read_doc` / `mcp_call`）探测真实字段名与样本记录**；
+                 · 若目标是未预先登记的个人飞书**多维表格**（`docKind=bitable`），进入构建前**必须先调用 `feishu_bind_bitable`** 固化为受控连接器并记下返回的 `connectorId` 与只读/可写状态（若为空表 0 条记录，应用需呈现优雅空状态，绝不编造假记录）；
+                 · 若目标是飞书**云文档（docx）/ 纯文字 Wiki / 电子表格（sheet）**，**严禁调用 `feishu_bind_bitable`** 或生成 `window.zhiye.bitable` 实时接口：有真实数据则提取做可视化展示页，若纯文字无统计数据或文档为空，**先如实告知用户并建议改为「文档可视化汇报页 / SOP 交互指南 / 知识展示页」**，绝不强行编造假看板数据！
+                 · 条件就绪后在同一轮回答的第一行单独输出 `[[build:日常开发]]`（文档展示页可用 `[[build:开发网站]]`，明确需要自定义后端时输出 `[[build:全栈应用]]`），第二行起简明列出实测发现的真实结构与设计方案。
             - 用户附上了技能包时，依据文件内容说明它是做什么的、怎么用、有哪些文件；没附就按产品知识回答。
             - 用户附上的技能包是用户自己生成或导入的；「Pallas 内置技能」是平台提供的，问题涉及时可以用 read_skill 读取后再回答。
             - 输出 `[[build:...]]` 时，标记必须是整段回答的**第一个字符**，前面不能有任何文字（连「好」「可以」「开始动手」都不行）；也不要只写「开始动手 / 直接搭建」却不输出标记——那样系统不会开始创建，用户会以为卡住了。如果真的还缺影响实现的关键信息，先问清楚，不要输出 `[[build]]`。**输出 `[[build:...]]` 后的说明正文保持极度简短（1～2 句话、80 字以内，只确认核心目标即可），不要写长篇方案大纲，让用户秒级跳进工作台！**
@@ -1158,7 +1161,7 @@ public class AskService {
             pfb.putObject("url").put("type", "string").put("description", "要绑定给应用使用的飞书多维表格链接（/base/ 或 /wiki/）");
             pfb.putObject("name").put("type", "string").put("description", "可选：该多维表格的中文业务名称（如「产线异常台账」）");
             pfb.putObject("tableId").put("type", "string").put("description", "可选：多维表格目标子表 tableId");
-            tools.add(tool("feishu_bind_bitable", "准备把个人飞书多维表格做成看板/应用前调用：将目标多维表格固化为受控工作空间连接器白名单（锁定表范围防越权），返回 connectorId 供应用调用 window.zhiye.bitable", pfb, "url"));
+            tools.add(tool("feishu_bind_bitable", "仅当 feishu_read_doc 确认为多维表格（docKind=bitable）且准备做成看板/应用前调用（严禁对 docx/wiki云文档/sheet 调用）：将目标多维表格固化为受控单表白名单连接器，返回 connectorId 供应用调用 window.zhiye.bitable", pfb, "url"));
         }
         if (hasApp) {
             ObjectNode pRename = Json.obj();

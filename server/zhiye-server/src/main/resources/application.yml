@@ -26,6 +26,7 @@ spring:
     multipart:
       max-file-size: 60MB
       max-request-size: 61MB
+      resolve-lazily: true
   web:
     resources:
       add-mappings: false

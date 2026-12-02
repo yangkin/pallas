@@ -127,7 +127,6 @@ export function ChatPage() {
   useEffect(() => {
     if (!canUseAssistant && assistantPick) setAssistantPick(null);
   }, [canUseAssistant, assistantPick]);
-  const [sourceTouched, setSourceTouched] = useState(false);
   const toggleEco = (item: EcosystemItem) =>
     setEcosystems((prev) => (prev.some((x) => x.id === item.id) ? prev.filter((x) => x.id !== item.id) : [...prev, item]));
   const ecoBadgeCount = ecosystems.length + sources.length + (canUseAssistant && assistantPick ? 1 : 0);
@@ -200,7 +199,6 @@ export function ChatPage() {
     setAssistantPick(initial?.assistant ?? null);
     setEcosystems([]);
     setEcoOpen(false);
-    setSourceTouched(false);
     setFilesOpen(false);
     setOpenFile(null);
     composer.dismissPasteNotice();
@@ -260,14 +258,11 @@ export function ChatPage() {
 
   const changeSources = async (next: SkillRef[]) => {
     if (sourceSaving) return;
-    const added = next.length > sources.length;
     setSourceSaving(true);
     try {
       const result = await api.updateConversationSources(id, next.map((s) => s.id));
       const saved = result.sources;
       setSources(saved);
-      if (added && saved.length > 0) setSourceTouched(true);
-      else if (saved.length === 0) setSourceTouched(false);
       qc.setQueryData(['conversation', id], (old: typeof data) => old ? { ...old, sources: saved } : old);
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -368,7 +363,6 @@ export function ChatPage() {
       if (id) saveDraft('chat:' + id, null);
       setAttachments([]);
       if (override === undefined) setEcosystems([]);
-      setSourceTouched(false);
     }
     const ctrl = new AbortController();
     askAbort.current?.abort();
@@ -712,30 +706,6 @@ export function ChatPage() {
                   pending={composer.pending}
                   onRemove={(assetId) => setAttachments((list) => list.filter((a) => a.id !== assetId))}
                 />
-              </div>
-            ) : null}
-            {!asking && !prompt.trim() && (ecosystems.length > 0 || (sourceTouched && sources.length > 0)) ? (
-              <div className="eco-quick-bar" aria-label="生态快捷指令">
-                <button
-                  type="button"
-                  className="eco-quick-pill"
-                  onClick={() => {
-                    setPrompt('帮我实时调用已选的生态能力，展示真实字段与最新数据摘要');
-                    requestAnimationFrame(() => textarea.current?.focus());
-                  }}
-                >
-                  <Icon name="spark" /> 直接调用查看数据
-                </button>
-                <button
-                  type="button"
-                  className="eco-quick-pill"
-                  onClick={() => {
-                    setPrompt('先实时调用已选的生态能力获取真实字段与样本数据，再基于真实结构帮我把返回内容做成交互式数据看板');
-                    requestAnimationFrame(() => textarea.current?.focus());
-                  }}
-                >
-                  <Icon name="grid" /> 把返回内容做成看板
-                </button>
               </div>
             ) : null}
             {actionError ? <p className="inline-error conversation-error" role="alert">{actionError}</p> : null}

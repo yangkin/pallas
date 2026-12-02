@@ -900,8 +900,16 @@ public class EnterpriseConnectorService {
         String objType = node.path("obj_type").asText("");
         String objToken = node.path("obj_token").asText("");
         if (!"bitable".equals(objType) || objToken.isBlank()) {
-            throw ApiException.validation("这个飞书 Wiki 链接指向的是「" + (objType.isBlank() ? "未知类型" : objType)
-                    + "」，不是多维表格；请改用多维表格自己的 /base/ 链接，或选择指向多维表格的 Wiki 节点");
+            String readableType = switch (objType) {
+                case "docx", "doc" -> "云文档 (" + objType + ")";
+                case "sheet" -> "电子表格 (sheet)";
+                case "file" -> "文件 (file)";
+                case "mindnote" -> "思维笔记 (mindnote)";
+                case "" -> "未知类型";
+                default -> objType;
+            };
+            throw ApiException.validation("这个飞书 Wiki 链接指向的是「" + readableType
+                    + "」，不是多维表格；应用身份仅支持绑定多维表格（/base/ 或指向多维表格的 /wiki/）。如需读取云文档或知识库正文，请使用「个人身份授权」并在对话中直接粘贴链接。");
         }
         if (conn.id() != null && !conn.id().isBlank()) {
             String winningKey = conn.id() + "|" + res.auth().mode() + "|" + wikiToken;

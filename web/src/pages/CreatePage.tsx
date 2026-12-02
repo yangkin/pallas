@@ -596,30 +596,6 @@ export function CreatePage() {
             />
           </div>
         ) : null}
-        {!f.prompt.trim() && (ecosystems.length > 0 || f.sources.length > 0) ? (
-          <div className="eco-quick-bar" aria-label="生态快捷指令">
-            <button
-              type="button"
-              className="eco-quick-pill"
-              onClick={() => {
-                f.set({ prompt: '帮我实时调用已选的企业生态能力，展示真实字段与最新数据摘要' });
-                requestAnimationFrame(() => textarea.current?.focus());
-              }}
-            >
-              <Icon name="spark" /> 直接调用查看数据
-            </button>
-            <button
-              type="button"
-              className="eco-quick-pill"
-              onClick={() => {
-                f.set({ prompt: '先实时调用已选的企业生态能力获取真实字段与样本数据，再基于真实结构帮我把返回内容做成交互式数据看板' });
-                requestAnimationFrame(() => textarea.current?.focus());
-              }}
-            >
-              <Icon name="grid" /> 把返回内容做成看板
-            </button>
-          </div>
-        ) : null}
         <div className="composer-bottom">
           <div className="composer-tools">
             <AddMenuButton

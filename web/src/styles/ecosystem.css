@@ -140,6 +140,7 @@
 }
 
 .eco-card {
+  position: relative;
   background: #fff;
   border: 1px solid #eef0f4;
   border-radius: 16px;
@@ -148,6 +149,56 @@
   flex-direction: column;
   gap: 12px;
   transition: border-color 0.16s, box-shadow 0.16s;
+}
+
+.eco-card.has-corner {
+  overflow: hidden;
+}
+
+.eco-card.has-corner .eco-card-head {
+  padding-right: 92px;
+}
+
+.eco-card-corner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 4px 12px 5px 13px;
+  border-radius: 0 15px 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.eco-card-corner.is-personal {
+  background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+  color: #047857;
+  border-left: 1px solid #a7f3d0;
+  border-bottom: 1px solid #a7f3d0;
+}
+
+.eco-card-corner.is-app {
+  background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+  color: #1d4ed8;
+  border-left: 1px solid #bfdbfe;
+  border-bottom: 1px solid #bfdbfe;
+}
+
+.eco-card-corner.is-amber {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  color: #b45309;
+  border-left: 1px solid #fde68a;
+  border-bottom: 1px solid #fde68a;
+}
+
+.eco-card-corner.is-bot {
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+  color: #6d28d9;
+  border-left: 1px solid #ddd6fe;
+  border-bottom: 1px solid #ddd6fe;
 }
 
 .eco-card:hover {
@@ -301,10 +352,16 @@
 }
 
 .eco-card-use-bar {
+  margin-top: auto;
+  padding-top: 4px;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.eco-card-use-bar + .eco-card-foot {
+  margin-top: 0;
 }
 
 .eco-use-btn {
