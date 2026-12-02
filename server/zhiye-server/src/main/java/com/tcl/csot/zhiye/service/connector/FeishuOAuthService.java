@@ -237,7 +237,11 @@ public class FeishuOAuthService {
 
         saveWorkspaceAppCredentials(ws, brand, appId, appSecret, apiBase, accountsBase);
 
-        List<ScopeCandidate> candidates = buildScopeCandidates(scopeMode, customScopes);
+        // 与星Claw（lark-cli auth login --domain all）一致：优先查询该应用在飞书已开通的全部 user 级权限，让飞书授权卡片展示完整勾选清单
+        List<String> discoveredUserScopes = SCOPE_MODE_CUSTOM.equals(scopeMode)
+                ? List.of()
+                : discoverAppUserScopes(apiBase, appId, appSecret);
+        List<ScopeCandidate> candidates = buildScopeCandidates(scopeMode, customScopes, discoveredUserScopes);
         DeviceAuthResponse authResp = null;
         ScopeCandidate chosen = null;
         String lastErr = null;
@@ -264,6 +268,10 @@ public class FeishuOAuthService {
                 chosen.scopes, authResp.interval, expiresAt);
         pendingFlows.put(flowId, session);
 
+        List<String> requestedScopeList = Arrays.stream(chosen.scopes.split("\\s+"))
+                .filter(s -> !s.isBlank() && !"offline_access".equals(s))
+                .toList();
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("flowId", flowId);
         result.put("verificationUrl", authResp.verificationUrl);
@@ -273,6 +281,8 @@ public class FeishuOAuthService {
         result.put("expiresIn", authResp.expiresIn);
         result.put("expiresAt", expiresAt.toString());
         result.put("requestedScope", chosen.scopes);
+        result.put("requestedScopeCount", requestedScopeList.size());
+        result.put("discoveredFromApp", chosen.fromAppDiscovery);
         if (!blank(chosen.fallbackNote)) result.put("scopeFallbackNote", chosen.fallbackNote);
         result.put("appId", appId);
         result.put("brand", brand);
@@ -505,53 +515,180 @@ public class FeishuOAuthService {
         }
     }
 
-    // ==================== 权限智能适配（精准匹配星Claw全家桶权限） ====================
+    // ==================== 权限智能发现（与星Claw lark-cli auth login --domain all 完全一致） ====================
 
-    private record ScopeCandidate(String scopes, String fallbackNote) {}
+    /** 星Claw（openclaw.yaml）预批的完整用户级权限清单，作为应用信息接口不可用时的精准兜底。 */
+    private static final String STARCLAW_FULL_USER_SCOPES = String.join(" ",
+            "bitable:app:readonly",
+            "wiki:wiki:readonly",
+            "docx:document",
+            "docs:doc",
+            "docs:doc:readonly",
+            "sheets:spreadsheet:readonly",
+            "drive:drive",
+            "drive:drive:readonly",
+            "drive:drive.search:readonly",
+            "drive:export:readonly",
+            "drive:file",
+            "drive:file:readonly",
+            "drive:file.meta.sec_label.read_only",
+            "mindnote:node:read",
+            "mindnote:node:create",
+            "slides:presentation:screenshot",
+            "calendar:calendar",
+            "calendar:calendar:readonly",
+            "contact:user.employee_id:readonly",
+            "contact:user.email:readonly",
+            "im:chat",
+            "im:chat:readonly",
+            "minutes:minutes",
+            "minutes:minutes.transcript:export",
+            "task:task:writeonly",
+            "search:bot",
+            "offline_access");
 
-    private List<ScopeCandidate> buildScopeCandidates(String scopeMode, String customScopes) {
+    private static final int MAX_DEVICE_AUTH_SCOPES = 48;
+
+    private record ScopeCandidate(String scopes, String fallbackNote, boolean fromAppDiscovery) {}
+
+    /**
+     * 与星Claw lark-cli 一致：先换取 tenant_access_token 调用 /open-apis/application/v6/applications/{appId}
+     * 拉取该应用已开通的全部 user 级权限，确保飞书弹出的授权卡片展示完整可勾选项。
+     */
+    private List<String> discoverAppUserScopes(String apiBase, String appId, String appSecret) {
+        try {
+            String tatBody = Json.write(Map.of("app_id", appId, "app_secret", appSecret));
+            HttpRequest tatReq = HttpRequest.newBuilder(URI.create(apiBase + "/open-apis/auth/v3/tenant_access_token/internal"))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(tatBody, StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> tatResp = http.send(tatReq, HttpResponse.BodyHandlers.ofString());
+            JsonNode tatJson = parseJsonOrEmpty(tatResp.body());
+            if (tatResp.statusCode() >= 400 || tatJson.path("code").asInt(-1) != 0) {
+                return List.of();
+            }
+            String tat = tatJson.path("tenant_access_token").asText("");
+            if (tat.isBlank()) return List.of();
+
+            HttpRequest appReq = HttpRequest.newBuilder(
+                            URI.create(apiBase + "/open-apis/application/v6/applications/" + URLEncoder.encode(appId, StandardCharsets.UTF_8) + "?lang=zh_cn"))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Authorization", "Bearer " + tat)
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
+            HttpResponse<String> appResp = http.send(appReq, HttpResponse.BodyHandlers.ofString());
+            JsonNode appJson = parseJsonOrEmpty(appResp.body());
+            if (appResp.statusCode() >= 400 || appJson.path("code").asInt(-1) != 0) {
+                return List.of();
+            }
+
+            JsonNode scopesArr = appJson.path("data").path("app").path("scopes");
+            if (!scopesArr.isArray() || scopesArr.isEmpty()) return List.of();
+
+            // 优先保留多维表格、知识库、云文档、表格、云空间等文档核心权限在前，再拼接该应用开通的其余全部用户级权限
+            List<String> priority = new ArrayList<>();
+            List<String> others = new ArrayList<>();
+            Set<String> seen = new LinkedHashSet<>();
+            for (JsonNode s : scopesArr) {
+                String scopeName = s.path("scope").asText("").trim();
+                if (scopeName.isEmpty() || "offline_access".equals(scopeName) || !seen.add(scopeName)) continue;
+                boolean isUser = false;
+                JsonNode types = s.path("token_types");
+                if (types.isArray()) {
+                    for (JsonNode t : types) {
+                        if ("user".equalsIgnoreCase(t.asText("").trim())) {
+                            isUser = true;
+                            break;
+                        }
+                    }
+                }
+                if (!isUser) continue;
+                if (isCoreDocScope(scopeName)) priority.add(scopeName);
+                else others.add(scopeName);
+            }
+            List<String> ordered = new ArrayList<>(priority.size() + others.size());
+            ordered.addAll(priority);
+            ordered.addAll(others);
+            if (ordered.size() > MAX_DEVICE_AUTH_SCOPES) {
+                ordered = ordered.subList(0, MAX_DEVICE_AUTH_SCOPES);
+            }
+            log.info("Discovered {} enabled user scopes from Feishu app {}", ordered.size(), appId);
+            return ordered;
+        } catch (Exception e) {
+            log.debug("Feishu app scope discovery skipped for appId={}: {}", appId, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static boolean isCoreDocScope(String scope) {
+        return scope.startsWith("bitable:")
+                || scope.startsWith("base:")
+                || scope.startsWith("wiki:")
+                || scope.startsWith("docx:")
+                || scope.startsWith("docs:")
+                || scope.startsWith("sheets:")
+                || scope.startsWith("drive:")
+                || scope.startsWith("mindnote:")
+                || scope.startsWith("slides:");
+    }
+
+    private List<ScopeCandidate> buildScopeCandidates(String scopeMode, String customScopes, List<String> discoveredUserScopes) {
         String fullRw = ensureOfflineAccess(firstNonBlank(props.getDefaultScopes(),
                 "bitable:app bitable:app:readonly wiki:wiki:readonly docx:document docs:doc:readonly sheets:spreadsheet:readonly drive:drive:readonly drive:drive.search:readonly offline_access"));
-        String starclaw = ensureOfflineAccess(firstNonBlank(props.getStarclawScopes(),
+        String starclawDocSuite = ensureOfflineAccess(firstNonBlank(props.getStarclawScopes(),
                 "bitable:app:readonly wiki:wiki:readonly docx:document docs:doc:readonly sheets:spreadsheet:readonly drive:drive:readonly drive:drive.search:readonly offline_access"));
         String bitableRwWiki = "bitable:app wiki:wiki:readonly offline_access";
         String bitableRoWiki = "bitable:app:readonly wiki:wiki:readonly offline_access";
         String bitableRwOnly = "bitable:app offline_access";
         String bitableRoOnly = "bitable:app:readonly offline_access";
 
-        return switch (scopeMode) {
-            case SCOPE_MODE_STARCLAW -> List.of(
-                    new ScopeCandidate(starclaw, null),
-                    new ScopeCandidate(bitableRoWiki,
-                            "已自动适配为「多维表格只读 + 知识库 Wiki」权限（部分云文档/云空间权限未在该应用开通）。"),
-                    new ScopeCandidate(bitableRoOnly,
-                            "已自动适配为「多维表格只读（/base/ 链接）」权限。"));
-            case SCOPE_MODE_READWRITE -> List.of(
-                    new ScopeCandidate(fullRw, null),
-                    new ScopeCandidate(bitableRwWiki,
-                            "已适配为「多维表格读写 + 知识库 Wiki」权限。"));
-            case SCOPE_MODE_READONLY -> List.of(
-                    new ScopeCandidate(bitableRoWiki, null),
-                    new ScopeCandidate(bitableRoOnly, "已适配为「多维表格只读」权限。"));
-            case SCOPE_MODE_CUSTOM -> {
-                if (blank(customScopes)) {
-                    throw badReq("FEISHU_SCOPES_REQUIRED", "自定义模式下请填写至少一个飞书权限 Scope");
-                }
-                yield List.of(new ScopeCandidate(ensureOfflineAccess(customScopes), null));
+        if (SCOPE_MODE_CUSTOM.equals(scopeMode)) {
+            if (blank(customScopes)) {
+                throw badReq("FEISHU_SCOPES_REQUIRED", "自定义模式下请填写至少一个飞书权限 Scope");
             }
-            default -> List.of(
-                    new ScopeCandidate(fullRw, null),
-                    new ScopeCandidate(starclaw,
-                            "已自动适配为星Claw应用默认文档权限（多维表格只读 + 知识库 + 云文档 + 电子表格 + 云空间搜索）。如需写入多维表格记录，可在飞书应用补充开通 bitable:app 后重新授权。"),
-                    new ScopeCandidate(bitableRwWiki,
-                            "已自动适配为「多维表格读写 + 知识库 Wiki」权限。"),
-                    new ScopeCandidate(bitableRoWiki,
-                            "已自动适配为「多维表格只读 + 知识库 Wiki」权限。"),
-                    new ScopeCandidate(bitableRwOnly,
-                            "已自动适配为「多维表格读写（/base/ 链接）」权限。"),
-                    new ScopeCandidate(bitableRoOnly,
-                            "已自动适配为「多维表格只读（/base/ 链接）」权限。"));
-        };
+            return List.of(new ScopeCandidate(ensureOfflineAccess(customScopes), null, false));
+        }
+
+        List<ScopeCandidate> list = new ArrayList<>();
+        // 1. 首选：应用实际开通的全部用户级权限（与星Claw --domain all 完全一致，打开飞书授权卡片可自由勾选）
+        if (discoveredUserScopes != null && !discoveredUserScopes.isEmpty()) {
+            list.add(new ScopeCandidate(
+                    ensureOfflineAccess(String.join(" ", discoveredUserScopes)),
+                    "已同步该应用开通的全部 " + discoveredUserScopes.size() + " 项用户级权限（与星Claw一致），请在飞书授权卡片中按需勾选并同意。",
+                    true));
+        }
+
+        switch (scopeMode) {
+            case SCOPE_MODE_READWRITE -> {
+                list.add(new ScopeCandidate(fullRw, null, false));
+                list.add(new ScopeCandidate(bitableRwWiki, "已适配为「多维表格读写 + 知识库 Wiki」权限。", false));
+            }
+            case SCOPE_MODE_READONLY -> {
+                list.add(new ScopeCandidate(bitableRoWiki, null, false));
+                list.add(new ScopeCandidate(bitableRoOnly, "已适配为「多维表格只读」权限。", false));
+            }
+            default -> {
+                // 2. 次选：星Claw 全套用户权限兜底（当应用未开通 admin:app.info:readonly 时）
+                list.add(new ScopeCandidate(
+                        STARCLAW_FULL_USER_SCOPES,
+                        "已按星Claw全套用户权限发起授权，请在打开的飞书卡片中按需勾选并同意。",
+                        false));
+                // 3. 逐级平滑降级，确保任意自建应用都能成功弹出飞书授权卡片
+                list.add(new ScopeCandidate(
+                        starclawDocSuite,
+                        "已自动适配星Claw核心文档权限（多维表格只读 + 知识库 + 云文档 + 电子表格 + 云空间搜索），请在飞书卡片中勾选确认。",
+                        false));
+                list.add(new ScopeCandidate(fullRw, null, false));
+                list.add(new ScopeCandidate(bitableRwWiki, "已自动适配为「多维表格读写 + 知识库 Wiki」权限。", false));
+                list.add(new ScopeCandidate(bitableRoWiki, "已自动适配为「多维表格只读 + 知识库 Wiki」权限。", false));
+                list.add(new ScopeCandidate(bitableRwOnly, "已自动适配为「多维表格读写（/base/ 链接）」权限。", false));
+                list.add(new ScopeCandidate(bitableRoOnly, "已自动适配为「多维表格只读（/base/ 链接）」权限。", false));
+            }
+        }
+        return list;
     }
 
     private record DeviceAuthResponse(String deviceCode, String userCode, String verificationUri,

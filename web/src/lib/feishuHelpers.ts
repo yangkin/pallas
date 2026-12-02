@@ -32,6 +32,8 @@ export interface FeishuDeviceStartResponse {
   expiresIn: number;
   expiresAt: string;
   requestedScope: string;
+  requestedScopeCount?: number;
+  discoveredFromApp?: boolean;
   scopeFallbackNote?: string;
   appId: string;
   brand: 'feishu' | 'lark';

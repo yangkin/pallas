@@ -170,9 +170,33 @@ class FeishuBitableZeroAppAuthTest {
                     """);
         });
 
-        // 4. Tenant Access Token
+        // 4. Tenant Access Token + Application v6 enabled user scopes (与星Claw lark-cli 一致)
         mockFeishu.createContext("/open-apis/auth/v3/tenant_access_token/internal", ex -> {
             writeJson(ex, 200, "{\"code\":0,\"tenant_access_token\":\"tat_starclaw_app\",\"expire\":7200}");
+        });
+        mockFeishu.createContext("/open-apis/application/v6/applications/", ex -> {
+            writeJson(ex, 200, """
+                    {
+                      "code": 0,
+                      "data": {
+                        "app": {
+                          "app_id": "cli_starclaw_demo",
+                          "scopes": [
+                            {"scope": "bitable:app:readonly", "token_types": ["user"]},
+                            {"scope": "wiki:wiki:readonly", "token_types": ["user"]},
+                            {"scope": "docx:document", "token_types": ["user"]},
+                            {"scope": "docs:doc:readonly", "token_types": ["user"]},
+                            {"scope": "sheets:spreadsheet:readonly", "token_types": ["user", "tenant"]},
+                            {"scope": "drive:drive:readonly", "token_types": ["user"]},
+                            {"scope": "drive:drive.search:readonly", "token_types": ["user"]},
+                            {"scope": "calendar:calendar:readonly", "token_types": ["user"]},
+                            {"scope": "im:chat:readonly", "token_types": ["user"]},
+                            {"scope": "im:message.group_msg", "token_types": ["tenant"]}
+                          ]
+                        }
+                      }
+                    }
+                    """);
         });
 
         // 5. Cloud Docs Search
@@ -327,11 +351,14 @@ class FeishuBitableZeroAppAuthTest {
         String flowId = String.valueOf(start.get("flowId"));
         assertNotNull(flowId);
         assertEquals("STAR-2026", start.get("userCode"));
-        // 验证先尝试含 bitable:app，被拒绝后自动降级命中星Claw多文档只读全家桶
-        assertEquals(2, deviceScopesTried.size());
-        assertTrue(deviceScopesTried.get(0).contains("bitable:app "));
-        assertTrue(deviceScopesTried.get(1).contains("bitable:app:readonly"));
-        assertTrue(deviceScopesTried.get(1).contains("docx:document"));
+        // 验证与星Claw一致：自动从 /open-apis/application/v6/applications/{appId} 拉取该应用全部已开通 user 权限（自动过滤纯 tenant 权限），一次命中
+        assertEquals(Boolean.TRUE, start.get("discoveredFromApp"));
+        assertEquals(9, ((Number) start.get("requestedScopeCount")).intValue());
+        assertEquals(1, deviceScopesTried.size());
+        assertTrue(deviceScopesTried.get(0).contains("bitable:app:readonly"));
+        assertTrue(deviceScopesTried.get(0).contains("calendar:calendar:readonly"));
+        assertTrue(deviceScopesTried.get(0).contains("im:chat:readonly"));
+        assertFalse(deviceScopesTried.get(0).contains("im:message.group_msg"));
         assertNotNull(start.get("scopeFallbackNote"));
 
         // Poll 1: authorization_pending
