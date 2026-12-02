@@ -71,6 +71,8 @@ public class EnterpriseConnectorService {
     private final byte[] appTokenSigningKey;
     @org.springframework.beans.factory.annotation.Value("${zhiye.connectors.allow-loopback-for-test:false}")
     private boolean allowLoopbackForTest;
+    @org.springframework.beans.factory.annotation.Value("${zhiye.feishu.oauth.api-base:https://open.feishu.cn}")
+    private String defaultFeishuApiBase;
 
     public EnterpriseConnectorService(JdbcClient jdbc, ServiceCrypto crypto) {
         this.jdbc = jdbc;
@@ -122,12 +124,10 @@ public class EnterpriseConnectorService {
         return parts[1];
     }
 
-    /** 将工作空间可用企业连接器清单（完全脱敏，无密钥）写入 .zhiye/connectors.json 供编码智能体查阅。 */
+    /** 将工作空间可用企业连接器清单（完全脱敏，无密钥，含应用专属单表白名单）写入 .zhiye/connectors.json 供编码智能体查阅。 */
     public void writeConnectorsCatalogForAgent(java.nio.file.Path agentDir, String ws) {
         try {
-            List<Map<String, Object>> enabled = list(ws).stream()
-                    .filter(c -> Boolean.TRUE.equals(c.get("enabled")))
-                    .toList();
+            List<Map<String, Object>> enabled = listEnabledIncludingInternalForWorkspace(ws);
             java.nio.file.Files.createDirectories(agentDir);
             java.nio.file.Files.writeString(agentDir.resolve("connectors.json"),
                     Json.write(Map.of("connectors", enabled)), StandardCharsets.UTF_8);
@@ -138,9 +138,7 @@ public class EnterpriseConnectorService {
 
     /** 为编码智能体提示词生成简洁清晰的「平台已托管企业连接器与调用方式」段落，确保 AI 直接调用真连接器而非瞎写 fetch。 */
     public String promptGuideForAgent(String ws, boolean isService, boolean cloudEnabled) {
-        List<Map<String, Object>> enabled = list(ws).stream()
-                .filter(c -> Boolean.TRUE.equals(c.get("enabled")))
-                .toList();
+        List<Map<String, Object>> enabled = listEnabledIncludingInternalForWorkspace(ws);
         if (enabled.isEmpty()) return "";
         StringBuilder sb = new StringBuilder("\n\n## 平台已托管企业连接器（免密直连，严禁在源码硬编码飞书密钥或前端直连 open.feishu.cn）\n");
         sb.append("当前可用连接器清单：\n");
@@ -220,6 +218,17 @@ public class EnterpriseConnectorService {
         return list(ws).stream().filter(c -> Boolean.TRUE.equals(c.get("enabled"))).toList();
     }
 
+    /** 含应用专属隐藏单表白名单（appBoundOnly=true）的全部启用连接器，供编码智能体、幂等绑定与应用运行态使用。 */
+    public List<Map<String, Object>> listEnabledIncludingInternalForWorkspace(String ws) {
+        if (ws == null || ws.isBlank()) return List.of();
+        return jdbc.sql("""
+                select * from enterprise_connector
+                 where enabled = true and (workspace_id is null or workspace_id = ?)
+                 order by (workspace_id is null) desc, updated_at desc
+                """).param(ws)
+                .query((rs, i) -> toView(mapRow(rs))).list();
+    }
+
     /** 供对话助手查阅的脱敏飞书连接器目录（严禁暴露 Webhook、AppSecret 等密钥）。 */
     public String formatCatalogTextForWorkspace(String ws) {
         List<Map<String, Object>> enabled = listEnabledForWorkspace(ws);
@@ -289,10 +298,12 @@ public class EnterpriseConnectorService {
         return sb.toString();
     }
 
+    /** 生态页与生态选择器展示的连接器列表（自动隐藏个人授权建应用生成的内部单表白名单，保持用户生态列表清爽）。 */
     public List<Map<String, Object>> list(String ws) {
         return jdbc.sql("""
                 select * from enterprise_connector
-                 where workspace_id is null or workspace_id = ?
+                 where (workspace_id is null or workspace_id = ?)
+                   and coalesce((config_json->>'appBoundOnly')::boolean, false) = false
                  order by (workspace_id is null) desc, updated_at desc
                 """).param(ws == null ? "" : ws)
                 .query((rs, i) -> toView(mapRow(rs))).list();
@@ -697,7 +708,7 @@ public class EnterpriseConnectorService {
     }
 
     public static String bitableAuthLabel(String authMode) {
-        return AUTH_USER_OAUTH.equals(normalizeBitableAuthMode(authMode)) ? "个人飞书授权" : "应用身份";
+        return AUTH_USER_OAUTH.equals(normalizeBitableAuthMode(authMode)) ? "个人身份授权" : "应用身份授权";
     }
 
     @FunctionalInterface
@@ -1616,9 +1627,9 @@ public class EnterpriseConnectorService {
         }
     }
 
-    private static String apiBaseOf(ConnectorRow conn) {
-        String base = conn.config().path("apiBase").asText("https://open.feishu.cn").trim();
-        if (base.isEmpty()) base = "https://open.feishu.cn";
+    private String apiBaseOf(ConnectorRow conn) {
+        String base = conn.config().path("apiBase").asText("").trim();
+        if (base.isEmpty()) base = (defaultFeishuApiBase == null || defaultFeishuApiBase.isBlank()) ? "https://open.feishu.cn" : defaultFeishuApiBase.trim();
         return base.replaceAll("/+$", "");
     }
 
@@ -1667,6 +1678,7 @@ public class EnterpriseConnectorService {
             String authMode = normalizeBitableAuthMode(cfg.path("authMode").asText(""));
             m.put("authMode", authMode);
             m.put("authLabel", bitableAuthLabel(authMode));
+            m.put("appBoundOnly", cfg.path("appBoundOnly").asBoolean(false));
             if (AUTH_USER_OAUTH.equals(authMode) && feishuOAuth != null) {
                 m.put("oauthReady", feishuOAuth.isWorkspaceAuthorized(r.workspaceId()));
                 m.put("writable", feishuOAuth.canWorkspaceWriteBitable(r.workspaceId()));

@@ -360,8 +360,8 @@ public class FeishuUserDocsService {
         String wikiToken = extractGroup(WIKI_RE, bitableUrl);
         String displayName = firstNonBlank(nameHint, tableName, "飞书多维表格 · " + appToken);
 
-        // 幂等复用：如果当前工作区已存在指向同一 (appToken/wikiToken, tableId) 的多维表格连接器，直接复用避免重复建卡
-        for (Map<String, Object> existing : connectors.listEnabledForWorkspace(ws)) {
+        // 幂等复用：检查当前工作区全部启用连接器（含应用专属隐藏单表白名单），指向同一 (appToken/wikiToken, tableId) 直接复用
+        for (Map<String, Object> existing : connectors.listEnabledIncludingInternalForWorkspace(ws)) {
             if (!"feishu_bitable".equals(String.valueOf(existing.get("kind")))) continue;
             if (!ws.equals(existing.get("workspaceId"))) continue;
             JsonNode cfg = existing.get("config") instanceof JsonNode jn ? jn : Json.M.valueToTree(existing.get("config"));
@@ -389,6 +389,7 @@ public class FeishuUserDocsService {
         req.put("kind", "feishu_bitable");
         ObjectNode cfg = req.putObject("config");
         cfg.put("authMode", EnterpriseConnectorService.AUTH_USER_OAUTH);
+        cfg.put("appBoundOnly", true);
         cfg.put("appToken", appToken);
         cfg.put("bitableAppToken", appToken);
         if (!wikiToken.isEmpty()) cfg.put("wikiToken", wikiToken);

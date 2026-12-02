@@ -10,7 +10,7 @@ import type { DataSourceInfo } from '../api/types';
 
 export interface EcosystemItem {
   id: string;
-  category: 'feishu_bot' | 'feishu_bitable' | 'mcp';
+  category: 'feishu_bot' | 'feishu_bitable' | 'feishu_oauth' | 'mcp';
   name: string;
   subtitle?: string;
 }
@@ -26,6 +26,9 @@ export interface EcosystemPrefillState {
 export function appendEcosystemContext(prompt: string, items: EcosystemItem[]): string {
   if (!items.length) return prompt;
   const lines = items.map((it) => {
+    if (it.category === 'feishu_oauth') {
+      return `- 飞书个人授权「${it.name}」（authId: \`${it.id}\`）：已启用当前工作区个人身份授权（feishu_oauth），请直接调用 \`feishu_search\` 按名检索或 \`feishu_read_doc\` 直读用户的飞书多维表格、知识库、云文档与电子表格；要把多维表格做成应用前务必调用 \`feishu_bind_bitable\` 锁定目标单表白名单防越权`;
+    }
     if (it.category === 'feishu_bitable') {
       return `- 飞书多维表格「${it.name}」（connectorId: \`${it.id}\`）：对话中可直接调用 \`bitable_list\` 实时查询真实字段与最新记录（需新增记录时调 \`bitable_create\`）；搭建看板或应用时先用 \`inspect_bitable\` 探测真实表头，普通网页直接用 \`window.zhiye.bitable.list('${it.id}')\` 免后端安全读取（云函数用 ctx.bitable，全栈后端用 ZHIYE_CONNECTOR_API/bitable）`;
     }
@@ -49,6 +52,11 @@ export function parseEcosystemContext(raw: string): { text: string; items: Ecosy
   for (const line of m[1].split('\n')) {
     const trimmed = line.trim();
     if (!trimmed.startsWith('-')) continue;
+    const oauthM = /飞书个人授权「([^」]+)」[（(]authId:\s*`?([^`)）]+)`?[）)]/.exec(trimmed);
+    if (oauthM) {
+      items.push({ id: oauthM[2].trim(), category: 'feishu_oauth', name: oauthM[1].trim() });
+      continue;
+    }
     const mcpM = /MCP「([^」]+)」[（(]serverKey:\s*`?([^`)）]+)`?[）)]/.exec(trimmed);
     if (mcpM) {
       items.push({ id: mcpM[2].trim(), category: 'mcp', name: mcpM[1].trim() });
@@ -73,7 +81,14 @@ export function MessageEcosystemBadges({ items }: { items: EcosystemItem[] }) {
   return (
     <span className="msg-skills msg-eco-chips" aria-label="已选企业生态">
       {items.map((it) => {
-        const prefix = it.category === 'mcp' ? 'MCP' : it.category === 'feishu_bitable' ? '多维表格' : '飞书机器人';
+        const prefix =
+          it.category === 'mcp'
+            ? 'MCP'
+            : it.category === 'feishu_oauth'
+              ? '个人飞书'
+              : it.category === 'feishu_bitable'
+                ? '多维表格'
+                : '飞书机器人';
         return (
           <span
             key={`${it.category}:${it.id}`}
@@ -81,7 +96,7 @@ export function MessageEcosystemBadges({ items }: { items: EcosystemItem[] }) {
             title={`${prefix} · ${it.name}（${it.id}）`}
           >
             <Icon name={it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe'} />
-            {prefix} · {it.name}
+            {it.category === 'feishu_oauth' ? it.name : `${prefix} · ${it.name}`}
           </span>
         );
       })}
@@ -162,7 +177,14 @@ export function ComposerCapabilityTray({
     entries.push({
       key: `eco:${it.category}:${it.id}`,
       kind: it.category === 'mcp' ? 'mcp' : 'feishu',
-      tag: it.category === 'mcp' ? 'MCP' : it.category === 'feishu_bitable' ? '多维表格' : '飞书',
+      tag:
+        it.category === 'mcp'
+          ? 'MCP'
+          : it.category === 'feishu_oauth'
+            ? '个人飞书'
+            : it.category === 'feishu_bitable'
+              ? '多维表格'
+              : '飞书',
       label: it.name,
       icon: it.category === 'feishu_bitable' ? 'database' : it.category === 'mcp' ? 'spark' : 'globe',
       onRemove: () => onRemoveEcosystem(it.id),
@@ -392,11 +414,19 @@ export function EcosystemPickerModal({
 
   const selectedIds = new Set(selected.map((x) => x.id));
   const pickedSrcSet = new Set(pickedSourceIds ?? []);
+  const oauthSt = feishuOAuthQ.data;
+  const oauthConnected = Boolean(oauthSt?.connected);
+  const oauthName = `个人飞书 · ${oauthSt?.name || '已授权账号'}`;
+  const showPersonalFeishu =
+    oauthConnected &&
+    (cat === 'all' || cat === 'feishu') &&
+    (!kw || `${oauthName} 个人身份授权 飞书 文档 多维表格 知识库 云文档 检索`.toLowerCase().includes(kw));
+  const feishuTotalCount = allConnectors.length + (oauthConnected ? 1 : 0);
   const effectiveAssistantOn = Boolean(onToggleAssistant && assistantEnabled);
   const showAssistant = Boolean(onToggleAssistant) && cat === 'all' && (!kw || '应用 ai 助手 悬浮 副驾驶 图表 统计 研报 word pdf'.includes(kw));
-  const hasAnyList = connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
+  const hasAnyList = showPersonalFeishu || connectors.length > 0 || mcpServers.length > 0 || sources.length > 0;
   const totalPicked = (effectiveAssistantOn ? 1 : 0) + selected.length + pickedSrcSet.size;
-  const showTabs = [allConnectors.length > 0, allMcp.length > 0, allSources.length > 0].filter(Boolean).length >= 2;
+  const showTabs = [feishuTotalCount > 0, allMcp.length > 0, allSources.length > 0].filter(Boolean).length >= 2;
 
   const handleClearAll = () => {
     if (effectiveAssistantOn && onToggleAssistant) onToggleAssistant(false);
@@ -424,9 +454,9 @@ export function EcosystemPickerModal({
             <button type="button" className={`eco-pop-tab${cat === 'all' ? ' active' : ''}`} onClick={() => setCat('all')}>
               全部
             </button>
-            {allConnectors.length > 0 ? (
+            {feishuTotalCount > 0 ? (
               <button type="button" className={`eco-pop-tab${cat === 'feishu' ? ' active' : ''}`} onClick={() => setCat('feishu')}>
-                飞书 ({allConnectors.length})
+                飞书 ({feishuTotalCount})
               </button>
             ) : null}
             {allMcp.length > 0 ? (
@@ -492,35 +522,50 @@ export function EcosystemPickerModal({
       ) : null}
 
       <div className="eco-pop-body" role="listbox" aria-label="选用企业生态">
-        {feishuOAuthQ.data?.connected && (cat === 'all' || cat === 'feishu') ? (
-          <div className="eco-pop-feishu-tip">
-            <span className="eco-pop-feishu-dot" aria-hidden="true" />
-            <div>
-              <b>已开启个人飞书授权（{feishuOAuthQ.data.name || '飞书账号'}）</b>
-              <span>对话中可直接粘贴任意 /base/ /wiki/ /docx/ 链接或说文档名检索，无需逐表预登记</span>
-            </div>
-          </div>
-        ) : null}
-        {!hasAnyList && !showAssistant && !feishuOAuthQ.data?.connected && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
+        {!hasAnyList && !showAssistant && !connQ.isLoading && !mcpQ.isLoading && !sourcesQ.isLoading ? (
           <div className="eco-pop-empty">没有匹配的生态能力，点击右下角前往「生态」管理与添加。</div>
         ) : null}
 
-        {connectors.length > 0 ? (
+        {showPersonalFeishu || connectors.length > 0 ? (
           <>
             <div className="eco-pop-group">飞书与多维表格</div>
+            {showPersonalFeishu ? (() => {
+              const on = selectedIds.has('feishu_oauth');
+              const writable = Boolean(oauthSt?.canWriteBitable);
+              return (
+                <div
+                  key="feishu_oauth"
+                  role="option"
+                  aria-selected={on}
+                  className={`eco-pop-item${on ? ' is-on' : ''}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onToggle({ id: 'feishu_oauth', category: 'feishu_oauth', name: oauthName })}
+                >
+                  <div className="eco-pop-item-icon is-feishu">
+                    <Icon name="globe" />
+                  </div>
+                  <div className="eco-pop-item-copy">
+                    <div className="eco-pop-item-title">
+                      <span>{oauthName}</span>
+                      <span className="eco-pop-tag is-personal">个人身份</span>
+                    </div>
+                    <div className="eco-pop-item-desc">
+                      {writable
+                        ? '按名检索或直读飞书多维表格/知识库/云文档（可读写）'
+                        : '按名检索或直读飞书多维表格/知识库/云文档（只读）'}
+                    </div>
+                  </div>
+                  <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
+                </div>
+              );
+            })() : null}
             {connectors.map((c) => {
               const id = String(c.id ?? '');
               const name = String(c.name ?? id);
               const kind = String(c.kind ?? 'feishu_bot') === 'feishu_bitable' ? 'feishu_bitable' : 'feishu_bot';
-              const writable = c.writable !== false;
               const authMode = String(c.authMode ?? '');
               const on = selectedIds.has(id);
-              const bitableDesc =
-                authMode === 'user_oauth'
-                  ? writable
-                    ? '个人飞书授权 · 查字段/做看板/可读写'
-                    : '个人飞书授权（只读）· 查字段/统计/做看板'
-                  : '飞书多维表格 · 查字段/做看板/同步写入';
+              const isPersonal = kind === 'feishu_bitable' && authMode === 'user_oauth';
               return (
                 <div
                   key={id}
@@ -534,8 +579,19 @@ export function EcosystemPickerModal({
                     <Icon name={kind === 'feishu_bitable' ? 'database' : 'globe'} />
                   </div>
                   <div className="eco-pop-item-copy">
-                    <div className="eco-pop-item-title">{name}</div>
-                    <div className="eco-pop-item-desc">{kind === 'feishu_bitable' ? bitableDesc : '飞书群机器人 · 发通知/审批卡片'}</div>
+                    <div className="eco-pop-item-title">
+                      <span>{name}</span>
+                      {kind === 'feishu_bitable' ? (
+                        <span className={`eco-pop-tag ${isPersonal ? 'is-personal' : 'is-app'}`}>
+                          {isPersonal ? '个人身份' : '应用身份'}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="eco-pop-item-desc">
+                      {kind === 'feishu_bitable'
+                        ? '飞书多维表格 · 查字段/做看板/同步读写'
+                        : '飞书群机器人 · 发通知/审批卡片'}
+                    </div>
                   </div>
                   <span role="switch" aria-checked={on} className={`eco-switch is-sm${on ? ' on' : ''}`} />
                 </div>

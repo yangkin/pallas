@@ -3,6 +3,7 @@ package com.tcl.csot.zhiye.service.connector;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.tcl.csot.zhiye.exception.ApiException;
+import com.tcl.csot.zhiye.service.chat.AskService;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.workspace.WorkspaceService;
 import com.tcl.csot.zhiye.util.Ids;
@@ -415,9 +416,38 @@ class FeishuBitableZeroAppAuthTest {
         assertFalse(boundConnId.isBlank());
         assertEquals(Boolean.FALSE, bind1.get("writable"));
 
+        // 自动固化的应用专属单表白名单默认隐藏（appBoundOnly=true），绝不污染「生态管理」列表，但对 Agent 与运行态完全生效！
+        assertTrue(connectors.list(wsA).stream().noneMatch(c -> boundConnId.equals(c.get("id"))),
+                "应用专属单表白名单不应出现在生态管理列表中");
+        assertTrue(connectors.listEnabledIncludingInternalForWorkspace(wsA).stream().anyMatch(c -> boundConnId.equals(c.get("id"))));
+        assertTrue(connectors.promptGuideForAgent(wsA, false, false).contains(boundConnId));
+
         Map<String, Object> bind2 = userDocs.bindBitableForApp(wsA, "https://tcl-csot.feishu.cn/base/bascnAllowed1?table=tblMain", "重复名", "");
         assertEquals(Boolean.TRUE, bind2.get("alreadyExisted"));
         assertEquals(boundConnId, bind2.get("connectorId"));
+    }
+
+    @Test
+    void feishuUserDocsActivationRequiresExplicitToggleOrPastedFeishuLink() {
+        // 普通无关提问不应盲目开启个人飞书读文档工具
+        assertFalse(AskService.shouldEnableFeishuUserDocs("帮我写一个极简番茄钟倒计时网页", List.of(), null));
+        assertFalse(AskService.shouldEnableFeishuUserDocs("总结一下刚才的问题", List.of(Json.read("{\"role\":\"user\",\"content\":\"做一个备忘录\"}")), null));
+
+        // 1. 创造/工作台「生态」弹框显式开启个人飞书开关 -> 开启
+        String withToggle = "帮我找一下 Q4 项目进度表\n\n【已选企业生态能力】\n- 飞书个人授权「个人飞书 · 张工」（authId: `feishu_oauth`）：已启用当前工作区个人身份授权（feishu_oauth）";
+        assertTrue(AskService.shouldEnableFeishuUserDocs(withToggle, List.of(), null));
+
+        // 历史轮次曾开启个人飞书 -> 后续追问保持开启
+        assertTrue(AskService.shouldEnableFeishuUserDocs(
+                "把第一张表做成看板",
+                List.of(Json.read("{\"role\":\"user\",\"content\":" + Json.write(withToggle) + "}")),
+                null));
+
+        // 2. 忘记开开关，但直接粘贴了飞书 /base/ /wiki/ /docx/ /sheets/ 链接 -> 自动兜底开启
+        assertTrue(AskService.shouldEnableFeishuUserDocs("帮我读下这个表 https://tcl-csot.feishu.cn/base/bascn123?table=tbl1", List.of(), null));
+        assertTrue(AskService.shouldEnableFeishuUserDocs("分析这份知识库 https://tcl-csot.feishu.cn/wiki/WikiNode99", List.of(), null));
+        assertTrue(AskService.shouldEnableFeishuUserDocs("总结 https://tcl-csot.feishu.cn/docx/DocxSop01 里的要点", List.of(), null));
+        assertTrue(AskService.shouldEnableFeishuUserDocs("读表格 https://acme.larksuite.com/sheets/Sh123", List.of(), null));
     }
 
     @Test

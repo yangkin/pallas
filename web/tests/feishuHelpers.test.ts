@@ -35,26 +35,26 @@ test('replaces or appends tableId in Bitable URL cleanly', () => {
   );
 });
 
-test('produces accurate auth badges for user_oauth and tenant_app with fallback', () => {
+test('produces unmistakable auth badges for personal auth vs app auth', () => {
   assert.equal(
     bitableAuthBadge({ authMode: 'user_oauth', oauthReady: true, writable: false }).label,
-    '个人飞书授权 · 只读',
+    '个人身份授权 · 只读',
   );
   assert.equal(
     bitableAuthBadge({ authMode: 'user_oauth', oauthReady: true, writable: true }).label,
-    '个人飞书授权 · 可读写',
+    '个人身份授权 · 可读写',
   );
   assert.equal(
     bitableAuthBadge({ authMode: 'user_oauth', oauthReady: false }).tone,
     'amber',
   );
   assert.equal(
-    bitableAuthBadge({ authMode: 'tenant_app', config: { fallbackToUserOAuth: true } }).label,
-    '应用身份 · 无权自动回退个人',
+    bitableAuthBadge({ authMode: 'tenant_app' }).label,
+    '应用身份授权',
   );
   assert.equal(
-    bitableAuthBadge({ authMode: 'tenant_app', config: { useWorkspaceApp: true } }).label,
-    '应用身份（复用星Claw应用）',
+    bitableAuthBadge({ authMode: 'tenant_app' }).tone,
+    'blue',
   );
 });
 
@@ -87,7 +87,7 @@ test('validates Bitable draft rules for user_oauth and tenant_app', () => {
     isEdit: false,
     hasExistingSecrets: false,
   });
-  assert.ok(err1 && err1.includes('个人飞书授权'));
+  assert.ok(err1 && err1.includes('个人身份授权'));
 
   assert.equal(
     validateBitableDraft({
@@ -122,14 +122,14 @@ test('validates Bitable draft rules for user_oauth and tenant_app', () => {
   );
 });
 
-test('formats test summary including fields and fallback hint', () => {
+test('formats test summary including fields and identity label', () => {
   const text = formatBitableTestSummary({
     total: 18,
     fieldNames: ['工单号', '产线', '良率', '状态', '责任人'],
-    authModeUsed: 'user_oauth',
-    fallbackUsed: true,
+    authModeUsed: 'tenant_app',
+    fallbackUsed: false,
   });
   assert.ok(text.includes('共 18 条记录'));
   assert.ok(text.includes('表头：工单号、产线、良率、状态 等 5 列'));
-  assert.ok(text.includes('应用无权限已自动回退个人飞书授权'));
+  assert.ok(text.includes('应用身份授权'));
 });

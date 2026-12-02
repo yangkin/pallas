@@ -382,12 +382,43 @@ public class AskService {
         return c;
     }
 
+    private static final java.util.regex.Pattern FEISHU_DOC_LINK = java.util.regex.Pattern.compile(
+            "(?i)(?:feishu\\.cn|larksuite\\.com)/(?:base|wiki|docx|docs|sheets)/[A-Za-z0-9_-]+");
+
+    /**
+     * 个人飞书授权按需激活策略：
+     * 1. 用户在创造/工作台「生态」弹框显式开启了「个人飞书」开关（消息或历史含 feishu_oauth 标记）；
+     * 2. 防呆兜底：用户未开开关但直接粘贴了 feishu.cn 文档/多维表格链接，自动启用直读。
+     */
+    public static boolean shouldEnableFeishuUserDocs(String content, List<JsonNode> history, String extraPrompt) {
+        if (matchesFeishuTrigger(content) || matchesFeishuTrigger(extraPrompt)) return true;
+        if (history != null) {
+            for (JsonNode h : history) {
+                if (h == null) continue;
+                if (matchesFeishuTrigger(h.path("content").asText(""))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesFeishuTrigger(String text) {
+        if (text == null || text.isBlank()) return false;
+        if (FEISHU_DOC_LINK.matcher(text).find()) return true;
+        return text.contains("feishu_oauth")
+                || text.contains("飞书个人授权「")
+                || text.contains("个人身份授权（feishu_oauth）");
+    }
+
     /** system（产品知识 + 技能/应用上下文）+ 归一化多轮历史 + 本轮问题 */
     private ArrayNode baseMessages(String ws, String content, List<String> skillAppIds, String appId,
                                    java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext) {
         boolean conversation = appId == null || appId.isBlank();
+        boolean enablePersonalFeishu = feishuUserDocs != null
+                && feishuUserDocs.isAuthorized(ws)
+                && shouldEnableFeishuUserDocs(content, history, null);
         // 静态内容前置（SYSTEM + 规则 + 内置技能目录），最大化上游前缀 KV Cache 命中率
-        String context = builtinContext() + mcpContext(ws) + sourceCatalogContext(ws) + connectorCatalogContext(ws)
+        String context = builtinContext() + mcpContext(ws) + sourceCatalogContext(ws)
+                + connectorCatalogContext(ws, enablePersonalFeishu)
                 + skillContext(ws, skillAppIds) + appContext(ws, appId) + (sourceContext == null ? "" : sourceContext);
         boolean explicitBackend = conversation && com.tcl.csot.zhiye.service.app.Catalog.shouldForceFullstack(content);
         if (conversation) {
@@ -569,7 +600,9 @@ public class AskService {
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
         boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
         boolean hasConnectors = enterpriseConnectors != null && !enterpriseConnectors.listEnabledForWorkspace(ws).isEmpty();
-        boolean hasFeishuUserDocs = feishuUserDocs != null && feishuUserDocs.isAuthorized(ws);
+        boolean hasFeishuUserDocs = feishuUserDocs != null
+                && feishuUserDocs.isAuthorized(ws)
+                && shouldEnableFeishuUserDocs(content, history, null);
         com.tcl.csot.zhiye.service.llm.LlmRoute route;
         try {
             route = router.forWorkspace(ws, modelRef == null ? com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO : modelRef, billingType);
@@ -1044,8 +1077,8 @@ public class AskService {
         }
     }
 
-    /** 工作空间可用飞书多维表格与机器人目录 + 个人飞书授权自由读文档引导 */
-    String connectorCatalogContext(String ws) {
+    /** 工作空间可用飞书连接器目录 + 按需激活的个人飞书授权引导 */
+    String connectorCatalogContext(String ws, boolean includeFeishuUserDocs) {
         StringBuilder sb = new StringBuilder();
         if (enterpriseConnectors != null) {
             try {
@@ -1054,7 +1087,7 @@ public class AskService {
                 log.warn("读取企业连接器目录失败：{}", e.getMessage());
             }
         }
-        if (feishuUserDocs != null) {
+        if (includeFeishuUserDocs && feishuUserDocs != null) {
             try {
                 sb.append(feishuUserDocs.promptGuideForChat(ws));
             } catch (Exception e) {
@@ -1797,15 +1830,17 @@ public class AskService {
         if (!mcpCtx.isBlank()) ctx.append(mcpCtx).append('\n');
         String srcCtx = sourceCatalogContext(ws);
         if (!srcCtx.isBlank()) ctx.append(srcCtx).append('\n');
-        String connCtx = connectorCatalogContext(ws);
+        boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
+        boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
+        boolean hasConnectors = enterpriseConnectors != null && !enterpriseConnectors.listEnabledForWorkspace(ws).isEmpty();
+        boolean hasFeishuUserDocs = feishuUserDocs != null
+                && feishuUserDocs.isAuthorized(ws)
+                && shouldEnableFeishuUserDocs(c, history, app.prompt());
+        String connCtx = connectorCatalogContext(ws, hasFeishuUserDocs);
         if (!connCtx.isBlank()) ctx.append(connCtx).append('\n');
         ctx.append("\n【当前创造计划全文】\n");
         ctx.append(app.planDoc() == null || app.planDoc().isBlank() ? "（当前计划为空）" : cap(app.planDoc(), 12000));
 
-        boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
-        boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
-        boolean hasConnectors = enterpriseConnectors != null && !enterpriseConnectors.listEnabledForWorkspace(ws).isEmpty();
-        boolean hasFeishuUserDocs = feishuUserDocs != null && feishuUserDocs.isAuthorized(ws);
         ArrayNode msgs = Json.M.createArrayNode();
         String sys = PLAN_CHAT_SYSTEM + (app.isSkill() ? "" : "\n" + com.tcl.csot.zhiye.constants.Capabilities.PLAN) + ctx;
         msgs.addObject().put("role", "system").put("content", sys);

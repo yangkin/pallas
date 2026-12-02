@@ -120,31 +120,23 @@ export function bitableAuthBadge(connector: Record<string, unknown>): {
   if (authMode === 'user_oauth') {
     if (connector.oauthReady === false) {
       return {
-        label: '个人授权已失效 · 需重授',
+        label: '个人身份授权 · 需重授',
         tone: 'amber',
-        title: '工作区个人飞书授权已过期或已解除，请在顶部重新授权',
+        title: '工作区个人飞书授权已过期或已解除，请重新授权',
       };
     }
     return {
-      label: writable ? '个人飞书授权 · 可读写' : '个人飞书授权 · 只读',
+      label: writable ? '个人身份授权 · 可读写' : '个人身份授权 · 只读',
       tone: 'green',
       title: writable
         ? '使用工作区个人飞书身份读写，免逐表添加文档应用'
         : '当前个人飞书授权为只读（如星Claw默认 bitable:app:readonly），适合查询、统计与看板',
     };
   }
-  const fallback = Boolean(cfg.fallbackToUserOAuth);
-  if (fallback) {
-    return {
-      label: '应用身份 · 无权自动回退个人',
-      tone: 'blue',
-      title: '优先使用应用身份，若该表未添加文档应用返回 403 则自动回退个人飞书授权',
-    };
-  }
   return {
-    label: cfg.useWorkspaceApp ? '应用身份（复用星Claw应用）' : '应用身份',
+    label: '应用身份授权',
     tone: 'blue',
-    title: '使用飞书应用 tenant_access_token 访问，需将该应用添加为目标表格的文档应用',
+    title: '使用飞书应用凭证（tenant_access_token）访问，无需个人授权',
   };
 }
 
@@ -185,24 +177,24 @@ export function validateBitableDraft(input: BitableDraftValidationInput): string
   }
   if (input.authMode === 'user_oauth') {
     if (!input.oauthConnected) {
-      return '当前工作区尚未完成个人飞书授权，请先点击「连接个人飞书」完成授权，或切换为「应用身份」';
+      return '当前工作区尚未完成个人身份授权，请先在「飞书授权 → 个人身份授权」中完成授权';
     }
     return null;
   }
   if (input.useWorkspaceApp) {
     if (!input.hasWorkspaceApp) {
-      return '当前工作区尚未保存飞书应用，请先在顶部配置星Claw/自建应用，或关闭复用后手动填写 App ID 与 App Secret';
+      return '当前工作区尚未保存飞书应用，请填写飞书 App ID 与 App Secret';
     }
     return null;
   }
-  if (!input.appId.trim()) return '请填写飞书应用的 App ID（或开启「复用工作区已保存应用」）';
+  if (!input.appId.trim()) return '请填写飞书应用的 App ID';
   if (!input.appSecret.trim() && !(input.isEdit && input.hasExistingSecrets)) {
     return '请填写飞书应用的 App Secret';
   }
   return null;
 }
 
-/** 整理多维表格连通测试结果文案，包含记录条数、表头列名与自动回退提示。 */
+/** 整理多维表格连通测试结果文案，包含记录条数、表头列名与身份提示。 */
 export function formatBitableTestSummary(res: Record<string, unknown> | null | undefined): string {
   if (!res) return '连通正常，已连接飞书开放平台';
   const total = typeof res.total === 'number' ? res.total : undefined;
@@ -217,9 +209,11 @@ export function formatBitableTestSummary(res: Record<string, unknown> | null | u
     parts.push(`表头：${preview}`);
   }
   if (fallbackUsed) {
-    parts.push('应用无权限已自动回退个人飞书授权');
+    parts.push('个人身份授权');
   } else if (authUsed === 'user_oauth') {
-    parts.push('个人飞书授权');
+    parts.push('个人身份授权');
+  } else if (authUsed === 'tenant_app') {
+    parts.push('应用身份授权');
   }
   return parts.join(' · ');
 }
