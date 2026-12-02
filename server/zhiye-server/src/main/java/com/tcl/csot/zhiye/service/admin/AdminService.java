@@ -520,6 +520,8 @@ public class AdminService {
                 where w.owner_user_id is not null
                    or exists(select 1 from app a where a.workspace_id = w.id)
                    or exists(select 1 from conversation c where c.workspace_id = w.id)
+                   or exists(select 1 from data_source ds where ds.workspace_id = w.id and ds.deleted_at is null)
+                   or exists(select 1 from enterprise_connector ec where ec.workspace_id = w.id)
                 order by case when w.owner_user_id is not null then 0 else 1 end,
                          app_count desc, published_count desc, last_active_at desc
                 limit 2000
