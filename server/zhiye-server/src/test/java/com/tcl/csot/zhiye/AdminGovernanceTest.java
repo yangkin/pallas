@@ -419,4 +419,92 @@ class AdminGovernanceTest extends IntegrationTest {
             jdbc.sql("delete from sandbox_instance where sandbox_id in (?, ?)").params(sbxId, sbxGhostId).update();
         }
     }
+
+    @Test
+    void transferAndHandoverHandleAgwExternalCollisionAndAllAppResourcesCleanly() {
+        Client c = client();
+        JsonNode app = c.createApp("转移完整性与AGW冲突测试应用");
+        String appId = app.path("id").asText();
+        String fromWs = c.ok(c.get("/api/workspace")).path("id").asText();
+
+        // 创建接收方工作空间（模拟两名员工都从 AGW 导入了同一个 external_id=48212 的数据源，但本地 key 不同）
+        String toWs = Ids.newId("ws");
+        jdbc.sql("insert into workspace (id, token_hash) values (?, ?)").params(toWs, Ids.sha256(toWs)).update();
+
+        String srcAgwFrom = Ids.newId("src");
+        String srcAgwTo = Ids.newId("src");
+        String srcExclFrom = Ids.newId("src");
+        String srcSharedFrom = Ids.newId("src");
+        jdbc.sql("""
+                insert into data_source (id, workspace_id, key, name, method, url, auth_type, provider, external_id)
+                values (?, ?, 'inv_a', '存货库龄(A)', 'POST', 'https://api.example.com/48212', 'none', 'agw', '48212'),
+                       (?, ?, 'inv_b', '存货库龄(B)', 'POST', 'https://api.example.com/48212', 'none', 'agw', '48212'),
+                       (?, ?, 'excl_only', '独占私源', 'GET', 'https://api.example.com/excl', 'none', 'manual', null),
+                       (?, ?, 'shared_src', '原空间共享源', 'GET', 'https://api.example.com/shared', 'none', 'manual', null)
+                """).params(srcAgwFrom, fromWs, srcAgwTo, toWs, srcExclFrom, fromWs, srcSharedFrom, fromWs).update();
+
+        JsonNode siblingApp = c.createApp("原空间同源兄弟应用");
+        String siblingAppId = siblingApp.path("id").asText();
+        jdbc.sql("insert into app_data_source (app_id, source_id) values (?, ?), (?, ?), (?, ?), (?, ?)")
+                .params(appId, srcAgwFrom, appId, srcExclFrom, appId, srcSharedFrom, siblingAppId, srcSharedFrom).update();
+
+        // 构造该应用的所有附属记录：app_git_repo、app_live_workspace、app_trigger、app_checkpoint、script_run、app_assistant
+        String presetFrom = Ids.newId("ast");
+        String privConnFrom = Ids.newId("conn");
+        String trigId = Ids.newId("trg");
+        String cpId = Ids.newId("cp");
+        String runId = Ids.newId("sr");
+        jdbc.sql("insert into workspace_assistant_preset (id, workspace_id, name) values (?, ?, '原空间私有预设')")
+                .params(presetFrom, fromWs).update();
+        jdbc.sql("insert into enterprise_connector (id, workspace_id, name, kind, mode) values (?, ?, '原空间私有机', 'feishu_bot', 'sandbox')")
+                .params(privConnFrom, fromWs).update();
+        jdbc.sql("""
+                insert into app_assistant (app_id, enabled, preset_id, name, feishu_connector_id)
+                values (?, true, ?, '库龄分析助手', ?)
+                """).params(appId, presetFrom, privConnFrom).update();
+        jdbc.sql("insert into app_git_repo (app_id, workspace_id, provider, repo_url) values (?, ?, 'gitlab', 'https://git.local/a.git')")
+                .params(appId, fromWs).update();
+        jdbc.sql("insert into app_live_workspace (app_id, workspace_id, workspace_dir) values (?, ?, '/tmp/live-a')")
+                .params(appId, fromWs).update();
+        jdbc.sql("insert into app_trigger (id, app_id, workspace_id, name, kind, action_type) values (?, ?, ?, '每日汇总', 'cron', 'feishu_card')")
+                .params(trigId, appId, fromWs).update();
+        jdbc.sql("insert into app_checkpoint (id, app_id, workspace_id, title, git_commit, tree_id) values (?, ?, ?, 'cp1', 'abc', 't1')")
+                .params(cpId, appId, fromWs).update();
+        jdbc.sql("insert into script_run (id, app_id, workspace_id, entry_file, runtime) values (?, ?, ?, 'main.py', 'python')")
+                .params(runId, appId, fromWs).update();
+
+        // 1. 执行单应用转移：不应因 data_source_external_uq(48212) 撞车 500！
+        JsonNode transferred = c.ok(c.send("POST", "/api/admin/apps/" + appId + "/transfer",
+                Map.of("targetWorkspaceId", toWs, "includeConversation", true, "includeDataSources", true, "note", "冲突与完整性回归"), ADMIN_HEADERS));
+        assertThat(transferred.path("transferred").asBoolean()).isTrue();
+        assertThat(transferred.path("unboundDataSources").toString()).contains("shared_src").doesNotContain("inv_a");
+
+        // 校验 AGW 48212 已平滑改绑到接收方 toWs 的 srcAgwTo，独占源随应用迁走，共享源严格解绑
+        List<String> boundIds = jdbc.sql("select source_id from app_data_source where app_id = ?").param(appId).query(String.class).list();
+        assertThat(boundIds).containsExactlyInAnyOrder(srcAgwTo, srcExclFrom);
+        assertThat(jdbc.sql("select workspace_id from data_source where id = ?").param(srcExclFrom).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from data_source where id = ?").param(srcAgwFrom).query(String.class).single()).isEqualTo(fromWs);
+
+        // 校验全部附属表 workspace_id 同步迁至 toWs
+        assertThat(jdbc.sql("select workspace_id from app_git_repo where app_id = ?").param(appId).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from app_live_workspace where app_id = ?").param(appId).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from app_trigger where id = ?").param(trigId).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from app_checkpoint where id = ?").param(cpId).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from script_run where id = ?").param(runId).query(String.class).single()).isEqualTo(toWs);
+
+        // 校验 app_assistant 已剥离跨空间私有预设与私有飞书机器人引用，但保留助手开启态与名称
+        Map<String, Object> astRow = jdbc.sql("select enabled, preset_id, name, feishu_connector_id from app_assistant where app_id = ?")
+                .param(appId).query().singleRow();
+        assertThat(astRow.get("enabled")).isEqualTo(true);
+        assertThat(astRow.get("name")).isEqualTo("库龄分析助手");
+        assertThat(astRow.get("preset_id")).isNull();
+        assertThat(astRow.get("feishu_connector_id")).isNull();
+
+        // 2. 整空间离职交接：同样面对 AGW external_id=48212 冲突不报 500，且迁移私有预设/私有连接器/剩余应用
+        JsonNode handed = c.ok(c.send("POST", "/api/admin/workspaces/handover",
+                Map.of("fromWorkspaceId", fromWs, "toWorkspaceId", toWs, "includeConversations", true, "includeDataSources", true), ADMIN_HEADERS));
+        assertThat(handed.path("transferredAppsCount").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(jdbc.sql("select workspace_id from workspace_assistant_preset where id = ?").param(presetFrom).query(String.class).single()).isEqualTo(toWs);
+        assertThat(jdbc.sql("select workspace_id from enterprise_connector where id = ?").param(privConnFrom).query(String.class).single()).isEqualTo(toWs);
+    }
 }

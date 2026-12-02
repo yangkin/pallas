@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -20,12 +21,18 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 /**
  * 生产 K8s 单体后端运行时（zhiye.service-runtime.provider=k8s）：
  * 使用 Fabric8 KubernetesClient 编排 Kaniko 无特权构建 Job + Deployment + Service + Secret + PVC + NetworkPolicy，
  * 支持闲置自动缩容到 0（replicas=0）与按需唤醒（replicas=1 并等待 Ready）。
+ * <p>
+ * 职责隔离：
+ * - zhiye-api（控制面）：拥有可写 runtime 卷与构建 RBAC，负责首次构建、新版本预览构建、镜像恢复与资源变更；
+ * - zhiye-site（站点网关，readOnlyRootFilesystem=true + 最小权限 waker Role）：仅负责已有 Deployment 的状态查询与 0→1 原地唤醒，
+ *   绝不在只读节点执行 Kaniko 构建、写 k8s-builds 或调用无权限的 Secret/Pods 接口。
  */
 @Component
 @ConditionalOnProperty(name = "zhiye.service-runtime.provider", havingValue = "k8s")
@@ -35,23 +42,87 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
     private final KubernetesClient client;
     private final ServiceRuntimeProperties props;
     private final Path runtimeDir;
+    private final Environment springEnv;
+    private volatile Boolean siteOnlyOverride;
 
     @Autowired
-    public KubernetesServiceRuntimeProvider(KubernetesClient client, ServiceRuntimeProperties props, ZhiyeProperties zhiyeProps) {
+    public KubernetesServiceRuntimeProvider(KubernetesClient client, ServiceRuntimeProperties props,
+                                            ZhiyeProperties zhiyeProps,
+                                            @Autowired(required = false) Environment springEnv) {
         this.client = client;
         this.props = props;
         this.runtimeDir = zhiyeProps != null && zhiyeProps.runtimePath() != null ? zhiyeProps.runtimePath() : Path.of("runtime");
+        this.springEnv = springEnv;
+    }
+
+    public KubernetesServiceRuntimeProvider(KubernetesClient client, ServiceRuntimeProperties props, ZhiyeProperties zhiyeProps) {
+        this(client, props, zhiyeProps, null);
     }
 
     public KubernetesServiceRuntimeProvider(KubernetesClient client, ServiceRuntimeProperties props) {
-        this(client, props, null);
+        this(client, props, null, null);
+    }
+
+    /** 仅用于单元测试模拟只读 zhiye-site 进程角色。 */
+    void setSiteOnlyOverride(Boolean siteOnly) {
+        this.siteOnlyOverride = siteOnly;
+    }
+
+    /** 当前进程是否为只读站点网关节点（启用了 site Profile 且未启用 api Profile）。 */
+    public boolean isSiteOnlyProcess() {
+        Boolean ov = siteOnlyOverride;
+        if (ov != null) return ov;
+        if (springEnv == null) return false;
+        List<String> profiles = Arrays.asList(springEnv.getActiveProfiles());
+        return profiles.contains("site") && !profiles.contains("api");
     }
 
     @Override
     public String name() { return "k8s"; }
 
     @Override
+    public boolean supportsLightweightWake() { return true; }
+
+    @Override
+    public WorkloadState workloadState(String appId, String slug) {
+        String name = K8sServiceResourceFactory.resourceName(slug);
+        Deployment d = client.apps().deployments().inNamespace(props.namespace()).withName(name).get();
+        if (d == null) return WorkloadState.MISSING;
+        Integer ready = d.getStatus() == null ? null : d.getStatus().getReadyReplicas();
+        return (ready != null && ready > 0) ? WorkloadState.RUNNING : WorkloadState.SLEEPING;
+    }
+
+    @Override
+    public String wakeExisting(String appId, String slug) throws Exception {
+        String ns = props.namespace();
+        String name = K8sServiceResourceFactory.resourceName(slug);
+        var dep = client.apps().deployments().inNamespace(ns).withName(name);
+        Deployment existing = dep.get();
+        if (existing == null) {
+            throw new IllegalStateException("未找到已部署的单体工作负载（Deployment=" + name + "），需要由控制面重建");
+        }
+        String endpoint = "http://" + name + "." + ns + ".svc.cluster.local";
+        Integer ready = existing.getStatus() == null ? null : existing.getStatus().getReadyReplicas();
+        if (ready != null && ready > 0) {
+            return endpoint;
+        }
+        Integer curReplicas = existing.getSpec() == null ? null : existing.getSpec().getReplicas();
+        log.info("[k8s] preview/service wake: scaling Deployment={} replicas={} -> 1 (ns={}, appId={})",
+                name, curReplicas, ns, appId);
+        if (curReplicas == null || curReplicas <= 0) {
+            dep.scale(1);
+        }
+        waitDeploymentReady(ns, name, Duration.ofSeconds(props.wakeTimeoutSeconds()));
+        log.info("[k8s] preview/service wake ready: Deployment={} endpoint={}", name, endpoint);
+        return endpoint;
+    }
+
+    @Override
     public DeployResult deploy(DeploySpec spec) throws Exception {
+        if (isSiteOnlyProcess()) {
+            throw new IllegalStateException(
+                    "平台只读站点网关（zhiye-site）禁止执行镜像构建与写入构建暂存目录；请由控制面（zhiye-api）触发构建部署");
+        }
         String ns = props.namespace();
         String name = K8sServiceResourceFactory.resourceName(spec.slug());
         String imageRef = K8sServiceResourceFactory.imageRef(props, spec.slug(), spec.versionId());
@@ -180,30 +251,44 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
         String ns = props.namespace();
         String name = K8sServiceResourceFactory.resourceName(spec.slug());
         var dep = client.apps().deployments().inNamespace(ns).withName(name);
-        if (dep.get() == null) {
+        Deployment existing = dep.get();
+        if (existing == null) {
+            if (isSiteOnlyProcess()) {
+                throw new IllegalStateException("工作负载尚未创建或已被删除（Deployment=" + name + "），只读站点网关无法在本地重建，请由控制面重新部署");
+            }
+            if (imageRef != null && !imageRef.isBlank()) {
+                log.info("[k8s] Deployment={} 不存在但存在已有镜像 {}，优先免重建恢复工作负载", name, imageRef);
+                return deployPrebuilt(spec, imageRef, null).endpointUrl();
+            }
             return deploy(spec).endpointUrl();
         }
-        // 唤醒前尽量同步刷新环境变量 Secret（含 ZHIYE_CONNECTOR_API / ZHIYE_CONNECTOR_TOKEN）与 NetworkPolicy；
-        // zhiye-site 使用最小权限 waker 角色时无 secrets/networkpolicies 写权限，按最小权限原则安全跳过并继续 scale(1)
-        try {
-            var secret = K8sServiceResourceFactory.buildEnvSecret(props, spec);
-            if (client.secrets().inNamespace(ns).withName(secret.getMetadata().getName()).get() == null) {
-                client.secrets().inNamespace(ns).resource(secret).create();
-            } else {
-                client.secrets().inNamespace(ns).resource(secret).update();
-            }
-            if (props.networkPolicyEnabled()) {
-                var netpol = K8sServiceResourceFactory.buildNetworkPolicy(props, spec);
-                if (client.network().v1().networkPolicies().inNamespace(ns).withName(netpol.getMetadata().getName()).get() == null) {
-                    client.network().v1().networkPolicies().inNamespace(ns).resource(netpol).create();
+        // 仅在控制面（zhiye-api）唤醒时刷新环境变量 Secret 与 NetworkPolicy；
+        // zhiye-site 使用最小权限 waker 角色，不调用无权限的 secrets/networkpolicies 接口，避免无意义的 403 告警
+        if (!isSiteOnlyProcess()) {
+            try {
+                var secret = K8sServiceResourceFactory.buildEnvSecret(props, spec);
+                if (client.secrets().inNamespace(ns).withName(secret.getMetadata().getName()).get() == null) {
+                    client.secrets().inNamespace(ns).resource(secret).create();
                 } else {
-                    client.network().v1().networkPolicies().inNamespace(ns).resource(netpol).update();
+                    client.secrets().inNamespace(ns).resource(secret).update();
                 }
+                if (props.networkPolicyEnabled()) {
+                    var netpol = K8sServiceResourceFactory.buildNetworkPolicy(props, spec);
+                    if (client.network().v1().networkPolicies().inNamespace(ns).withName(netpol.getMetadata().getName()).get() == null) {
+                        client.network().v1().networkPolicies().inNamespace(ns).resource(netpol).create();
+                    } else {
+                        client.network().v1().networkPolicies().inNamespace(ns).resource(netpol).update();
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("唤醒时跳过 Secret/NetworkPolicy 刷新（最小权限角色或集群限制）app={}: {}", spec.appId(), e.getMessage());
             }
-        } catch (Exception e) {
-            log.debug("唤醒时跳过 Secret/NetworkPolicy 刷新（最小权限角色或集群限制）app={}: {}", spec.appId(), e.getMessage());
         }
-        dep.scale(1);
+        Integer curReplicas = existing.getSpec() == null ? null : existing.getSpec().getReplicas();
+        if (curReplicas == null || curReplicas <= 0) {
+            log.info("[k8s] wake: scaling Deployment={} replicas={} -> 1 (ns={})", name, curReplicas, ns);
+            dep.scale(1);
+        }
         waitDeploymentReady(ns, name, Duration.ofSeconds(props.wakeTimeoutSeconds()));
         return "http://" + name + "." + ns + ".svc.cluster.local";
     }
@@ -233,6 +318,10 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
 
     @Override
     public String logs(String appId, String slug, int tail) {
+        if (isSiteOnlyProcess()) {
+            // zhiye-site 使用最小权限 waker Role，不具备 pods/list 权限，直接跳过避免日志权限报错刷屏
+            return "";
+        }
         try {
             List<Pod> pods = client.pods().inNamespace(props.namespace()).withLabel("zhiye/app-id", appId).list().getItems();
             if (pods.isEmpty()) return "";
@@ -248,16 +337,17 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
 
     @Override
     public boolean isRunning(String appId, String slug) {
-        String name = K8sServiceResourceFactory.resourceName(slug);
-        Deployment d = client.apps().deployments().inNamespace(props.namespace()).withName(name).get();
-        if (d == null || d.getStatus() == null) return false;
-        Integer ready = d.getStatus().getReadyReplicas();
-        return ready != null && ready > 0;
+        return workloadState(appId, slug) == WorkloadState.RUNNING;
     }
 
-    /** 共享卷（NFS/CSI）偶尔会瞬时变成只读，表现为 EROFS；等 1 秒清掉半成品再试一次，仍失败才报错。 */
+    /** 共享卷（NFS/CSI）偶尔会瞬时变成只读，表现为 EROFS；但若所在路径是确定性的只读容器根文件系统，立即失败不阻塞。 */
     private void stageBuildContextWithRetry(DeploySpec spec, Path stageDir, StringBuilder buildLog) throws IOException {
-        long[] backoffMs = {1000, 2000, 3000, 5000, 10000, 20000, 30000};
+        Path buildsRoot = stageDir.getParent();
+        if (isDeterministicReadOnlyContainerMount(buildsRoot)) {
+            throw new IOException("平台配置错误（非 NFS 瞬时故障）：构建暂存目录 " + buildsRoot
+                    + " 位于只读容器根文件系统且未挂载可写卷，请确认构建任务仅在 zhiye-api 执行");
+        }
+        long[] backoffMs = {1000, 2000, 3000, 5000, 10000};
         IOException last = null;
         for (int attempt = 0; attempt <= backoffMs.length; attempt++) {
             try {
@@ -279,9 +369,38 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
             }
         }
         if (last != null && isTransientReadOnly(last)) {
-            throw new IOException("共享存储瞬时只读（已自动重试 " + backoffMs.length + " 次，约 70 秒）：" + last.getMessage(), last);
+            throw new IOException("共享存储瞬时只读（已自动重试 " + backoffMs.length + " 次，约 21 秒）：" + last.getMessage(), last);
         }
         throw last;
+    }
+
+    /** 检测路径是否落在了容器 OverlayFS 只读根文件系统上（如 zhiye-site 的 readOnlyRootFilesystem=true），此类配置只读重试绝无可能成功。 */
+    static boolean isDeterministicReadOnlyContainerMount(Path targetPath) {
+        if (targetPath == null) return false;
+        Path mountsFile = Path.of("/proc/self/mounts");
+        if (!Files.isReadable(mountsFile)) return false;
+        try {
+            String abs = targetPath.toAbsolutePath().normalize().toString();
+            String bestMount = "";
+            String bestFsType = "";
+            String bestOpts = "";
+            for (String line : Files.readAllLines(mountsFile, StandardCharsets.UTF_8)) {
+                String[] parts = line.split("\\s+");
+                if (parts.length < 4) continue;
+                String mp = parts[1];
+                boolean matches = "/".equals(mp) || abs.equals(mp) || abs.startsWith(mp + "/");
+                if (matches && mp.length() > bestMount.length()) {
+                    bestMount = mp;
+                    bestFsType = parts[2];
+                    bestOpts = parts[3];
+                }
+            }
+            boolean isRo = Arrays.asList(bestOpts.split(",")).contains("ro");
+            boolean isContainerRootFs = "overlay".equals(bestFsType) || "overlayfs".equals(bestFsType) || "/".equals(bestMount);
+            return isRo && isContainerRootFs;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     static boolean isTransientReadOnly(Throwable error) {

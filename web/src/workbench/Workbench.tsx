@@ -23,6 +23,7 @@ import { useVisualEditor } from '../editor/useVisualEditor';
 import { ChatPanel } from './ChatPanel';
 import { CloudPane, FilesPane } from './Panes';
 import { ServiceRuntimePane } from './ServiceRuntimePane';
+import { executePreviewRefresh, isMixedContentPreview, resolveMixedPreviewState } from './previewHelpers';
 import { ScriptRunnerPane } from './ScriptRunnerPane';
 import { LiveWorkspaceDock } from './LiveWorkspaceDock';
 import { SetupBanner } from './SetupBanner';
@@ -204,12 +205,29 @@ function Workbench({ id }: { id: string }) {
 
   const cloudQ = useQuery({ queryKey: ['cloud', id], queryFn: () => api.cloudStatus(id!), enabled: !!id && !!app && !isSkillApp(app) && !isServiceApp(app) });
   const cloudOn = cloudQ.data?.enabled ?? false;
+  const serviceStatusQ = useQuery({
+    queryKey: ['service-status', id],
+    queryFn: () => api.serviceStatus(id!),
+    enabled: !!id && !!app && isServiceApp(app),
+    refetchInterval: (q) => (q.state.data?.status === 'building' || q.state.data?.previewStatus === 'building' ? 4000 : 15000),
+  });
   const baseFrameSrc = previewVersion ? previewVersion.previewUrl : (app?.previewUrl ?? null);
   const frameSrc = baseFrameSrc && cloudOn && previewAs !== 'admin' ? `${baseFrameSrc}?__as=${previewAs}` : baseFrameSrc;
   // 主站为 HTTPS 而应用站点运行在 HTTP（例如公司仅有一张 *.csot.tcl.com 证书、二级站点走 HTTP）时，
-  // 浏览器会拦截 HTTPS 页面内嵌 HTTP iframe（Mixed Content），改为展示一键新标签页预览引导卡
-  const mixedContentPreview =
-    typeof window !== 'undefined' && window.location.protocol === 'https:' && !!frameSrc && /^http:\/\//i.test(frameSrc);
+  // 浏览器会拦截 HTTPS 页面内嵌 HTTP iframe（Mixed Content），改为展示带真实服务状态的新标签页引导卡
+  const mixedContentPreview = isMixedContentPreview(typeof window !== 'undefined' ? window.location.protocol : 'http:', frameSrc);
+  const mixedPreviewView = useMemo(
+    () =>
+      resolveMixedPreviewState({
+        serviceStatus: serviceStatusQ.data?.status ?? app?.service?.status,
+        previewStatus: serviceStatusQ.data?.previewStatus ?? app?.service?.previewStatus,
+        liveReady: serviceStatusQ.data?.liveReady ?? app?.service?.liveReady,
+        previewReady: serviceStatusQ.data?.previewReady ?? app?.service?.previewReady,
+        lastError: serviceStatusQ.data?.lastError ?? app?.service?.lastError,
+        isLoading: service && serviceStatusQ.isLoading && !app?.service,
+      }),
+    [service, serviceStatusQ.data, serviceStatusQ.isLoading, app?.service],
+  );
   // 支持同一工作空间跨应用并行任务（默认上限由服务端 QuotaService 兜底），单应用仍串行防冲突
   const lockedEarly = !!app?.activeTask && !isTerminal(app.activeTask.status);
   const vp = usePreviewViewport('auto');
@@ -227,7 +245,7 @@ function Workbench({ id }: { id: string }) {
     tabs[next].focus();
     tabs[next].click();
   };
-  // 刷新预览：先确认预览地址能打开再换 iframe；打不开就保留当前画面并说明，不报「已刷新」
+  // 刷新预览：混合内容模式仅刷新控制面真实服务状态（绝不无提示弹窗）；普通预览先探测再刷 iframe
   const [refreshing, setRefreshing] = useState(false);
   const [frameLoading, setFrameLoading] = useState(false);
   const frameKey = frameSrc ? `${frameSrc}#${refreshKey}` : null;
@@ -237,16 +255,34 @@ function Workbench({ id }: { id: string }) {
   }, [frameKey, mixedContentPreview]);
   const refreshPreview = async () => {
     if (!frameSrc || refreshing) return;
-    if (mixedContentPreview) {
-      window.open(frameSrc, '_blank', 'noopener');
-      return;
-    }
     setRefreshing(true);
-    const ok = await probePreview(frameSrc);
-    setRefreshing(false);
-    if (!ok) return toast('预览暂时打不开，可能是网络或预览服务的问题。当前画面先保留，稍后再点刷新试试。', 'error');
-    setRefreshKey((k) => k + 1);
-    toast('预览已刷新。');
+    try {
+      await executePreviewRefresh({
+        frameSrc,
+        mixedContent: mixedContentPreview,
+        probe: probePreview,
+        openExternal,
+        bumpFrame: () => setRefreshKey((k) => k + 1),
+        refreshMixedStatus: async () => {
+          const [, svcRes] = await Promise.all([
+            qc.invalidateQueries({ queryKey: qk.app(id) }),
+            service ? serviceStatusQ.refetch() : Promise.resolve(null),
+          ]);
+          const latest = svcRes?.data ?? serviceStatusQ.data;
+          return resolveMixedPreviewState({
+            serviceStatus: latest?.status ?? app?.service?.status,
+            previewStatus: latest?.previewStatus ?? app?.service?.previewStatus,
+            liveReady: latest?.liveReady ?? app?.service?.liveReady,
+            previewReady: latest?.previewReady ?? app?.service?.previewReady,
+            lastError: latest?.lastError ?? app?.service?.lastError,
+            isLoading: false,
+          });
+        },
+        notify: (msg, tone) => toast(msg, tone === 'error' ? 'error' : undefined),
+      });
+    } finally {
+      setRefreshing(false);
+    }
   };
   // 预览运行异常捕获（由 editor-bridge 通过 postMessage 上报：JS 报错 / 未捕获 Promise / 同源 /api/* 4xx/5xx）
   const [previewErrors, setPreviewErrors] = useState<Array<{ kind: string; message: string; source?: string; line?: number; detail?: string; url?: string; status?: number }>>([]);
@@ -843,7 +879,8 @@ function Workbench({ id }: { id: string }) {
                 <div className="studio-route-bar">
                   <button
                     className="studio-tool-button"
-                    aria-label="刷新预览"
+                    aria-label={mixedContentPreview ? '刷新服务状态' : '刷新预览'}
+                    title={mixedContentPreview ? '刷新服务与预览状态' : '刷新预览'}
                     disabled={!frameSrc || refreshing}
                     onClick={() => void refreshPreview()}
                   >
@@ -970,7 +1007,7 @@ function Workbench({ id }: { id: string }) {
                 className={`preview-stage ${editMode ? 'is-selecting' : ''} ${vp.isConstrained ? 'is-constrained-desktop' : ''} ${vp.isScaled ? 'is-scaled' : ''}`}
               >
                 {frameSrc && mixedContentPreview ? (
-                  <div className="preview-empty mixed-preview-card">
+                  <div className={`preview-empty mixed-preview-card is-${mixedPreviewView.tone}`}>
                     <div className="mixed-preview-visual" aria-hidden="true">
                       <span className="mixed-preview-window">
                         <i /><i /><i />
@@ -979,9 +1016,14 @@ function Workbench({ id }: { id: string }) {
                         <span className="mixed-preview-window-badge"><Icon name="external" /></span>
                       </span>
                     </div>
-                    <span className="mixed-preview-kicker">独立 HTTP 服务</span>
-                    <h3>服务已启动，去新标签页看看</h3>
-                    <p>工作台运行在 HTTPS，服务站点运行在 HTTP，浏览器不允许直接嵌入页面。在新标签页打开即可正常预览和调试。</p>
+                    <span className="mixed-preview-kicker">{mixedPreviewView.kicker}</span>
+                    <h3>{mixedPreviewView.title}</h3>
+                    <p>{mixedPreviewView.description}</p>
+                    {mixedPreviewView.errorDetail ? (
+                      <div className="svc-error-banner" role="alert" style={{ maxWidth: 460, textAlign: 'left', margin: '0 auto 12px' }}>
+                        <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12 }}>{mixedPreviewView.errorDetail}</pre>
+                      </div>
+                    ) : null}
                     <div className="mixed-preview-address">
                       <Icon name="globe" />
                       <code title={frameSrc.replace(/\?_zhiye_preview=.*$/, '')}>{frameSrc.replace(/\?_zhiye_preview=.*$/, '')}</code>
@@ -997,11 +1039,31 @@ function Workbench({ id }: { id: string }) {
                         <Icon name="copy" />
                       </button>
                     </div>
-                    <div className="mixed-preview-actions">
-                      <button type="button" className="primary-button" onClick={openExternal}>
-                        <Icon name="external" />
-                        打开实时预览
-                      </button>
+                    <div className="mixed-preview-actions" style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                      {mixedPreviewView.primaryAction === 'open' ? (
+                        <button type="button" className="primary-button" onClick={openExternal}>
+                          <Icon name="external" />
+                          {mixedPreviewView.primaryLabel}
+                        </button>
+                      ) : mixedPreviewView.primaryAction === 'service-tab' ? (
+                        <>
+                          <button type="button" className="primary-button" onClick={() => openTab('service')}>
+                            <Icon name="cloud" />
+                            {mixedPreviewView.primaryLabel}
+                          </button>
+                          {mixedPreviewView.canOpenExternal ? (
+                            <button type="button" className="subtle-button" onClick={openExternal}>
+                              <Icon name="external" />
+                              打开实时预览
+                            </button>
+                          ) : null}
+                        </>
+                      ) : (
+                        <button type="button" className="primary-button" disabled={refreshing} onClick={() => void refreshPreview()}>
+                          <Icon name="refresh" className={refreshing ? 'spinning' : ''} />
+                          {refreshing ? '刷新中…' : mixedPreviewView.primaryLabel}
+                        </button>
+                      )}
                     </div>
                     <small className="mixed-preview-hint">HTTP 站点可能被浏览器标记为“不安全”，不影响内部调试。</small>
                   </div>

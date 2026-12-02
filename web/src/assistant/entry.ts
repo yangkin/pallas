@@ -340,6 +340,25 @@ class PallasAppAssistant extends HTMLElement {
       } else if (act === 'report-feishu') {
         const rep = this.resolveReport(target.dataset.rid);
         if (rep) void this.handlePushFeishu(rep, target as HTMLButtonElement);
+      } else if (act === 'retry-msg') {
+        const mid = target.dataset.mid || '';
+        const idx = this.messages.findIndex((m) => m.id === mid);
+        if (idx >= 0 && !this.streaming) {
+          const prevUser = idx > 0 && this.messages[idx - 1].role === 'user' ? this.messages[idx - 1].content.trim() : '';
+          if (prevUser) {
+            this.messages.splice(idx - 1, 2);
+            this.saveHistory();
+            void this.send(prevUser);
+          }
+        }
+      } else if (act === 'continue-msg') {
+        const mid = target.dataset.mid || '';
+        const m = this.messages.find((x) => x.id === mid);
+        if (m && !this.streaming) {
+          delete m.error;
+          this.saveHistory();
+          void this.send('请紧接上文继续完成分析并补全剩余结论');
+        }
       }
     });
 
@@ -507,11 +526,14 @@ class PallasAppAssistant extends HTMLElement {
     if (pageContext) this.refreshContextLabel();
 
     let rafPending = false;
+    let rafId = 0;
     const scheduleRender = () => {
       if (rafPending) return;
       rafPending = true;
-      requestAnimationFrame(() => {
+      rafId = requestAnimationFrame(() => {
         rafPending = false;
+        rafId = 0;
+        if (!this.streaming) return;
         this.updateLiveBubble(assistantMsg);
       });
     };
@@ -549,6 +571,11 @@ class PallasAppAssistant extends HTMLElement {
         assistantMsg.error = err instanceof Error ? err.message : '分析失败，请稍后重试。';
       }
     } finally {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        rafPending = false;
+      }
       if (this.abortCtrl === ctrl) {
         this.abortCtrl = null;
         this.streaming = false;
@@ -604,12 +631,13 @@ class PallasAppAssistant extends HTMLElement {
 
   /** 流式增量更新：仅重绘当前正在生成的单条消息节点，避免反复全量重绘历史对话与 SVG 图表。 */
   private updateLiveBubble(m: StoredMessage): void {
+    if (!this.streaming) return;
     const el = this.bodyEl.querySelector<HTMLElement>(`article[data-msg-id="${m.id}"]`);
     if (!el) {
       this.renderMessages(true);
       return;
     }
-    el.innerHTML = this.renderAssistantBubbleInner(m, true);
+    el.innerHTML = this.renderAssistantBubbleInner(m, this.streaming);
     this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
   }
 
@@ -717,7 +745,20 @@ class PallasAppAssistant extends HTMLElement {
     });
 
     if (m.error) {
-      html.push(`<div class="p-err">${esc(m.error)}</div>`);
+      const hasPartial = m.content.trim().length > 0;
+      html.push(`
+        <div class="p-err">
+          <span>${esc(m.error)}</span>
+          ${
+            !isLive
+              ? `<div class="p-err-actions">
+                  <button type="button" class="p-mini-btn" data-act="retry-msg" data-mid="${esc(m.id)}">重试</button>
+                  ${hasPartial ? `<button type="button" class="p-mini-btn primary" data-act="continue-msg" data-mid="${esc(m.id)}">继续生成</button>` : ''}
+                </div>`
+              : ''
+          }
+        </div>
+      `);
     }
 
     // 对非研报卡片但含图表/指标/长分析的回答，也支持一键导出 Word / PDF

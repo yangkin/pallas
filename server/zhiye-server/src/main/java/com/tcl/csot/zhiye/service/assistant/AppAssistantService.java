@@ -52,13 +52,30 @@ public class AppAssistantService {
     private static final int MAX_PAGE_CONTEXT_CHARS = 8_000;
     private static final int MAX_TOOL_ROUNDS = 10;
     private static final int MAX_TOKENS_QA = 2400;
-    private static final int MAX_TOKENS_REPORT = 6000;
+    private static final int MAX_TOKENS_REPORT = 8192;
     private static final int PER_MINUTE = 40;
     private static final Pattern REPORT_INTENT = Pattern.compile(
             "(报告|研报|复盘|总结|汇报|简报|导出|word|pdf|docx)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BLOCK_OPEN_RE = Pattern.compile("(?m)^:::(kpi|chart|table|callout|report|next)\\s*$");
+    private static final Pattern BLOCK_CLOSE_RE = Pattern.compile("(?m)^:::\\s*$");
     private static final Pattern STYLE_OR_SVG_TAG = Pattern.compile(
             "<(style|svg)[^>]*>[\\s\\S]*?</\\1>", Pattern.CASE_INSENSITIVE);
     private final Map<String, String> repoBriefCache = new ConcurrentHashMap<>();
+
+    private static final class CompatFlags {
+        boolean disableFastThinking;
+        boolean disableReasoningEffort;
+        boolean disableStreamOptions;
+    }
+
+    private record RoundReadResult(
+            ArrayNode toolCalls,
+            String text,
+            String thinking,
+            String finishReason,
+            long tokens,
+            String streamError
+    ) {}
 
     @FunctionalInterface
     public interface Sink {
@@ -80,6 +97,8 @@ public class AppAssistantService {
     private McpRegistryService mcpRegistry;
     @Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
     private final Map<String, Deque<Long>> localCalls = new ConcurrentHashMap<>();
 
     public AppAssistantService(AppAssistantConfigService configs, AppRepository apps, VersionRepository versions,
@@ -199,96 +218,114 @@ public class AppAssistantService {
         StringBuilder answer = new StringBuilder();
         long totalTokens = 0;
         int emptyRetries = 0;
+        int streamRetries = 0;
         int maxTokens = wantsReport ? MAX_TOKENS_REPORT : MAX_TOKENS_QA;
-        boolean disableFastThinking = false;
+        CompatFlags compat = new CompatFlags();
+        int currentRound = 0;
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                currentRound = round;
                 if (cancelled.getAsBoolean()) return;
                 boolean allowTools = !tools.isEmpty() && round < MAX_TOOL_ROUNDS;
-                ObjectNode payload = Json.obj();
-                payload.put("model", route.model());
-                payload.put("stream", true);
-                payload.put("max_tokens", maxTokens);
-                boolean usedFastThinking = !disableFastThinking && applyFastMode(payload, route);
-                payload.putObject("stream_options").put("include_usage", true);
-                payload.set("messages", msgs.deepCopy());
-                if (allowTools) payload.set("tools", tools);
 
-                ArrayNode toolCalls = Json.M.createArrayNode();
-                StringBuilder roundText = new StringBuilder();
-                StringBuilder roundThinking = new StringBuilder();
-                boolean emittedThinkStatus = false;
-
-                HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions",
-                        Json.write(payload).getBytes(StandardCharsets.UTF_8));
-                // 若个别兼容网关不支持 thinking={"type":"disabled"} 返回 400，无缝降级为 reasoning_effort=low 重试一次
-                if (res.statusCode() == 400 && usedFastThinking) {
+                HttpResponse<InputStream> res = sendWithCompatRetry(app.workspaceId(), route, msgs, allowTools ? tools : null, maxTokens, compat);
+                if (res.statusCode() == 401 && !route.local()) {
                     try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
-                    disableFastThinking = true;
-                    payload.remove("thinking");
-                    payload.put("reasoning_effort", "low");
-                    res = upstream.send(route, "POST", "/chat/completions",
-                            Json.write(payload).getBytes(StandardCharsets.UTF_8));
+                    router.evict(route.account());
+                    route = router.forWorkspace(app.workspaceId(), LlmRouter.AUTO);
+                    res = sendWithCompatRetry(app.workspaceId(), route, msgs, allowTools ? tools : null, maxTokens, compat);
                 }
-                try (InputStream in = res.body()) {
+
+                RoundReadResult readRes;
+                try {
                     if (cancelled.getAsBoolean()) return;
                     if (res.statusCode() >= 400) {
-                        String errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        String errBody;
+                        try (InputStream in = res.body()) {
+                            errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        }
+                        recordAssistantError(app, route, res.statusCode(), round, "HTTP " + res.statusCode(), errBody);
                         String msg = "PROVIDER_QUOTA".equals(KimiClient.codeFor(res.statusCode(), errBody))
                                 ? "应用作者的模型配额已用完，请稍后再试"
-                                : "模型服务暂时不可用（HTTP " + res.statusCode() + "），请稍后重试";
+                                : "模型服务暂时不可用（HTTP " + res.statusCode() + "），请点击「重试」再试一次";
                         sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", msg));
                         return;
                     }
-                    BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-                    String line;
-                    while ((line = r.readLine()) != null) {
-                        if (cancelled.getAsBoolean()) return;
-                        line = line.trim();
-                        if (!line.startsWith("data:")) continue;
-                        String data = line.substring(5).trim();
-                        if ("[DONE]".equals(data)) break;
-                        if (data.isEmpty()) continue;
-                        JsonNode n;
-                        try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
-                        JsonNode u = n.get("usage");
-                        if (u != null && u.isObject()) {
-                            totalTokens = Math.max(totalTokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                    readRes = readSseRound(res, cancelled, answer, sink, true);
+                } catch (java.io.IOException ioEx) {
+                    if (cancelled.getAsBoolean()) return;
+                    if (streamRetries < 1) {
+                        streamRetries++;
+                        log.warn("应用内 AI 助手流式读取中断，准备自动重试 app={} round={} err={}", appId, round, ioEx.getMessage());
+                        if (answer.length() > 0) {
+                            answer.setLength(0);
+                            sink.emit("reset_delta", Json.obj());
                         }
-                        JsonNode delta = n.path("choices").path(0).path("delta");
-                        JsonNode tc = delta.get("tool_calls");
-                        if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
-                        JsonNode rc = delta.get("reasoning_content");
-                        if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) {
-                            roundThinking.append(rc.asText());
-                            if (!emittedThinkStatus && answer.length() == 0) {
-                                emittedThinkStatus = true;
-                                sink.emit("status", Json.obj().put("label", "正在快速整理分析结论…"));
-                            }
-                        }
-                        JsonNode cont = delta.get("content");
-                        if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
-                            roundText.append(cont.asText());
-                            if (toolCalls.isEmpty()) {
-                                answer.append(cont.asText());
-                                sink.emit("delta", Json.obj().put("text", cont.asText()));
-                            }
-                        }
+                        sink.emit("status", Json.obj().put("label", "模型连接短暂波动，正在自动续接…"));
+                        Thread.sleep(500);
+                        round--;
+                        continue;
                     }
+                    throw ioEx;
                 }
+
+                totalTokens = Math.max(totalTokens, readRes.tokens());
                 if (cancelled.getAsBoolean()) return;
+
+                if (readRes.streamError() != null && readRes.text().isEmpty() && readRes.toolCalls().isEmpty()) {
+                    if (streamRetries < 1) {
+                        streamRetries++;
+                        log.warn("应用内 AI 助手流内报错，自动重试一次 app={} round={} err={}", appId, round, readRes.streamError());
+                        sink.emit("status", Json.obj().put("label", "上游服务短暂抖动，正在自动重试…"));
+                        Thread.sleep(600);
+                        round--;
+                        continue;
+                    }
+                    recordAssistantError(app, route, 502, round, "STREAM_ERROR", readRes.streamError());
+                    sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", "模型响应中断：" + cap(readRes.streamError(), 120) + "，可点击「重试」"));
+                    return;
+                }
+
+                ArrayNode toolCalls = readRes.toolCalls();
+                String roundText = readRes.text();
+                String roundThinking = readRes.thinking();
+
                 if (toolCalls.isEmpty()) {
-                    if (roundText.length() == 0) {
-                        if (emptyRetries < 1 && answer.length() == 0) {
+                    if (roundText.isEmpty()) {
+                        if (emptyRetries < 2 && answer.length() == 0) {
                             emptyRetries++;
+                            log.warn("应用内 AI 助手空响应，第 {} 次自动重试 app={} round={} finish={}", emptyRetries, appId, round, readRes.finishReason());
+                            sink.emit("status", Json.obj().put("label", "正在重新组织分析结果…"));
+                            Thread.sleep(400);
+                            round--;
                             continue;
                         }
-                        sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "模型暂时没有返回内容，请重试一次。"));
+                        recordAssistantError(app, route, 200, round, "EMPTY_ANSWER", "finish_reason=" + readRes.finishReason() + ", thinkingLen=" + roundThinking.length());
+                        sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "模型这次没有输出正文，请点击「重试」再试一次。"));
                         return;
                     }
                     if (answer.length() == 0) {
                         answer.append(roundText);
-                        sink.emit("delta", Json.obj().put("text", roundText.toString()));
+                        sink.emit("delta", Json.obj().put("text", roundText));
+                    }
+                    // 若长报告因 max_tokens 截断或存在未闭合的 :::report / :::chart / :::table 块，服务端自动无缝续写 1 次，免用户手打「继续」
+                    if (("length".equalsIgnoreCase(readRes.finishReason()) || hasUnclosedVisualBlock(answer.toString())) && !cancelled.getAsBoolean()) {
+                        sink.emit("status", Json.obj().put("label", "内容较长，正在自动续写补全…"));
+                        ArrayNode contMsgs = msgs.deepCopy();
+                        contMsgs.addObject().put("role", "assistant").put("content", answer.toString());
+                        contMsgs.addObject().put("role", "user")
+                                .put("content", "请紧接上文中断的位置直接继续输出剩余内容，保持 JSON 与 Markdown 语法完整并以 ::: 闭合，不要重复已输出的部分。");
+                        try {
+                            HttpResponse<InputStream> contRes = sendWithCompatRetry(app.workspaceId(), route, contMsgs, null, maxTokens, compat);
+                            if (contRes.statusCode() < 400) {
+                                RoundReadResult contRead = readSseRound(contRes, cancelled, answer, sink, false);
+                                totalTokens = Math.max(totalTokens, contRead.tokens());
+                            } else {
+                                try (InputStream ignored = contRes.body()) { ignored.readAllBytes(); }
+                            }
+                        } catch (Exception contEx) {
+                            log.warn("应用内 AI 助手自动续写失败（保留已生成正文）app={}: {}", appId, contEx.getMessage());
+                        }
                     }
                     emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
                     return;
@@ -301,9 +338,9 @@ public class AppAssistantService {
                 }
                 normalizeToolCalls(toolCalls);
                 ObjectNode assistantMsg = msgs.addObject().put("role", "assistant");
-                if (roundText.length() > 0) assistantMsg.put("content", roundText.toString());
+                if (!roundText.isEmpty()) assistantMsg.put("content", roundText);
                 else assistantMsg.putNull("content");
-                if (roundThinking.length() > 0) assistantMsg.put("reasoning_content", roundThinking.toString());
+                if (!roundThinking.isEmpty()) assistantMsg.put("reasoning_content", roundThinking);
                 assistantMsg.set("tool_calls", toolCalls.deepCopy());
 
                 if (toolCalls.size() == 1) {
@@ -351,54 +388,166 @@ public class AppAssistantService {
                 sink.emit("status", Json.obj().put("label", "正在整理分析结论与可视化图表…"));
             }
 
-            // 工具轮次耗尽：无感补一轮基于已有信息的收尾回答
+            // 工具轮次耗尽：无感补一轮基于已有信息的完整收尾回答（保留报告 max_tokens 与兼容降级）
             if (cancelled.getAsBoolean()) return;
             if (answer.length() == 0) {
-                ObjectNode wrap = Json.obj();
-                wrap.put("model", route.model());
-                wrap.put("stream", true);
-                wrap.put("max_tokens", 2400);
-                if (!disableFastThinking) applyFastMode(wrap, route);
-                else wrap.put("reasoning_effort", "low");
                 ArrayNode finalMsgs = msgs.deepCopy();
                 finalMsgs.addObject().put("role", "system")
-                        .put("content", "数据查询轮次已达上限。请直接基于已获取的数据和计算结果给出清晰结论与可视化组件，不要再调用工具；如某维度数据不足请坦诚说明。");
-                wrap.set("messages", finalMsgs);
-                HttpResponse<InputStream> res2 = upstream.send(route, "POST", "/chat/completions",
-                        Json.write(wrap).getBytes(StandardCharsets.UTF_8));
-                try (InputStream in = res2.body()) {
-                    BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-                    String line;
-                    while ((line = r.readLine()) != null) {
-                        if (cancelled.getAsBoolean()) return;
-                        line = line.trim();
-                        if (!line.startsWith("data:")) continue;
-                        String data = line.substring(5).trim();
-                        if ("[DONE]".equals(data)) break;
-                        if (data.isEmpty()) continue;
-                        JsonNode n;
-                        try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
-                        JsonNode cont = n.path("choices").path(0).path("delta").path("content");
-                        if (cont.isTextual() && !cont.asText().isEmpty()) {
-                            answer.append(cont.asText());
-                            sink.emit("delta", Json.obj().put("text", cont.asText()));
-                        }
-                    }
+                        .put("content", "数据查询轮次已达上限。请直接基于已获取的数据和计算结果给出清晰结论与可视化组件（若用户请求报告请输出完整 :::report 块），不要再调用工具；如某维度数据不足请坦诚说明。");
+                HttpResponse<InputStream> res2 = sendWithCompatRetry(app.workspaceId(), route, finalMsgs, null, maxTokens, compat);
+                if (res2.statusCode() < 400) {
+                    RoundReadResult wrapRead = readSseRound(res2, cancelled, answer, sink, false);
+                    totalTokens = Math.max(totalTokens, wrapRead.tokens());
+                } else {
+                    String errBody;
+                    try (InputStream in = res2.body()) { errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                    recordAssistantError(app, route, res2.statusCode(), MAX_TOOL_ROUNDS, "WRAP_HTTP_" + res2.statusCode(), errBody);
                 }
             }
             if (cancelled.getAsBoolean()) return;
             if (answer.length() == 0) {
-                sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "这次获取到的有效数据不足，请换个筛选条件或更具体的指标再试试。"));
+                sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "这次获取到的有效数据不足，请换个筛选条件或点击「重试」再试试。"));
             } else {
                 emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
             }
         } catch (Exception e) {
             if (cancelled.getAsBoolean()) return;
-            log.warn("应用内 AI 助手调用失败 app={}: {}", appId, e.toString());
+            log.warn("应用内 AI 助手调用失败 app={} round={} err={}", appId, currentRound, e.toString(), e);
+            recordAssistantError(app, route, 502, currentRound, e.getClass().getSimpleName(), e.toString());
             try {
-                sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", "分析服务暂时不可用，请稍后重试。"));
+                String friendly = (e instanceof java.net.http.HttpTimeoutException || String.valueOf(e.getMessage()).toLowerCase().contains("timeout"))
+                        ? "模型响应超时，已自动重试仍未完成，请点击「重试」或缩小查询范围。"
+                        : "分析过程遇到临时网络波动，请点击「重试」继续。";
+                sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", friendly));
             } catch (Exception ignored) { }
         }
+    }
+
+    /** 构造上游请求并在网关对 thinking / reasoning_effort / stream_options 返回 400/422 时自动阶梯降级。 */
+    private HttpResponse<InputStream> sendWithCompatRetry(String workspaceId, LlmRoute route, ArrayNode msgs,
+                                                          ArrayNode tools, int maxTokens, CompatFlags compat)
+            throws java.io.IOException, InterruptedException {
+        ObjectNode payload = buildLlmPayload(route, msgs, tools, maxTokens, compat);
+        HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions",
+                Json.write(payload).getBytes(StandardCharsets.UTF_8));
+        if ((res.statusCode() == 400 || res.statusCode() == 422) && !compat.disableFastThinking && payload.has("thinking")) {
+            try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
+            compat.disableFastThinking = true;
+            payload = buildLlmPayload(route, msgs, tools, maxTokens, compat);
+            res = upstream.send(route, "POST", "/chat/completions",
+                    Json.write(payload).getBytes(StandardCharsets.UTF_8));
+        }
+        if ((res.statusCode() == 400 || res.statusCode() == 422) && (!compat.disableReasoningEffort || !compat.disableStreamOptions)) {
+            try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
+            compat.disableFastThinking = true;
+            compat.disableReasoningEffort = true;
+            compat.disableStreamOptions = true;
+            payload = buildLlmPayload(route, msgs, tools, maxTokens, compat);
+            res = upstream.send(route, "POST", "/chat/completions",
+                    Json.write(payload).getBytes(StandardCharsets.UTF_8));
+        }
+        return res;
+    }
+
+    private static ObjectNode buildLlmPayload(LlmRoute route, ArrayNode msgs, ArrayNode tools, int maxTokens, CompatFlags compat) {
+        ObjectNode payload = Json.obj();
+        payload.put("model", route.model());
+        payload.put("stream", true);
+        payload.put("max_tokens", maxTokens);
+        if (!compat.disableFastThinking) {
+            boolean usedThinking = applyFastMode(payload, route);
+            if (!usedThinking && compat.disableReasoningEffort) payload.remove("reasoning_effort");
+        } else if (!compat.disableReasoningEffort) {
+            payload.put("reasoning_effort", "low");
+        }
+        if (!compat.disableStreamOptions) {
+            payload.putObject("stream_options").put("include_usage", true);
+        }
+        payload.set("messages", msgs.deepCopy());
+        if (tools != null && !tools.isEmpty()) payload.set("tools", tools);
+        return payload;
+    }
+
+    private RoundReadResult readSseRound(HttpResponse<InputStream> res, BooleanSupplier cancelled,
+                                         StringBuilder answer, Sink sink, boolean allowToolsInRound) throws Exception {
+        ArrayNode toolCalls = Json.M.createArrayNode();
+        StringBuilder roundText = new StringBuilder();
+        StringBuilder roundThinking = new StringBuilder();
+        boolean emittedThinkStatus = false;
+        String finishReason = "";
+        long tokens = 0;
+        String streamError = null;
+        try (InputStream in = res.body()) {
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (cancelled.getAsBoolean()) break;
+                line = line.trim();
+                if (!line.startsWith("data:")) continue;
+                String data = line.substring(5).trim();
+                if ("[DONE]".equals(data)) break;
+                if (data.isEmpty()) continue;
+                JsonNode n;
+                try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                JsonNode errNode = n.get("error");
+                if (errNode != null && !errNode.isNull()) {
+                    streamError = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
+                    break;
+                }
+                JsonNode u = n.get("usage");
+                if (u != null && u.isObject()) {
+                    tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                }
+                String fr = n.path("choices").path(0).path("finish_reason").asText("");
+                if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
+                JsonNode delta = n.path("choices").path(0).path("delta");
+                if (allowToolsInRound) {
+                    JsonNode tc = delta.get("tool_calls");
+                    if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
+                }
+                JsonNode rc = delta.get("reasoning_content");
+                if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) {
+                    roundThinking.append(rc.asText());
+                    if (!emittedThinkStatus && answer.length() == 0) {
+                        emittedThinkStatus = true;
+                        sink.emit("status", Json.obj().put("label", "正在快速整理分析结论…"));
+                    }
+                }
+                JsonNode cont = delta.get("content");
+                if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
+                    roundText.append(cont.asText());
+                    if (toolCalls.isEmpty()) {
+                        answer.append(cont.asText());
+                        sink.emit("delta", Json.obj().put("text", cont.asText()));
+                    }
+                }
+            }
+        }
+        return new RoundReadResult(toolCalls, roundText.toString(), roundThinking.toString(), finishReason, tokens, streamError);
+    }
+
+    /** 检测回复末尾是否遗留未闭合的 :::kpi / :::chart / :::table / :::report 语义块。 */
+    public static boolean hasUnclosedVisualBlock(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String norm = text.replace("\r\n", "\n");
+        var open = BLOCK_OPEN_RE.matcher(norm);
+        int lastOpenEnd = -1;
+        while (open.find()) lastOpenEnd = open.end();
+        if (lastOpenEnd < 0) return false;
+        var close = BLOCK_CLOSE_RE.matcher(norm);
+        return !close.find(lastOpenEnd);
+    }
+
+    private void recordAssistantError(AppRow app, LlmRoute route, int status, int round, String reason, String detail) {
+        if (platformLogs == null || app == null) return;
+        try {
+            platformLogs.error("app_assistant", "ASSISTANT_STREAM_ERROR", app.workspaceId(), null, app.id(), null,
+                    status, null, "应用助手分析失败：" + reason + "（round=" + round + "）",
+                    cap(detail, 2000),
+                    Map.of("model", route == null ? "" : String.valueOf(route.model()),
+                            "provider", route == null ? "" : String.valueOf(route.provider()),
+                            "round", round));
+        } catch (Exception ignored) {}
     }
 
     private void emitProvenanceAndDone(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,

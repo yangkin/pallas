@@ -402,9 +402,11 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .p-next-chip:hover { background: #165dff; border-color: #165dff; color: #fff; }
 
 .p-err {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 9px 11px; border-radius: 10px;
   background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px;
 }
+.p-err-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
 /* 底部输入区 */
 .p-foot {

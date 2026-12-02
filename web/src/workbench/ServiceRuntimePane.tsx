@@ -195,12 +195,14 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
   useEffect(() => {
     if (sub !== 'logs' || logView !== 'sse') return;
     const es = new EventSource(api.serviceDeployLogStreamUrl(app.id));
-    const push = (e: MessageEvent) => {
+    const push = (e: Event) => {
+      const me = e as MessageEvent;
+      if (typeof me.data !== 'string' || !me.data.trim()) return;
       try {
-        const d = JSON.parse(e.data);
+        const d = JSON.parse(me.data);
         setSseLines((prev) => [...prev.slice(-220), d]);
       } catch {
-        setSseLines((prev) => [...prev.slice(-220), { type: 'log', stage: 'build', line: String(e.data), ts: '' }]);
+        setSseLines((prev) => [...prev.slice(-220), { type: 'log', stage: 'build', line: String(me.data), ts: '' }]);
       }
     };
     es.addEventListener('stage', push);
@@ -314,7 +316,16 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
   const pvcErr = pvcEnabled && (!Number.isFinite(pvcSizeGi) || pvcSizeGi < 1 || pvcSizeGi > maxPvc) ? `卷容量须在 1～${maxPvc} Gi 之间` : '';
   const hasConfigErr = Boolean(portErr || memErr || cpuErr || idleErr || pvcErr);
 
-  const RESERVED_ENV_KEYS = new Set(['PORT', 'SERVER_PORT', 'HOST', 'DATA_DIR', 'STATIC_DIR']);
+  const RESERVED_ENV_KEYS = new Set([
+    'PORT',
+    'SERVER_PORT',
+    'HOST',
+    'DATA_DIR',
+    'STATIC_DIR',
+    'ZHIYE_CONNECTOR_API',
+    'ZHIYE_CONNECTOR_TOKEN',
+    'ZHIYE_FEISHU_BOT_ID',
+  ]);
   const envRowErrors = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of envRows) {
@@ -397,11 +408,11 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
           <button
             type="button"
             className="primary-button"
-            disabled={!!busy}
+            disabled={!!busy || svc?.status === 'building'}
             onClick={() => void runAction('deploy', () => api.serviceDeploy(app.id), '已蓝绿零停机重新构建并部署单体服务。')}
           >
-            <Icon name="refresh" className={busy === 'deploy' ? 'spinning' : ''} />
-            {busy === 'deploy' ? '部署中…' : '重新部署'}
+            <Icon name="refresh" className={busy === 'deploy' || svc?.status === 'building' ? 'spinning' : ''} />
+            {busy === 'deploy' || svc?.status === 'building' ? '部署中…' : '重新部署'}
           </button>
           {svc?.status === 'running' ? (
             <div className="svc-btn-group">
@@ -436,11 +447,11 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
             <button
               type="button"
               className="subtle-button"
-              disabled={!!busy}
+              disabled={!!busy || svc?.status === 'building'}
               onClick={() => void runAction('start', () => api.serviceStart(app.id), '服务已启动就绪。')}
             >
               <Icon name="play" />
-              启动服务
+              {svc?.status === 'building' ? '构建中…' : '启动服务'}
             </button>
           )}
         </div>

@@ -75,6 +75,9 @@ public class AdminService {
     @Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.DatabaseQuotaService dbQuota;
 
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs;
+
     @Autowired
     public AdminService(JdbcClient jdbc,
                         QuotaService quota,
@@ -784,7 +787,7 @@ public class AdminService {
     private List<Map<String, Object>> queryMonolithServices() {
         return jdbc.sql("""
                 select s.app_id, a.name, a.slug, a.workspace_id, a.published_version_id,
-                       s.runtime, s.framework, s.status, s.port, s.memory_mb, s.cpu_millicores,
+                       s.runtime, s.framework, s.status, s.preview_endpoint_url, s.port, s.memory_mb, s.cpu_millicores,
                        s.idle_sleep_min, s.pg_enabled, s.pg_schema, s.pvc_enabled, s.pvc_size_gi,
                        s.last_access_at, s.last_started_at, s.last_error, s.updated_at,
                        u.login_name, u.real_name
@@ -800,7 +803,8 @@ public class AdminService {
             String appId = rs.getString("app_id");
             String slug = rs.getString("slug");
             String status = rs.getString("status");
-            if ("running".equals(status) && monolithService != null && !monolithService.isRunningNow(appId, slug)) {
+            String prevEp = rs.getString("preview_endpoint_url");
+            if ("running".equals(status) && monolithService != null && !monolithService.isEffectivelyRunning(appId, slug, prevEp)) {
                 status = "sleeping";
             }
             Map<String, Object> m = new LinkedHashMap<>();
@@ -1124,6 +1128,12 @@ public class AdminService {
                 "deleted", rs.getString("deleted_at") != null ? "true" : "false"
         )).list();
 
+        // 全空间离职交接时，先划转工作空间级助手预设与私有连接器，确保后续迁移应用时不误清同一空间内的预设/连接器引用
+        if (filterAppIds.isEmpty()) {
+            jdbc.sql("update workspace_assistant_preset set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
+            jdbc.sql("update enterprise_connector set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
+        }
+
         List<String> movedAppIds = new ArrayList<>();
         List<String> movedAppNames = new ArrayList<>();
         List<String> unboundSources = new ArrayList<>();
@@ -1161,14 +1171,26 @@ public class AdminService {
                             and target_ds.key = ds.key
                             and target_ds.deleted_at is null
                       )
-                    """).params(toWs, fromWs, toWs).update();
+                      and (
+                          ds.external_id is null
+                          or not exists (
+                              select 1 from data_source target_ds
+                              where target_ds.workspace_id = ?
+                                and target_ds.provider = ds.provider
+                                and target_ds.external_id = ds.external_id
+                                and target_ds.deleted_at is null
+                          )
+                      )
+                    """).params(toWs, fromWs, toWs, toWs).update();
         }
 
-        // 全空间离职交接时，同步划转剩余独立素材、上传包与社区作品归属
+        // 全空间离职交接时，同步划转剩余独立素材、上传包、社区作品、技能安装记录与长期记忆
         if (filterAppIds.isEmpty()) {
             jdbc.sql("update asset set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
             jdbc.sql("update upload set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
             jdbc.sql("update template set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
+            jdbc.sql("update skillhub_install set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
+            jdbc.sql("update workspace_memory set workspace_id = ? where workspace_id = ?").params(toWs, fromWs).update();
         }
 
         String fromOwner = workspaceOwnerLabel(fromWs);
@@ -1255,6 +1277,46 @@ public class AdminService {
         jdbc.sql("update task_message_queue set workspace_id = ? where app_id = ?")
                 .params(toWs, appId).update();
 
+        // 同步迁移该应用全部附属表的 workspace_id，避免转移后归属分裂（活体工作区/CI-CD/触发器/检查点/发布审核/脚本记录/社区源/沙箱账本）
+        jdbc.sql("update app_live_workspace set workspace_id = ?, updated_at = now() where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update app_git_repo set workspace_id = ?, updated_at = now() where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update app_trigger set workspace_id = ?, updated_at = now() where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update app_checkpoint set workspace_id = ? where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update publish_request set workspace_id = ?, updated_at = now() where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update script_run set workspace_id = ? where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update sandbox_instance set workspace_id = ? where app_id = ?")
+                .params(toWs, appId).update();
+        jdbc.sql("update template set workspace_id = ? where source_app_id = ? and workspace_id = ?")
+                .params(toWs, appId, fromWs).update();
+        jdbc.sql("update feishu_control_session set workspace_id = ?, updated_at = now() where app_id = ? and workspace_id = ?")
+                .params(toWs, appId, fromWs).update();
+
+        // 清理 app_assistant 中指向原空间私有预设或原空间私有飞书机器人的跨空间引用（保留已物化的助手文案/人设/知识及平台共享连接器）
+        jdbc.sql("""
+                update app_assistant aa
+                set preset_id = case
+                        when aa.preset_id is not null and exists (
+                            select 1 from workspace_assistant_preset p
+                            where p.id = aa.preset_id and p.workspace_id = ?
+                        ) then null else aa.preset_id end,
+                    feishu_connector_id = case
+                        when aa.feishu_connector_id is not null and exists (
+                            select 1 from enterprise_connector c
+                            where c.id = aa.feishu_connector_id and c.workspace_id = ?
+                        ) then null else aa.feishu_connector_id end,
+                    updated_at = now()
+                where aa.app_id = ?
+                """).params(fromWs, fromWs, appId).update();
+        if (assistantConfigs != null) {
+            assistantConfigs.invalidateCache(appId);
+        }
+
         // 迁移直接挂载在 app_id 下、或通过 app.asset_ids / message.asset_ids 关联的素材
         jdbc.sql("""
                 update asset
@@ -1288,10 +1350,10 @@ public class AdminService {
                     """).params(toWs, appId).update();
         }
 
-        // 私有数据源权限边界控制：
-        // 1) 仅当 includeDs=true 时，才将仅被本应用独占且目标空间无同名 key 的私有源随应用迁走；
-        // 2) 对于未能迁走的源空间私有数据源（如未勾选迁移、被原空间其他应用共享、或目标空间存在同名冲突），
-        //    必须解除该应用对原空间私有源的绑定，严禁接收方应用继续持有原空间凭证。
+        // 私有数据源权限边界与唯一索引防护：
+        // 1) 仅当 includeDs=true 时，将仅被本应用独占且在目标空间既无同名 key 又无同 (provider, external_id) 冲突的私有源迁走；
+        // 2) 若目标空间已存在等价数据源（同 provider+external_id 或同 key），自动将应用改绑至目标空间的等价源，既避免唯一索引 500 冲突又保持应用不断数；
+        // 3) 对于其余无法迁走的原空间私有源，解除应用绑定，严禁接收方应用继续持有原空间凭证。
         if (includeDs) {
             jdbc.sql("""
                     update data_source ds
@@ -1313,25 +1375,60 @@ public class AdminService {
                             and target_ds.key = ds.key
                             and target_ds.deleted_at is null
                       )
-                    """).params(toWs, fromWs, appId, appId, fromWs, toWs).update();
+                      and (
+                          ds.external_id is null
+                          or not exists (
+                              select 1 from data_source target_ds
+                              where target_ds.workspace_id = ?
+                                and target_ds.provider = ds.provider
+                                and target_ds.external_id = ds.external_id
+                                and target_ds.deleted_at is null
+                          )
+                      )
+                    """).params(toWs, fromWs, appId, appId, fromWs, toWs, toWs).update();
         }
 
-        List<String> remainingPrivateKeys = jdbc.sql("""
-                select ds.key
+        // 若目标空间已有等价源（同 provider+external_id 或同 key），将应用平滑改绑至目标空间的对应源
+        record OldSourceRef(String id, String key, String provider, String externalId) {}
+        List<OldSourceRef> stillFromSources = jdbc.sql("""
+                select ds.id, ds.key, ds.provider, ds.external_id
                 from app_data_source ads
                 join data_source ds on ds.id = ads.source_id
-                where ads.app_id = ? and ds.workspace_id = ?
-                """).params(appId, fromWs).query(String.class).list();
-        if (!remainingPrivateKeys.isEmpty()) {
-            jdbc.sql("""
-                    delete from app_data_source ads
-                    using data_source ds
-                    where ads.source_id = ds.id
-                      and ads.app_id = ?
-                      and ds.workspace_id = ?
-                    """).params(appId, fromWs).update();
+                where ads.app_id = ? and ds.workspace_id = ? and ds.deleted_at is null
+                """).params(appId, fromWs)
+                .query((rs, i) -> new OldSourceRef(rs.getString("id"), rs.getString("key"),
+                        rs.getString("provider"), rs.getString("external_id")))
+                .list();
+
+        List<String> unboundPrivateKeys = new ArrayList<>();
+        for (OldSourceRef oldSrc : stillFromSources) {
+            java.util.Optional<String> matchingTargetId = java.util.Optional.empty();
+            if (includeDs) {
+                if (oldSrc.externalId() != null && !oldSrc.externalId().isBlank()) {
+                    matchingTargetId = jdbc.sql("""
+                            select id from data_source
+                            where workspace_id = ? and provider = ? and external_id = ? and deleted_at is null
+                            limit 1
+                            """).params(toWs, oldSrc.provider(), oldSrc.externalId()).query(String.class).optional();
+                }
+                if (matchingTargetId.isEmpty()) {
+                    matchingTargetId = jdbc.sql("""
+                            select id from data_source
+                            where workspace_id = ? and key = ? and deleted_at is null
+                            limit 1
+                            """).params(toWs, oldSrc.key()).query(String.class).optional();
+                }
+            }
+            jdbc.sql("delete from app_data_source where app_id = ? and source_id = ?")
+                    .params(appId, oldSrc.id()).update();
+            if (matchingTargetId.isPresent()) {
+                jdbc.sql("insert into app_data_source (app_id, source_id) values (?, ?) on conflict do nothing")
+                        .params(appId, matchingTargetId.get()).update();
+            } else {
+                unboundPrivateKeys.add(oldSrc.key());
+            }
         }
-        return remainingPrivateKeys;
+        return unboundPrivateKeys;
     }
 
     /** 彻底永久清除回收站中的应用及其全部关联版本、任务与云存储资源 */

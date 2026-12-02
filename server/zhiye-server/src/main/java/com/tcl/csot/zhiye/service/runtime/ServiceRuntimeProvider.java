@@ -72,6 +72,30 @@ public interface ServiceRuntimeProvider {
     /** 获取最近 tail 行运行日志。 */
     String logs(String appId, String slug, int tail);
 
+    enum WorkloadState {
+        /** 已有运行中的就绪副本（Ready > 0）。 */
+        RUNNING,
+        /** 工作负载/构建产物已存在但当前副本数为 0（休眠/缩容态），可直接原地唤醒无需重新构建。 */
+        SLEEPING,
+        /** 工作负载尚未创建或已被删除。 */
+        MISSING
+    }
+
+    /** 检查目标实例当前实际工作负载状态（供唤醒与状态校准精准区分休眠态与缺失态）。 */
+    default WorkloadState workloadState(String appId, String slug) {
+        return isRunning(appId, slug) ? WorkloadState.RUNNING : WorkloadState.MISSING;
+    }
+
+    /** 是否支持无源码上下文的轻量级原地唤醒（K8s 直接 scale(1)，绝不触发构建或写本地目录）。 */
+    default boolean supportsLightweightWake() {
+        return false;
+    }
+
+    /** 原地唤醒已存在的休眠工作负载（仅扩容并等待就绪，绝不退化为完整构建）。 */
+    default String wakeExisting(String appId, String slug) throws Exception {
+        throw new UnsupportedOperationException("当前运行时不支持无上下文原地唤醒");
+    }
+
     /** 当前实例是否存活。 */
     boolean isRunning(String appId, String slug);
 

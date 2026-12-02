@@ -73,6 +73,32 @@ public class ServiceCrypto {
         }
     }
 
+    /** 签发平台内部控制面调用令牌（供只读 zhiye-site 委托 zhiye-api 执行缺省/新版本预览构建，有效期 120 秒）。 */
+    public String signInternalServiceToken(String appId, String action) {
+        long exp = Instant.now().getEpochSecond() + 120L;
+        String payload = "internal:" + action + ":" + appId + "." + exp;
+        return payload + "." + hmac(payload);
+    }
+
+    /** 校验平台内部控制面调用令牌。 */
+    public boolean verifyInternalServiceToken(String appId, String action, String token) {
+        if (appId == null || action == null || token == null || token.isBlank()) return false;
+        String prefix = "internal:" + action + ":" + appId + ".";
+        if (!token.startsWith(prefix)) return false;
+        String rest = token.substring(prefix.length());
+        int dot = rest.indexOf('.');
+        if (dot <= 0) return false;
+        try {
+            long exp = Long.parseLong(rest.substring(0, dot));
+            if (exp < Instant.now().getEpochSecond()) return false;
+            String sig = rest.substring(dot + 1);
+            String expected = hmac(prefix + exp);
+            return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), sig.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private String hmac(String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

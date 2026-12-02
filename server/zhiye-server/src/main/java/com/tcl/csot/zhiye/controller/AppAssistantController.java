@@ -81,41 +81,89 @@ public class AppAssistantController {
         if (prev != null) prev.set(true);
 
         SseEmitter emitter = new SseEmitter(0L);
-        emitter.onTimeout(() -> cancelled.set(true));
-        emitter.onError(ex -> cancelled.set(true));
+        AtomicBoolean completed = new AtomicBoolean(false);
+        Object writeLock = new Object();
+        emitter.onTimeout(() -> {
+            cancelled.set(true);
+            completed.set(true);
+        });
+        emitter.onError(ex -> {
+            cancelled.set(true);
+            completed.set(true);
+        });
+        emitter.onCompletion(() -> completed.set(true));
+
+        // 定期发送 SSE 注释心跳，防止企业网关/代理/Nginx 在慢查数或长研报预填充期间因空闲断开连接
+        Thread heartbeat = Threads.start("app-assistant-hb", () -> {
+            while (!completed.get() && !cancelled.get()) {
+                try {
+                    Thread.sleep(10_000L);
+                } catch (InterruptedException ie) {
+                    return;
+                }
+                if (completed.get() || cancelled.get()) return;
+                synchronized (writeLock) {
+                    if (completed.get() || cancelled.get()) return;
+                    try {
+                        emitter.send(SseEmitter.event().comment("keepalive"));
+                    } catch (Exception ex) {
+                        cancelled.set(true);
+                        completed.set(true);
+                        return;
+                    }
+                }
+            }
+        });
 
         Threads.start("app-assistant", () -> {
             try {
                 assistant.chatStream(caller.appId(), caller.who(), caller.origin(), body, cancelled::get,
                         (name, data) -> {
                             if (cancelled.get()) throw new IOException("访客已停止分析");
-                            try {
-                                emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
-                            } catch (Exception sendErr) {
-                                cancelled.set(true);
-                                throw sendErr;
+                            synchronized (writeLock) {
+                                if (cancelled.get() || completed.get()) throw new IOException("访客已停止分析");
+                                try {
+                                    emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+                                } catch (Exception sendErr) {
+                                    cancelled.set(true);
+                                    completed.set(true);
+                                    throw sendErr;
+                                }
                             }
                         });
-                emitter.complete();
+                completed.set(true);
+                synchronized (writeLock) {
+                    try { emitter.complete(); } catch (Exception ignored) { }
+                }
             } catch (ApiException e) {
                 if (!cancelled.get()) {
-                    try {
-                        emitter.send(SseEmitter.event().name("error")
-                                .data(Json.write(Map.of("code", e.code(), "message", e.getMessage())), MediaType.APPLICATION_JSON));
-                    } catch (Exception ignored) { }
+                    synchronized (writeLock) {
+                        try {
+                            emitter.send(SseEmitter.event().name("error")
+                                    .data(Json.write(Map.of("code", e.code(), "message", e.getMessage())), MediaType.APPLICATION_JSON));
+                        } catch (Exception ignored) { }
+                    }
                 }
-                try { emitter.complete(); } catch (Exception ignored) { }
-            } catch (Exception e) {
-                if (cancelled.get()) {
+                completed.set(true);
+                synchronized (writeLock) {
                     try { emitter.complete(); } catch (Exception ignored) { }
-                } else {
-                    try {
-                        emitter.send(SseEmitter.event().name("error")
-                                .data(Json.write(Map.of("code", "AI_UNAVAILABLE", "message", "分析服务暂时不可用，请稍后重试。")), MediaType.APPLICATION_JSON));
-                    } catch (Exception ignored) { }
+                }
+            } catch (Exception e) {
+                if (!cancelled.get()) {
+                    synchronized (writeLock) {
+                        try {
+                            emitter.send(SseEmitter.event().name("error")
+                                    .data(Json.write(Map.of("code", "AI_UNAVAILABLE", "message", "分析服务暂时不可用，请点击「重试」或稍后再试。")), MediaType.APPLICATION_JSON));
+                        } catch (Exception ignored) { }
+                    }
+                }
+                completed.set(true);
+                synchronized (writeLock) {
                     try { emitter.complete(); } catch (Exception ignored) { }
                 }
             } finally {
+                completed.set(true);
+                heartbeat.interrupt();
                 activeRuns.remove(runKey, cancelled);
             }
         });

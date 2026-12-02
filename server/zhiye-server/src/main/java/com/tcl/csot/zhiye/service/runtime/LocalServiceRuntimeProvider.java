@@ -368,6 +368,13 @@ public class LocalServiceRuntimeProvider implements ServiceRuntimeProvider {
     }
 
     @Override
+    public WorkloadState workloadState(String appId, String slug) {
+        if (isRunning(appId, slug)) return WorkloadState.RUNNING;
+        if (Files.isDirectory(appDir(appId).resolve("work"))) return WorkloadState.SLEEPING;
+        return WorkloadState.MISSING;
+    }
+
+    @Override
     public boolean isRunning(String appId, String slug) {
         RunningProc cur = procs.get(appId);
         if (cur != null && cur.process.isAlive()) return true;

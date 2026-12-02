@@ -85,6 +85,10 @@ export interface AppSummary {
     runtime: string;
     framework: string;
     status: string;
+    previewStatus?: string | null;
+    liveReady?: boolean;
+    previewReady?: boolean;
+    lastError?: string | null;
     port: number;
     provider: string;
     pgEnabled: boolean;
@@ -702,6 +706,9 @@ export interface MonolithServiceStatus {
   runningVersionId?: string | null;
   previewVersionId?: string | null;
   previewStatus?: string | null;
+  liveReady?: boolean;
+  previewReady?: boolean;
+  hasUnpublishedChanges?: boolean;
   canPromotePreview?: boolean;
   diagnosis?: DeployDiagnosis | null;
   imageRef?: string | null;

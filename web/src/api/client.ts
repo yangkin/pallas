@@ -888,9 +888,16 @@ export const api = {
     request<{ id: string; name: string; accessLevel: string }>(`/api/admin/apps/${enc(id)}/access`, { method: 'PATCH', body: { level } }),
   adminTransferApp: (
     id: string,
-    body: { targetWorkspaceId: string; includeConversation?: boolean; note?: string },
+    body: { targetWorkspaceId: string; includeConversation?: boolean; includeDataSources?: boolean; note?: string },
   ) =>
-    request<{ id: string; name: string; fromWorkspaceId: string; toWorkspaceId: string; transferred: boolean }>(
+    request<{
+      id: string;
+      name: string;
+      fromWorkspaceId: string;
+      toWorkspaceId: string;
+      transferred: boolean;
+      unboundDataSources?: string[];
+    }>(
       `/api/admin/apps/${enc(id)}/transfer`,
       { method: 'POST', body },
     ),

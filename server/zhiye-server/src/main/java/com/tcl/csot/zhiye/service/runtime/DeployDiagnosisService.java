@@ -97,7 +97,21 @@ public class DeployDiagnosisService {
                     missingMods, envHints, true, excerpt);
         }
 
-        // 3. 权限不足（UID 10001 非 root 写入受限目录）
+        // 3a. 平台只读配置或共享存储只读（非应用代码问题，绝不能误导用户去改应用代码或点 AI 自愈）
+        if (lower.contains("只读安全运行环境") || lower.contains("只读站点网关") || lower.contains("平台配置错误") || lower.contains("只读容器根文件系统")
+                || lower.contains("k8s-builds") || lower.contains("共享存储瞬时只读")) {
+            return new Diagnosis(
+                    "PLATFORM_STORAGE_READONLY", "high", "平台构建存储或唤醒链路异常（非应用代码问题）",
+                    "构建暂存卷只读或站点网关唤醒路由异常，与当前应用源码无关。",
+                    "该报错来自平台基础架构/共享存储或站点只读运行环境限制，不需要修改应用业务代码。",
+                    List.of(
+                            "请点击「重新部署」由控制面重试构建，或稍后再次打开预览",
+                            "若持续出现请联系平台运维核查 NFS 共享存储或站点唤醒链路日志"
+                    ),
+                    missingMods, envHints, false, excerpt);
+        }
+
+        // 3b. 权限不足（UID 10001 非 root 写入受限目录）
         if (lower.contains("eacces") || lower.contains("permission denied") || lower.contains("read-only file system")) {
             return new Diagnosis(
                     "PERMISSION_DENIED_NONROOT", "high", "非 Root 运行态目录权限受限",

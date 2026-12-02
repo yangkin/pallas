@@ -68,23 +68,51 @@ public class MonolithServiceController {
     }
 
     @PostMapping("/start")
-    public Map<String, Object> start(@PathVariable String appId) throws Exception {
-        return manager.start(ws(), appId);
+    public Map<String, Object> start(@PathVariable String appId) {
+        try {
+            return manager.start(ws(), appId);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "SERVICE_START_FAILED",
+                    "启动服务失败：" + e.getMessage());
+        }
     }
 
     @PostMapping("/stop")
-    public Map<String, Object> stop(@PathVariable String appId) throws Exception {
-        return manager.stop(ws(), appId);
+    public Map<String, Object> stop(@PathVariable String appId) {
+        try {
+            return manager.stop(ws(), appId);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "SERVICE_STOP_FAILED",
+                    "停止服务失败：" + e.getMessage());
+        }
     }
 
     @PostMapping("/sleep")
-    public Map<String, Object> sleep(@PathVariable String appId) throws Exception {
-        return manager.sleep(ws(), appId);
+    public Map<String, Object> sleep(@PathVariable String appId) {
+        try {
+            return manager.sleep(ws(), appId);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "SERVICE_SLEEP_FAILED",
+                    "休眠服务失败：" + e.getMessage());
+        }
     }
 
     @PostMapping("/restart")
-    public Map<String, Object> restart(@PathVariable String appId) throws Exception {
-        return manager.restart(ws(), appId);
+    public Map<String, Object> restart(@PathVariable String appId) {
+        try {
+            return manager.restart(ws(), appId);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "SERVICE_RESTART_FAILED",
+                    "重启服务失败：" + e.getMessage());
+        }
     }
 
     @GetMapping("/logs")

@@ -143,6 +143,11 @@ public class AppAssistantConfigService {
         this.apps = apps;
     }
 
+    /** 应用归属转移或外部配置变更后立即失效内存缓存。 */
+    public void invalidateCache(String appId) {
+        if (appId != null) cache.remove(appId);
+    }
+
     public PresetRow builtinPreset() {
         return new PresetRow(
                 BUILTIN_PRESET_ID, "", DEFAULT_NAME + "（标准版）",

@@ -19,7 +19,8 @@ import java.util.*;
 public class AssistantDataAggregator {
     private static final int MAX_DATASETS = 12;
     private static final int MAX_ROWS_PER_DATASET = 5_000;
-    private static final int PREVIEW_ROWS = 15;
+    private static final int PREVIEW_ROWS = 6;
+    private static final int MAX_PREVIEW_CHARS = 4_000;
     private static final MathContext MC = new MathContext(16, RoundingMode.HALF_UP);
 
     public record Dataset(String id, String label, List<Map<String, Object>> rows, boolean truncated, int rawCount) {}
@@ -207,8 +208,22 @@ public class AssistantDataAggregator {
             Object sample = samples.get(e.getKey());
             if (sample != null) c.put("sample", cap(String.valueOf(sample), 60));
         }
-        List<Map<String, Object>> preview = ds.rows().subList(0, Math.min(PREVIEW_ROWS, ds.rows().size()));
-        o.set("previewRows", Json.M.valueToTree(preview));
+        ArrayNode previewArr = o.putArray("previewRows");
+        int previewBudget = MAX_PREVIEW_CHARS;
+        int limit = Math.min(PREVIEW_ROWS, ds.rows().size());
+        for (int i = 0; i < limit && previewBudget > 0; i++) {
+            Map<String, Object> compact = new LinkedHashMap<>();
+            for (var e : ds.rows().get(i).entrySet()) {
+                Object v = e.getValue();
+                if (v instanceof String s && s.length() > 120) compact.put(e.getKey(), cap(s, 120));
+                else compact.put(e.getKey(), v);
+            }
+            JsonNode rowNode = Json.M.valueToTree(compact);
+            int rowLen = Json.write(rowNode).length();
+            if (previewArr.size() > 0 && rowLen > previewBudget) break;
+            previewArr.add(rowNode);
+            previewBudget -= rowLen;
+        }
         return o;
     }
 

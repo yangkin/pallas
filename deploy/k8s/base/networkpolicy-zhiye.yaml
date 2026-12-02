@@ -38,6 +38,12 @@ spec:
             matchLabels: { zhiye/component: user-service }
       ports:
         - { protocol: TCP, port: 8080 }
+    # 只读站点网关（zhiye-site）在预览工作负载缺失或版本变更时，经 HMAC 签名委托 zhiye-api 执行构建/恢复（/internal/service-runtime/**）
+    - from:
+        - podSelector:
+            matchLabels: { app: zhiye-site }
+      ports:
+        - { protocol: TCP, port: 8080 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

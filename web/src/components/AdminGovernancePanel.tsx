@@ -227,6 +227,7 @@ export function AdminGovernancePanel({
   const [profileWsId, setProfileWsId] = useState<string | null>(null);
   const [transferToWs, setTransferToWs] = useState('');
   const [transferIncludeConv, setTransferIncludeConv] = useState(true);
+  const [transferIncludeDs, setTransferIncludeDs] = useState(true);
   const [transferNote, setTransferNote] = useState('');
 
   // 全平台应用台账 / 人员资产花名册视图与过滤
@@ -561,6 +562,7 @@ export function AdminGovernancePanel({
     setTransferTarget(app);
     setTransferToWs('');
     setTransferIncludeConv(true);
+    setTransferIncludeDs(true);
     setTransferNote('');
   };
 
@@ -577,12 +579,17 @@ export function AdminGovernancePanel({
     const targetOpt = receiverPickerOptions.find((o) => o.value === transferToWs);
     const targetLabel = targetOpt ? formatOwnerIdentity(targetOpt).displayLabel : transferToWs;
     await runAction(`transfer-${transferTarget.id}`, async () => {
-      await api.adminTransferApp(transferTarget.id, {
+      const res = await api.adminTransferApp(transferTarget.id, {
         targetWorkspaceId: transferToWs,
         includeConversation: transferIncludeConv,
+        includeDataSources: transferIncludeDs,
         note: transferNote.trim() || undefined,
       });
-      toast(`已将应用「${transferTarget.name}」无损转移至 ${targetLabel}`, 'ok');
+      const unboundHint =
+        res.unboundDataSources && res.unboundDataSources.length > 0
+          ? `（原空间共享私有源 ${res.unboundDataSources.join('、')} 已按安全隔离解绑）`
+          : '';
+      toast(`已将应用「${transferTarget.name}」无损转移至 ${targetLabel}${unboundHint}`, 'ok');
       setTransferTarget(null);
     });
   };
@@ -1675,6 +1682,23 @@ export function AdminGovernancePanel({
                           <button type="button" className="dash-link" onClick={() => navigate('/apps/' + svc.appId)}>
                             查看工作台
                           </button>
+                          <button
+                            type="button"
+                            className="dash-link"
+                            onClick={() =>
+                              openTransferModal({
+                                id: svc.appId,
+                                name: svc.name,
+                                slug: svc.slug,
+                                workspaceId: svc.workspaceId,
+                                ownerName: svc.ownerName,
+                                ownerRealName: svc.ownerRealName,
+                                ownerLogin: svc.ownerLogin,
+                              })
+                            }
+                          >
+                            转移归属
+                          </button>
                           {svc.status === 'running' ? (
                             <>
                               <button
@@ -2676,6 +2700,14 @@ export function AdminGovernancePanel({
                 onChange={(e) => setTransferIncludeConv(e.target.checked)}
               />
               <span>同步迁移该应用关联的创造页会话与需求文档</span>
+            </label>
+            <label className="gov-option-check" style={{ marginTop: 4 }}>
+              <input
+                type="checkbox"
+                checked={transferIncludeDs}
+                onChange={(e) => setTransferIncludeDs(e.target.checked)}
+              />
+              <span>同步迁移该应用独占的私有数据源（若接收方已有同接口自动平滑改绑）</span>
             </label>
             <label>
               <span>交接备注（写入审计日志）</span>

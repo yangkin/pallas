@@ -284,4 +284,37 @@ class AppAssistantServiceTest extends IntegrationTest {
         assertThat(batch.has(skillId)).isFalse();
         assertThat(batch.has(webId)).isFalse();
     }
+
+    @Test
+    void assistantResilienceDetectsUnclosedBlocksAndCapsWidePreviewRows() throws Exception {
+        // 1. 未闭合 :::report 检测（用于长报告被 max_tokens 截断时自动无缝续写）
+        assertThat(com.tcl.csot.zhiye.service.assistant.AppAssistantService.hasUnclosedVisualBlock(
+                "先看结论。\n:::report\n{\"title\":\"库存报告\",\"markdown\":\"## 一、概览")).isTrue();
+        assertThat(com.tcl.csot.zhiye.service.assistant.AppAssistantService.hasUnclosedVisualBlock(
+                "先看结论。\n:::report\n{\"title\":\"库存报告\",\"markdown\":\"## 一、概览\"}\n:::\n完成。")).isFalse();
+        assertThat(com.tcl.csot.zhiye.service.assistant.AppAssistantService.hasUnclosedVisualBlock("普通分析回答")).isFalse();
+
+        // 2. 宽表（30 列 × 100 行）暂存到聚合引擎时：previewRows 严格限缩，避免撑爆大模型上下文，同时保留全量行供精确聚合
+        var agg = new com.tcl.csot.zhiye.service.assistant.AssistantDataAggregator();
+        var rows = com.tcl.csot.zhiye.util.Json.M.createArrayNode();
+        for (int i = 0; i < 100; i++) {
+            var r = rows.addObject();
+            r.put("factory", i % 2 == 0 ? "T1" : "T2");
+            r.put("amount", 100.5);
+            for (int cIdx = 0; cIdx < 28; cIdx++) {
+                r.put("col_" + cIdx, "很长的宽表描述字段内容_" + "X".repeat(160));
+            }
+        }
+        var stored = agg.store("SAP宽表", rows);
+        assertThat(stored.path("rowCount").asInt()).isEqualTo(100);
+        assertThat(stored.path("previewRows").size()).isLessThanOrEqualTo(6);
+        assertThat(com.tcl.csot.zhiye.util.Json.write(stored.path("previewRows")).length()).isLessThanOrEqualTo(6000);
+
+        var aggSpec = com.tcl.csot.zhiye.util.Json.obj();
+        aggSpec.putArray("groupBy").add("factory");
+        aggSpec.putArray("metrics").addObject().put("op", "sum").put("field", "amount").put("alias", "total");
+        var res = agg.aggregate(stored.path("datasetId").asText(), aggSpec);
+        assertThat(res.path("matchedRows").asInt()).isEqualTo(100);
+        assertThat(res.path("rows").get(0).path("total").asDouble()).isEqualTo(5025.0);
+    }
 }
