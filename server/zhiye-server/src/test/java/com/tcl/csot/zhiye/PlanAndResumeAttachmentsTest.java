@@ -2,6 +2,7 @@ package com.tcl.csot.zhiye;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.repository.ConversationRepository;
+import com.tcl.csot.zhiye.repository.MessageRepository;
 import com.tcl.csot.zhiye.service.app.AppService;
 import com.tcl.csot.zhiye.service.chat.AskAttachments;
 import com.tcl.csot.zhiye.support.Client;
@@ -24,6 +25,7 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
     @Autowired AppService appService;
     @Autowired AskAttachments askAttachments;
     @Autowired ConversationRepository convRepo;
+    @Autowired MessageRepository messageRepo;
     @Autowired JdbcClient jdbc;
 
     private static byte[] htmlZip() throws Exception {
@@ -255,5 +257,22 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
         JsonNode versionFiles = c.ok(c.get("/api/versions/" + latestVid + "/files"));
         assertThat(versionFiles.toString()).contains("public/assets/later-turn-ui.zip");
         assertThat(versionFiles.toString()).contains("public/assets/later-turn-ui-unpacked/index.html");
+    }
+
+    @Test
+    void workbenchAssistantMessagePersistsAndReturnsThinking() throws Exception {
+        Client c = client();
+        String appId = c.createApp("做一个极简排班表").path("id").asText();
+        messageRepo.insertAssistant(appId, "已为你梳理排班模块结构。", "先分析周视图与换班冲突校验逻辑。", null, "ok");
+
+        JsonNode msgs = c.ok(c.get("/api/apps/" + appId + "/messages"));
+        boolean found = false;
+        for (JsonNode m : msgs) {
+            if ("assistant".equals(m.path("role").asText()) && m.path("content").asText().contains("排班模块结构")) {
+                assertThat(m.path("thinking").asText()).contains("换班冲突校验逻辑");
+                found = true;
+            }
+        }
+        assertThat(found).isTrue();
     }
 }

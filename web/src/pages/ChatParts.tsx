@@ -89,8 +89,8 @@ export function FileCard({ name, body, done, active, onPreview }: { name: string
 /** 清理思考过程中偶尔提及的内部控制协议标记，避免原始标签泄漏给用户 */
 function cleanThinkingText(raw: string): string {
   return raw
-    .replace(/\[\[(?:build(?::[^\]]*)?|next|\/?file(?::[^\]]*)?|\/?plan|execute|shape:[^\]]*)\]\]/gi, '')
-    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?|\/?plan|execute|shape:[^\]\r\n]*)?$/gi, '')
+    .replace(/\[\[(?:build(?::[^\]]*)?|create-plan(?::[^\]]*)?|modify(?::[^\]]*)?|ask(?::[^\]]*)?|next|\/?file(?::[^\]]*)?|\/?plan|execute|shape:[^\]]*)\]\]/gi, '')
+    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|create-plan(?::[^\]\r\n]*)?|modify(?::[^\]\r\n]*)?|ask(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?|\/?plan|execute|shape:[^\]\r\n]*)?$/gi, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

@@ -156,7 +156,7 @@ public class AskController {
                         cancelled::get,
                         (reply) -> {
                             if (appForSave != null && !cancelled.get()) {
-                                messages.insert(appForSave, "assistant", reply.content(), null, null, "ok");
+                                messages.insertAssistant(appForSave, reply.content(), reply.thinking(), null, "ok");
                             }
                         },
                         (name, data) -> {

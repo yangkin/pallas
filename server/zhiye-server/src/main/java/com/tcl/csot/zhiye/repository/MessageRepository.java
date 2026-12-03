@@ -14,7 +14,13 @@ import java.util.Optional;
 public class MessageRepository {
     public record MessageRow(String id, String appId, String role, String content, JsonNode elementContext,
                              String taskId, String status, java.time.Instant createdAt, JsonNode assetIds, JsonNode skillAppIds,
-                             boolean steer) {}
+                             boolean steer, String thinking) {
+        public MessageRow(String id, String appId, String role, String content, JsonNode elementContext,
+                          String taskId, String status, java.time.Instant createdAt, JsonNode assetIds, JsonNode skillAppIds,
+                          boolean steer) {
+            this(id, appId, role, content, elementContext, taskId, status, createdAt, assetIds, skillAppIds, steer, null);
+        }
+    }
 
     private final JdbcClient jdbc;
 
@@ -23,7 +29,8 @@ public class MessageRepository {
     private static MessageRow map(java.sql.ResultSet rs, int i) throws java.sql.SQLException {
         return new MessageRow(rs.getString("id"), rs.getString("app_id"), rs.getString("role"), rs.getString("content"),
                 Json.read(rs.getString("element_context")), rs.getString("task_id"), rs.getString("status"), Db.ts(rs, "created_at"),
-                Json.read(rs.getString("asset_ids")), Json.read(rs.getString("skill_app_ids")), rs.getBoolean("steer"));
+                Json.read(rs.getString("asset_ids")), Json.read(rs.getString("skill_app_ids")), rs.getBoolean("steer"),
+                rs.getString("thinking"));
     }
 
     public MessageRow insert(String appId, String role, String content, JsonNode elementContext, String taskId, String status) {
@@ -37,11 +44,23 @@ public class MessageRepository {
 
     public MessageRow insert(String appId, String role, String content, JsonNode elementContext, String taskId, String status,
                              List<String> assetIds, List<String> skillAppIds) {
+        return insert(appId, role, content, elementContext, taskId, status, assetIds, skillAppIds, null);
+    }
+
+    public MessageRow insertAssistant(String appId, String content, String thinking, String taskId, String status) {
+        return insert(appId, "assistant", content, null, taskId, status, null, null, thinking);
+    }
+
+    public MessageRow insert(String appId, String role, String content, JsonNode elementContext, String taskId, String status,
+                             List<String> assetIds, List<String> skillAppIds, String thinking) {
         String id = Ids.newId("msg");
-        jdbc.sql("insert into message (id, app_id, role, content, element_context, task_id, status, asset_ids, skill_app_ids) values (?,?,?,?,?::jsonb,?,?,?::jsonb,?::jsonb)")
+        String cleanThinking = thinking == null || thinking.isBlank() ? null
+                : (thinking.length() > 20000 ? thinking.substring(0, 20000) : thinking);
+        jdbc.sql("insert into message (id, app_id, role, content, element_context, task_id, status, asset_ids, skill_app_ids, thinking) values (?,?,?,?,?::jsonb,?,?,?::jsonb,?::jsonb,?)")
                 .params(id, appId, role, content, elementContext == null || elementContext.isNull() ? null : Json.write(elementContext), taskId, status,
                         assetIds == null || assetIds.isEmpty() ? null : Json.write(assetIds),
-                        skillAppIds == null || skillAppIds.isEmpty() ? null : Json.write(skillAppIds))
+                        skillAppIds == null || skillAppIds.isEmpty() ? null : Json.write(skillAppIds),
+                        cleanThinking)
                 .update();
         return find(id).orElseThrow();
     }

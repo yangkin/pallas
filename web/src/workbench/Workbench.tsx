@@ -8,7 +8,7 @@ import { isScriptApp, isServiceApp, isSkillApp, isTerminal, type Message, type T
 import { Icon, kindIcon } from '../lib/icons';
 import { copyText, downloadUrl } from '../lib/format';
 import { toast, useChat } from '../lib/store';
-import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
+import { LoadingState, PageGuideState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
 import { RenameModal } from '../components/RenameModal';
@@ -487,26 +487,34 @@ function Workbench({ id }: { id: string }) {
       </Shell>
     );
   const appStatus = (appQ.error as { status?: number } | null)?.status;
-  if ((!app && appQ.error) || appStatus === 404)
+  if ((!app && appQ.error && appStatus !== 404))
     return (
       <Shell>
-        {appQ.error && appStatus !== 404 ? (
-          <ErrorState message={errorMessage(appQ.error)} onRetry={() => appQ.refetch()} />
-        ) : (
-          <EmptyState title="这个应用暂时找不到了" desc="该应用可能已被删除或无访问权限，请从应用列表重新选择。" canCreate />
-        )}
-        <button className="subtle-button center-back" onClick={() => navigate('/apps')}>
-          返回应用列表
-        </button>
+        <PageGuideState
+          tone="error"
+          badge="加载异常"
+          icon="alert"
+          title="暂时没能打开这个应用"
+          desc={errorMessage(appQ.error)}
+          primaryAction={{ label: '重新加载', icon: 'refresh', onClick: () => void appQ.refetch() }}
+          secondaryAction={{ label: '返回应用列表', icon: 'grid', onClick: () => navigate('/apps') }}
+        />
       </Shell>
     );
-  if (!app)
+  if (!app || appStatus === 404)
     return (
       <Shell>
-        <EmptyState title="这个应用暂时找不到了" desc="该应用可能已被删除或无访问权限，请从应用列表重新选择。" canCreate />
-        <button className="subtle-button center-back" onClick={() => navigate('/apps')}>
-          返回应用列表
-        </button>
+        <PageGuideState
+          tone="notfound"
+          badge="404 · 应用不可访问"
+          icon="grid"
+          title="这个应用暂时找不到了"
+          desc="它可能已被移入回收站、永久清理，或当前账号暂无访问权限。你可以回到应用列表继续工作，或直接新建一个应用。"
+          primaryAction={{ label: '返回应用列表', icon: 'grid', onClick: () => navigate('/apps') }}
+          secondaryAction={{ label: '去创造新应用', icon: 'plus', onClick: () => navigate('/create') }}
+          footerHint="误删了应用？"
+          footerAction={{ label: '去「历史 · 回收站」找回 →', onClick: () => navigate('/history') }}
+        />
       </Shell>
     );
 

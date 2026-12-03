@@ -71,26 +71,56 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
     const { error } = this.state;
     if (!error) return this.props.children;
     const chunk = isChunkError(error);
+    if (this.props.page) {
+      return (
+        <div className="page-guide-stage is-error" role="alert">
+          <div className="page-guide-card">
+            <div className="page-guide-emblem" aria-hidden="true">
+              <span className="page-guide-halo" />
+              <span className="page-guide-icon">
+                <Icon name="alert" />
+              </span>
+            </div>
+            <span className="page-guide-badge">{chunk ? '版本已更新' : '页面异常'}</span>
+            <h2>{this.props.area}没能打开</h2>
+            <p className="page-guide-desc">
+              {chunk
+                ? '加载页面资源时网络中断或 Pallas 刚刚发布了新版本，刷新即可恢复，你的草稿和记录不会丢失。'
+                : '当前界面遇到了一点异常，其他区域与已保存数据不受影响。'}
+            </p>
+            <div className="page-guide-actions">
+              <button type="button" className="page-guide-btn page-guide-primary" onClick={this.reset}>
+                <Icon name="refresh" />
+                重新尝试
+              </button>
+              <button type="button" className="page-guide-btn page-guide-secondary" onClick={() => window.location.reload()}>
+                刷新页面
+              </button>
+            </div>
+            <div className="page-guide-foot">
+              <a className="page-guide-link" href="/apps">
+                返回应用列表 →
+              </a>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
-      <div className={`empty-state error-state boundary-error ${this.props.page ? 'boundary-page' : ''}`} role="alert">
+      <div className="empty-state error-state boundary-error" role="alert">
         <span>
           <Icon name="alert" />
         </span>
         <h3>{this.props.area}没能打开</h3>
         <p>{chunk ? '加载页面文件时网络中断了，或者 Pallas 刚更新过。其他区域不受影响，你的草稿也还在。' : '这一块出了点问题，其他区域不受影响。'}</p>
         <div className="boundary-actions">
-          <button className="subtle-button" onClick={this.reset}>
+          <button type="button" className="subtle-button" onClick={this.reset}>
             <Icon name="refresh" />
             重试
           </button>
-          <button className="text-button" onClick={() => window.location.reload()}>
+          <button type="button" className="text-button" onClick={() => window.location.reload()}>
             刷新整个页面
           </button>
-          {this.props.page ? (
-            <a className="text-button" href="/create">
-              回到创造
-            </a>
-          ) : null}
         </div>
       </div>
     );

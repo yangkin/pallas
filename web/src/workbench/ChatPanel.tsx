@@ -2213,6 +2213,7 @@ function MessageItem({
             </span>
           ) : null}
         </b>
+        {m.thinking ? <ThinkingBlock text={m.thinking} live={false} /> : null}
         {steps}
         {/* 与流式气泡一致：落库后的回答也按 markdown 渲染（renderMarkdown 内部已做清洗） */}
         {m.content ? (

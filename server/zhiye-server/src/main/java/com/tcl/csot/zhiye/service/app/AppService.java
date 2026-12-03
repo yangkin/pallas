@@ -407,7 +407,7 @@ public class AppService {
             }
         }
         if (!reply.isEmpty()) {
-            messages.insert(appId, "assistant", reply, null, null, "ok");
+            messages.insertAssistant(appId, reply, res.thinking(), null, "ok");
         }
         Map<String, Object> appDetail = (updated || shapeChanged || startedTask != null) ? detail(ws, appId) : null;
         return new PlanChatOutcome(appDetail, startedTask);

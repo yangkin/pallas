@@ -755,9 +755,9 @@ public class AskService {
                         JsonNode tc = delta.get("tool_calls");
                         boolean hasTool = tc != null && tc.isArray() && !tc.isEmpty();
                         if (hasTool) mergeToolCalls(toolCalls, tc);
-                        JsonNode rc = delta.get("reasoning_content");
-                        if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) {
-                            roundThinking.append(rc.asText());
+                        String rcText = reasoningDelta(delta);
+                        if (!rcText.isEmpty()) {
+                            roundThinking.append(rcText);
                         }
                         streamThinking(delta, thinking, sink);
                         JsonNode cont = delta.get("content");
@@ -1784,12 +1784,20 @@ public class AskService {
     }
 
     /** 后台线程：把增量写给客户端 */
-    /** 模型的思考过程（reasoning_content）：原样流给界面（可折叠显示），并攒起来随回答一起保存 */
-    private void streamThinking(JsonNode delta, StringBuilder thinking, Sink sink) throws Exception {
+    /** 兼容主流推理模型流式字段：优先 reasoning_content（Kimi/DeepSeek/GLM），回退 reasoning（部分 OpenAI 兼容网关） */
+    private static String reasoningDelta(JsonNode delta) {
+        if (delta == null || !delta.isObject()) return "";
         JsonNode r = delta.get("reasoning_content");
-        if (r == null || !r.isTextual() || r.asText().isEmpty()) return;
-        if (thinking.length() < 20000) thinking.append(r.asText());
-        emit(sink, "thinking", Json.obj().put("text", r.asText()));
+        if (r == null || !r.isTextual() || r.asText().isEmpty()) r = delta.get("reasoning");
+        return r != null && r.isTextual() ? r.asText() : "";
+    }
+
+    /** 模型的思考过程（reasoning_content / reasoning）：原样流给界面（可折叠显示），并攒起来随回答一起保存 */
+    private void streamThinking(JsonNode delta, StringBuilder thinking, Sink sink) throws Exception {
+        String piece = reasoningDelta(delta);
+        if (piece.isEmpty()) return;
+        if (thinking.length() < 20000) thinking.append(piece);
+        emit(sink, "thinking", Json.obj().put("text", piece));
     }
 
     /** 上游错误给用户的话：额度用完要说清楚（五星AI岛个人额度 + 重置时间），其他错误统一一句 */
@@ -2065,8 +2073,8 @@ public class AskService {
                         JsonNode delta = n.path("choices").path(0).path("delta");
                         JsonNode tc = delta.get("tool_calls");
                         if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
-                        JsonNode rc = delta.get("reasoning_content");
-                        if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) roundThinking.append(rc.asText());
+                        String rcText = reasoningDelta(delta);
+                        if (!rcText.isEmpty()) roundThinking.append(rcText);
                         streamThinking(delta, thinking, sink);
                         if (stopped.getAsBoolean()) return;
                         JsonNode cont = delta.get("content");

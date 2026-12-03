@@ -371,6 +371,8 @@ export interface Message {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  /** 模型思考过程（工作台计划讨论与问答持久化返回，默认折叠展示） */
+  thinking?: string | null;
   elementContext: ElementContext | null;
   taskId: string | null;
   status: 'ok' | 'pending' | 'failed' | 'cancelled';

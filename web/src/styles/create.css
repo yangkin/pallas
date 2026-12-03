@@ -478,6 +478,8 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 .conversation-disclaimer{margin:0 0 -14px;text-align:center;font-size:11.5px;color:#b0bdcd}
 
 /* 会话与工作台共用：思考过程（精致柔和卡片，思考中自动跟随滚动，正文开始后收起） */
+.assistant-content>.assistant-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.assistant-content>.assistant-head small{margin-left:0}
 .chat-thinking{margin:2px 0 10px;display:inline-flex;flex-direction:column;max-width:100%}
 .chat-thinking.is-open{display:flex;width:100%;border:1px solid #e6ecf5;border-radius:12px;background:linear-gradient(180deg,#fafcff 0%,#f7f9fc 100%);overflow:hidden;box-shadow:0 1px 3px rgba(24,39,75,.04)}
 .chat-thinking.live.is-open{border-color:#d2e2ff;background:linear-gradient(180deg,#f8fbff 0%,#f4f8ff 100%)}
@@ -714,3 +716,35 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 }
 /* 手机上会话页上方还有带导航按钮的顶栏：会话区占剩下的高度，输入框不被挤出屏幕 */
 @media (max-width: 760px) { .main-chat { display: flex; flex-direction: column; height: 100dvh; min-height: 0; } .main-chat > .topbar { flex: none; } .main-chat .chat-page { flex: 1; min-height: 0; height: auto; } }
+
+/* 全页异常 / 404 引导页（Pallas 浅色极简风，主次按钮清晰对齐） */
+.empty-state-actions{display:inline-flex;align-items:center;justify-content:center;gap:10px;margin-top:20px;flex-wrap:wrap}
+.empty-state-actions button{margin-top:0}
+.page-guide-stage{min-height:100dvh;width:100%;display:flex;align-items:center;justify-content:center;padding:32px 24px;background:radial-gradient(680px 340px at 50% 24%,rgba(22,93,255,.07),transparent 72%),#f7f9fc;box-sizing:border-box}
+.page-guide-stage.is-error{background:radial-gradient(680px 340px at 50% 24%,rgba(217,48,37,.055),transparent 72%),#f7f9fc}
+.page-guide-card{width:100%;max-width:460px;padding:38px 34px 28px;border-radius:20px;background:#ffffff;border:1px solid #e6ecf5;box-shadow:0 16px 42px rgba(15,23,42,.06),0 1px 3px rgba(15,23,42,.03);text-align:center;display:flex;flex-direction:column;align-items:center}
+.page-guide-emblem{position:relative;width:72px;height:72px;display:flex;align-items:center;justify-content:center;margin-bottom:16px}
+.page-guide-halo{position:absolute;inset:0;border-radius:24px;background:linear-gradient(135deg,rgba(22,93,255,.14),rgba(99,144,255,.04));border:1px solid rgba(22,93,255,.12)}
+.page-guide-stage.is-error .page-guide-halo{background:linear-gradient(135deg,rgba(217,48,37,.13),rgba(249,115,22,.04));border-color:rgba(217,48,37,.14)}
+.page-guide-icon{position:relative;width:48px;height:48px;border-radius:15px;background:#ffffff;color:#165dff;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px rgba(22,93,255,.12)}
+.page-guide-icon .icon{width:22px;height:22px;stroke-width:1.9}
+.page-guide-stage.is-error .page-guide-icon{color:#d93025;box-shadow:0 6px 16px rgba(217,48,37,.12)}
+.page-guide-badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:600;letter-spacing:.2px;color:#165dff;background:#eef4ff;border:1px solid #d6e4ff}
+.page-guide-stage.is-error .page-guide-badge{color:#d93025;background:#fff1f0;border-color:#ffd6d2}
+.page-guide-card h2{margin:14px 0 0;font-size:20px;font-weight:600;color:#1d2939;letter-spacing:-.25px;line-height:1.35}
+.page-guide-desc{margin:10px 0 0;font-size:13.5px;color:#667085;line-height:1.68;max-width:360px}
+.page-guide-actions{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:26px;flex-wrap:wrap;width:100%}
+.page-guide-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 18px;border-radius:10px;font:inherit;font-size:13.5px;font-weight:500;cursor:pointer;transition:transform .14s ease,box-shadow .16s ease,background .15s ease,border-color .15s ease;white-space:nowrap}
+.page-guide-btn .icon{width:15px;height:15px}
+.page-guide-primary{background:#165dff;color:#ffffff;border:1px solid #165dff;box-shadow:0 6px 16px rgba(22,93,255,.22)}
+.page-guide-primary:hover{background:#0e4be0;border-color:#0e4be0;box-shadow:0 8px 20px rgba(22,93,255,.28);transform:translateY(-1px)}
+.page-guide-secondary{background:#ffffff;color:#344054;border:1px solid #d6dfec}
+.page-guide-secondary:hover{background:#f5f8fd;border-color:#b8c8e2;color:#1d2939}
+.page-guide-foot{width:100%;margin-top:24px;padding-top:16px;border-top:1px solid #f0f3f8;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12.5px;color:#8a98ad;flex-wrap:wrap}
+.page-guide-link{border:0;background:transparent;padding:2px 4px;color:#165dff;font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;text-decoration:none;border-radius:6px;transition:background .15s ease,color .15s ease}
+.page-guide-link:hover{background:#eef4ff;color:#0e4be0}
+@media (max-width:520px){
+  .page-guide-card{padding:30px 22px 24px}
+  .page-guide-actions{flex-direction:column}
+  .page-guide-btn{width:100%}
+}

@@ -273,6 +273,7 @@ public class Views {
         m.put("id", r.id());
         m.put("role", r.role());
         m.put("content", r.content());
+        if (r.thinking() != null && !r.thinking().isBlank()) m.put("thinking", r.thinking());
         m.put("elementContext", r.elementContext());
         m.put("assetIds", r.assetIds() == null ? java.util.List.of() : r.assetIds());
         // 附件名和类型一并返回，消息上直接显示 / 预览
