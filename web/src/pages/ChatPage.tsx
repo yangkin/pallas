@@ -10,6 +10,7 @@ import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
+import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
 import { ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, type SkillRef } from '../components/ComposerPopovers';
 import { ComposerCapabilityTray, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { ErrorState, LoadingState } from '../components/EmptyState';
@@ -115,6 +116,8 @@ export function ChatPage() {
   const [skills, setSkills] = useState<SkillRef[]>(initial?.skills ?? []);
   const [sources, setSources] = useState<SkillRef[]>(initial?.sources ?? []);
   const [asking, setAsking] = useState(false);
+  const [waitingUpload, setWaitingUpload] = useState(false);
+  const waitingUploadRef = useRef(false);
   const [building, setBuilding] = useState(false);
   const [sourceSaving, setSourceSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -157,11 +160,22 @@ export function ChatPage() {
   const busy = asking || building || sourceSaving;
   const composer = useComposerAssets({
     getAttachments: () => attachmentsRef.current,
-    addAttachment: (asset) =>
-      setAttachments((list) => (list.length < MAX_ATTACHMENTS && !list.some((a) => a.id === asset.id) ? [...list, asset] : list)),
-    removeAttachment: (assetId) => setAttachments((list) => list.filter((a) => a.id !== assetId)),
+    addAttachment: (asset) => {
+      const cur = attachmentsRef.current;
+      if (cur.length < MAX_ATTACHMENTS && !cur.some((a) => a.id === asset.id)) {
+        const next = [...cur, asset];
+        attachmentsRef.current = next;
+        setAttachments(next);
+      }
+    },
+    removeAttachment: (assetId) => {
+      const next = attachmentsRef.current.filter((a) => a.id !== assetId);
+      attachmentsRef.current = next;
+      setAttachments(next);
+    },
     getText: () => promptRef.current,
     setText: (next) => {
+      promptRef.current = next;
       setPrompt(next);
       setActionError('');
     },
@@ -328,14 +342,28 @@ export function ChatPage() {
   };
 
   const send = async (override?: string, again?: { skills: SkillRef[]; assets: Asset[]; replace: string[] }) => {
-    if (!again && composer.uploading) {
-      toast('附件正在上传中，请稍候片刻再发送。');
-      return;
+    if (!id || action.current || sourceSaving || waitingUploadRef.current) return;
+    let sentAssets = again ? again.assets : [...attachmentsRef.current];
+    if (!again && composer.isUploading()) {
+      waitingUploadRef.current = true;
+      setWaitingUpload(true);
+      try {
+        const waited = await composer.waitForUploads();
+        sentAssets = mergeUniqueAssets(attachmentsRef.current, waited.uploaded);
+        attachmentsRef.current = sentAssets;
+        setAttachments(sentAssets);
+        if (!waited.ok) {
+          toast('部分附件上传未成功，已暂缓发送，请检查附件后重试。', 'error');
+          return;
+        }
+      } finally {
+        waitingUploadRef.current = false;
+        setWaitingUpload(false);
+      }
     }
-    const sentAssets = again ? again.assets : attachmentsRef.current;
-    const rawContent = (override ?? prompt).trim();
+    const rawContent = (override ?? promptRef.current).trim();
     const baseContent = rawContent || (sentAssets.length ? '请根据我附上的参考内容帮我处理' : '');
-    if (!id || !baseContent || action.current || sourceSaving) return;
+    if (!baseContent || action.current || sourceSaving) return;
     const content = again || override !== undefined ? baseContent : appendEcosystemContext(baseContent, ecosystems);
     // 重试：去掉失败的那一问一答，用原来的文字、技能、附件重新发
     if (again) setMessages((list) => list.filter((m) => !again.replace.includes(m.id)));
@@ -365,9 +393,12 @@ export function ChatPage() {
       { id: assistantId, role: 'assistant', content: '', createdAt: new Date(stamp).toISOString(), pending: true },
     ]);
     if (!again) {
+      promptRef.current = '';
       setPrompt('');
       if (id) saveDraft('chat:' + id, null);
-      setAttachments([]);
+      const remaining = removeSentAssets(attachmentsRef.current, sentAssets);
+      attachmentsRef.current = remaining;
+      setAttachments(remaining);
       if (override === undefined) setEcosystems([]);
     }
     const ctrl = new AbortController();
@@ -765,11 +796,11 @@ export function ChatPage() {
                     type="button"
                     className="send-button chat-send"
                     aria-label="发送消息"
-                    title={composer.uploading ? '附件上传中，请稍候…' : '发送消息'}
-                    disabled={(!prompt.trim() && !attachments.length) || busy || composer.uploading}
+                    title={composer.uploading || waitingUpload ? '点击后将在附件上传完成时自动发送' : '发送消息'}
+                    disabled={(!prompt.trim() && !attachments.length && !composer.pending.length) || busy || waitingUpload}
                     onClick={() => void send()}
                   >
-                    <Icon name={building || composer.uploading ? 'refresh' : 'send'} className={building || composer.uploading ? 'spinning' : ''} />
+                    <Icon name={building || composer.uploading || waitingUpload ? 'refresh' : 'send'} className={building || composer.uploading || waitingUpload ? 'spinning' : ''} />
                   </button>
                 )}
               </div>

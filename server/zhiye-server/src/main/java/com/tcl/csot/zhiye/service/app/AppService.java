@@ -564,7 +564,10 @@ public class AppService {
         String billing = com.tcl.csot.zhiye.service.llm.LlmRouter.normalizeBilling(
                 body.hasNonNull("billingType") ? body.path("billingType").asText() : null);
         if (billing != null) input.put("modelBilling", billing);
-        if (!msgAssets.isEmpty()) input.set("assetIds", Json.M.valueToTree(msgAssets));
+        if (!msgAssets.isEmpty()) {
+            mergeAppAssets(ws, app.id(), msgAssets);
+            input.set("assetIds", Json.M.valueToTree(msgAssets));
+        }
         if (!msgSkills.isEmpty()) input.set("skillAppIds", Json.M.valueToTree(msgSkills));
         // 用户发起全新修改时，收口上一轮已停止/失败的遗留检查点，始终从当前稳定版本干净开始（想接着做请点「继续」）
         taskService.discardPendingStoppedCheckpoints(app.id());
@@ -614,6 +617,33 @@ public class AppService {
         if (!display.isEmpty()) input.put("displayTitle", display);
         drafts.find(app.id()).ifPresent(d -> input.set("draftPatches", d.patches()));
         List<String> msgAssets = validAssets(ws, assetIds);
+        if (!msgAssets.isEmpty()) {
+            mergeAppAssets(ws, app.id(), msgAssets);
+        }
+        // 多轮对话中用户在更早轮次上传过 ZIP/图片/文档，但本轮仅说「按刚才的文件改」：
+        // 自动将应用素材库中尚未落盘到 public/assets/ 的附件一并交给本次修改任务拷入/解压，绝不要求用户重传
+        LinkedHashSet<String> effectiveAssets = new LinkedHashSet<>(msgAssets);
+        AppRow freshApp = apps.find(ws, app.id()).orElse(app);
+        if (freshApp.assetIds() != null && !freshApp.assetIds().isEmpty()) {
+            java.util.Set<String> existingPublicNames = new java.util.HashSet<>();
+            try {
+                for (var f : git.listFiles(app.id(), base.gitCommit())) {
+                    if (f.path().startsWith("public/assets/")) {
+                        existingPublicNames.add(f.path().substring("public/assets/".length()));
+                    }
+                }
+            } catch (Exception ignored) { }
+            for (String aid : freshApp.assetIds()) {
+                if (aid == null || aid.isBlank() || effectiveAssets.contains(aid)) continue;
+                String fname = jdbc.sql("select name from asset where id = ? and workspace_id = ?")
+                        .params(aid, ws).query(String.class).optional().orElse(null);
+                if (fname == null) continue;
+                String safeName = fname.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
+                if (!existingPublicNames.contains(fname) && !existingPublicNames.contains(safeName)) {
+                    effectiveAssets.add(aid);
+                }
+            }
+        }
         List<String> msgSkills = skillAppIds == null || skillAppIds.isEmpty() ? List.of()
                 : skillRefs.validate(ws, Json.M.valueToTree(skillAppIds));
         if (modelRef != null && !modelRef.isBlank() && Catalog.validModel(modelRef)) {
@@ -621,7 +651,7 @@ public class AppService {
         }
         String billing = com.tcl.csot.zhiye.service.llm.LlmRouter.normalizeBilling(billingType);
         if (billing != null) input.put("modelBilling", billing);
-        if (!msgAssets.isEmpty()) input.set("assetIds", Json.M.valueToTree(msgAssets));
+        if (!effectiveAssets.isEmpty()) input.set("assetIds", Json.M.valueToTree(List.copyOf(effectiveAssets)));
         if (!msgSkills.isEmpty()) input.set("skillAppIds", Json.M.valueToTree(msgSkills));
         taskService.discardPendingStoppedCheckpoints(app.id());
         TaskRow t = taskService.create(ws, app.id(), "modify", base.id(), input, null, 1, null);

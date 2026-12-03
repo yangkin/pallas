@@ -3,6 +3,7 @@ package com.tcl.csot.zhiye;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.repository.ConversationRepository;
 import com.tcl.csot.zhiye.service.app.AppService;
+import com.tcl.csot.zhiye.service.chat.AskAttachments;
 import com.tcl.csot.zhiye.support.Client;
 import com.tcl.csot.zhiye.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** 验证创造/计划/恢复阶段上传 HTML 压缩包完整持久化、解包入仓，以及工作台回显来源会话附件与 URL 标题防误截断。 */
 class PlanAndResumeAttachmentsTest extends IntegrationTest {
     @Autowired AppService appService;
+    @Autowired AskAttachments askAttachments;
     @Autowired ConversationRepository convRepo;
     @Autowired JdbcClient jdbc;
 
@@ -180,5 +182,78 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
         }
         assertThat(userIdx).isGreaterThanOrEqualTo(0);
         assertThat(assistantIdx).isGreaterThan(userIdx);
+    }
+
+    @Test
+    void historicalZipContextPreservesCodePreviewAndReadUploadedAssetToolWorksAcrossTurns() throws Exception {
+        Client c = client();
+        // 构造一个包含 60 个文件（模拟大型前端代码包）的 ZIP
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream out = new ZipOutputStream(bos)) {
+            for (int i = 0; i < 58; i++) {
+                out.putNextEntry(new ZipEntry("frontend/src/components/ModuleItem" + i + ".ts"));
+                out.write(("export const item" + i + " = " + i + ";\n").getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+            out.putNextEntry(new ZipEntry("frontend/index.html"));
+            out.write("<!doctype html><html><body><h1>客户索赔管理前端骨架</h1></body></html>".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new ZipEntry("frontend/src/pages/ClaimDetail.vue"));
+            out.write("<template><section class=\"claim-detail\">索赔详情审批页</section></template>".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        var up = c.upload("/api/assets", "claims-frontend.zip", "application/zip", bos.toByteArray(), Map.of());
+        assertThat(up.status()).isEqualTo(200);
+        String zipId = up.json().path("id").asText();
+        String ws = jdbc.sql("select workspace_id from asset where id = ?").param(zipId).query(String.class).single();
+
+        // 1. 历史附件上下文必须同时保留文件清单、assetId、禁止要求重传提示以及 HTML 预览内容
+        String hist = askAttachments.historicalContext(ws, List.of(zipId));
+        assertThat(hist).contains("assetId=" + zipId);
+        assertThat(hist).contains("严禁要求用户「重新上传 / 再发一次」");
+        assertThat(hist).contains("frontend/index.html");
+        assertThat(hist).contains("客户索赔管理前端骨架");
+
+        // 2. readAssetContent 支持按精确路径或短后缀路径按需读取压缩包内任意文件完整源码
+        String exact = askAttachments.readAssetContent(ws, zipId, "frontend/src/pages/ClaimDetail.vue");
+        assertThat(exact).contains("索赔详情审批页");
+        String suffix = askAttachments.readAssetContent(ws, zipId, "ClaimDetail.vue");
+        assertThat(suffix).contains("索赔详情审批页");
+
+        // 3. 严格工作空间隔离：其他工作空间无法读取该附件
+        String otherWs = askAttachments.readAssetContent("ws_other_forbidden", zipId, "frontend/index.html");
+        assertThat(otherWs).doesNotContain("客户索赔管理前端骨架");
+    }
+
+    @Test
+    void readyPhaseUploadedZipPersistsOnAppAndAutoCarriesToLaterAutonomousModify() throws Exception {
+        Client c = client();
+        String appId = c.createApp("做一个极简仪表盘").path("id").asText();
+        String genTid = c.ok(c.post("/api/apps/" + appId + "/generate", Map.of())).path("id").asText();
+        assertThat(c.waitTask(genTid).path("status").asText()).isEqualTo("SUCCEEDED");
+
+        // 第 1 轮在工作台 ready 阶段上传前端参考压缩包并合并到应用素材库
+        var up = c.upload("/api/assets", "later-turn-ui.zip", "application/zip", htmlZip(), Map.of());
+        assertThat(up.status()).isEqualTo(200);
+        String zipId = up.json().path("id").asText();
+        String ws = jdbc.sql("select workspace_id from app where id = ?").param(appId).query(String.class).single();
+        appService.mergeAppAssets(ws, appId, List.of(zipId));
+
+        JsonNode detail = c.ok(c.get("/api/apps/" + appId));
+        assertThat(detail.path("assets").toString()).contains("later-turn-ui.zip");
+
+        // 第 2 轮不重新上传附件，仅口头发起自主修改：服务端必须自动携带尚未落盘到 public/assets/ 的压缩包并解包
+        Map<String, Object> modTask = appService.startAutonomousModify(
+                ws, appId, "按我之前传的压缩包样式调整首页", "按参考压缩包优化首页", "按刚才那个压缩包改吧",
+                List.of(), List.of(), null, null);
+        String modTid = String.valueOf(modTask.get("id"));
+        JsonNode done = c.waitTask(modTid);
+        assertThat(done.path("status").asText()).isEqualTo("SUCCEEDED");
+
+        JsonNode versions = c.ok(c.get("/api/apps/" + appId + "/versions"));
+        String latestVid = versions.get(0).path("id").asText();
+        JsonNode versionFiles = c.ok(c.get("/api/versions/" + latestVid + "/files"));
+        assertThat(versionFiles.toString()).contains("public/assets/later-turn-ui.zip");
+        assertThat(versionFiles.toString()).contains("public/assets/later-turn-ui-unpacked/index.html");
     }
 }

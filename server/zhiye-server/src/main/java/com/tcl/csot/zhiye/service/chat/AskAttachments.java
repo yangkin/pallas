@@ -143,15 +143,20 @@ public class AskAttachments {
         return out;
     }
 
-    /** 为多轮对话后续轮次提供轻量历史附件上下文：文档/表格保留结构化画像与摘要，图片仅保留引用避免重复传输 Base64。 */
+    /**
+     * 为多轮对话后续轮次提供持久化历史附件上下文（调用方按最新上传优先传入 earlierAssetIds）：
+     * - 文档/表格/ZIP 压缩包保留结构化摘要与关键代码片段，并标注 assetId 供 read_uploaded_asset 按需查阅完整内容；
+     * - ZIP 压缩包单独均衡文件清单与代码预览预算，绝不因文件列表过长把源码预览全部截掉；
+     * - 图片保留文件名与 assetId 引用（避免重复传输 Base64），明确告知模型无需用户重传。
+     */
     public String historicalContext(String ws, List<String> earlierAssetIds) {
         if (earlierAssetIds == null || earlierAssetIds.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
         int docCount = 0;
         int totalChars = 0;
-        final int maxDocs = 3;
-        final int perDocCap = 2600;
-        final int totalCap = 6500;
+        final int maxDocs = 8;
+        final int perDocCap = 8000;
+        final int totalCap = 24000;
         for (String id : earlierAssetIds) {
             if (id == null || id.isBlank()) continue;
             AssetService.Content c;
@@ -162,27 +167,179 @@ public class AskAttachments {
             }
             if (c == null) continue;
             if (c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml")) {
-                sb.append("- 前序上传图片：`").append(c.name())
-                        .append("`（已在上传当轮完成视觉识别；构建应用时原图会自动拷贝至 `public/assets/`）\n");
+                sb.append("- 前序上传图片：`").append(c.name()).append("` (assetId=").append(id)
+                        .append(")（已持久化保存，已在上传当轮完成视觉识别；构建或修改应用时原图会自动拷贝至 `public/assets/`，无需用户重传）\n");
                 continue;
             }
             if (docCount >= maxDocs || totalChars >= totalCap) {
-                sb.append("- 前序上传文件：`").append(c.name()).append("`（构建应用时原文件会自动拷贝至 `public/assets/`）\n");
-                continue;
-            }
-            String text = extract(c.name(), c.mime(), c.data());
-            if (text == null || text.isBlank()) {
-                sb.append("- 前序上传文件：`").append(c.name()).append("`（构建应用时原文件会自动拷贝至 `public/assets/`）\n");
+                sb.append("- 前序上传文件：`").append(c.name()).append("` (assetId=").append(id)
+                        .append(")（已持久化保存，可调用 `read_uploaded_asset` 读取完整内容；构建/修改应用时原文件会自动拷贝至 `public/assets/`）\n");
                 continue;
             }
             int room = Math.min(perDocCap, totalCap - totalChars);
-            if (text.length() > room) text = text.substring(0, room) + "\n……（历史附件摘要已截断，完整文件将随构建拷入 public/assets/）";
+            String lower = c.name() == null ? "" : c.name().toLowerCase();
+            boolean isZip = lower.endsWith(".zip")
+                    || "application/zip".equalsIgnoreCase(c.mime())
+                    || "application/x-zip-compressed".equalsIgnoreCase(c.mime());
+            String text;
+            if (isZip && !EncryptedDocs.isEncryptedContainer(c.data())) {
+                try {
+                    text = zipSummaryBounded(c.name(), c.data(), room);
+                } catch (Exception e) {
+                    text = extract(c.name(), c.mime(), c.data());
+                }
+            } else {
+                text = extract(c.name(), c.mime(), c.data());
+            }
+            if (text == null || text.isBlank()) {
+                sb.append("- 前序上传文件：`").append(c.name()).append("` (assetId=").append(id)
+                        .append(")（已持久化保存；构建/修改应用时原文件会自动拷贝至 `public/assets/`）\n");
+                continue;
+            }
+            if (text.length() > room) {
+                text = text.substring(0, room) + "\n……（历史附件摘要已截断；如需查看完整正文或压缩包内指定文件，请调用 read_uploaded_asset(asset_id=\"" + id + "\")，切勿要求用户重新上传）";
+            }
             totalChars += text.length();
             docCount++;
-            sb.append("### 前序上传文件：").append(c.name()).append('\n').append(text).append("\n\n");
+            sb.append("### 前序上传文件：").append(c.name()).append(" (assetId=").append(id).append(")\n")
+                    .append(text).append("\n\n");
         }
         if (sb.isEmpty()) return "";
-        return "\n\n【本会话前序轮次上传的附件上下文（多轮对话持续有效；构建应用时所有原文件会自动拷贝至 public/assets/）】\n" + sb.toString().trim();
+        return "\n\n【本会话/本应用前序轮次已上传的附件上下文（已持久化保存在素材库中，多轮对话持续有效；构建或修改应用时原文件会自动拷贝/解压至 public/assets/。严禁要求用户「重新上传 / 再发一次」以下任何文件！如需查看某个文件或压缩包内某个具体源码文件，请直接调用 read_uploaded_asset 工具读取）】\n"
+                + sb.toString().trim();
+    }
+
+    /**
+     * 供对话模型按需读取已上传附件（或 ZIP 压缩包内指定路径文件）的完整文本内容。
+     * 严格按工作空间校验归属，防止跨租户访问，并防 Zip-Slip 与内存膨胀。
+     */
+    public String readAssetContent(String ws, String assetId, String entryPath) {
+        if (assetId == null || assetId.isBlank()) return "请提供有效的 asset_id（可从上下文里的 assetId=as_... 获取）。";
+        AssetService.Content c;
+        try {
+            c = assets.content(ws, assetId.trim());
+        } catch (com.tcl.csot.zhiye.exception.ApiException e) {
+            return "未找到该附件或无权限访问：" + e.getMessage();
+        } catch (Exception e) {
+            return "读取附件失败：" + e.getMessage();
+        }
+        if (c == null) return "未找到该附件（asset_id=" + assetId + "）。";
+        if (EncryptedDocs.isEncryptedContainer(c.data())) {
+            return EncryptedDocs.encryptedHint(c.name());
+        }
+        if (c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml")) {
+            return "「" + c.name() + "」是图片文件（" + c.mime() + "，" + formatShortBytes(c.data().length)
+                    + "），已持久化保存在本应用素材库中，构建/修改应用时会自动拷入 public/assets/，无需用户重新上传。";
+        }
+        String lower = c.name() == null ? "" : c.name().toLowerCase();
+        boolean isZip = lower.endsWith(".zip")
+                || "application/zip".equalsIgnoreCase(c.mime())
+                || "application/x-zip-compressed".equalsIgnoreCase(c.mime());
+        String wanted = entryPath == null ? "" : entryPath.trim();
+        if (isZip && !wanted.isEmpty()) {
+            try {
+                return readZipEntryText(c.name(), c.data(), wanted);
+            } catch (Exception e) {
+                return "读取压缩包条目失败：" + e.getMessage();
+            }
+        }
+        String text = extract(c.name(), c.mime(), c.data());
+        if (text == null || text.isBlank()) return unreadableNote(c.data(), c.name());
+        final int maxOut = 16000;
+        if (text.length() > maxOut) {
+            return text.substring(0, maxOut) + "\n……（内容较长，已截断至前 " + maxOut + " 字符）";
+        }
+        return text;
+    }
+
+    private static String readZipEntryText(String zipName, byte[] data, String rawPath) throws Exception {
+        String normWanted = safeZipEntryPath(rawPath);
+        if (normWanted == null) return "路径不合法：" + rawPath;
+        try {
+            return readZipEntryTextWithCharset(zipName, data, normWanted, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException gbkFallback) {
+            return readZipEntryTextWithCharset(zipName, data, normWanted, java.nio.charset.Charset.forName("GBK"));
+        }
+    }
+
+    private static String readZipEntryTextWithCharset(String zipName, byte[] data, String normWanted, java.nio.charset.Charset cs) throws Exception {
+        List<String> available = new ArrayList<>();
+        String suffixMatchPath = null;
+        byte[] suffixMatchBytes = null;
+        int suffixHits = 0;
+        try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(data), cs)) {
+            ZipEntry e;
+            int seen = 0;
+            while ((e = in.getNextEntry()) != null && seen++ < 2500) {
+                if (e.isDirectory()) continue;
+                String norm = safeZipEntryPath(e.getName());
+                if (norm == null) continue;
+                if (available.size() < 80) available.add(norm);
+                if (norm.equals(normWanted) || norm.equalsIgnoreCase(normWanted)) {
+                    byte[] bytes = readZipEntryBounded(in, 2L * 1024 * 1024);
+                    if (bytes == null) return "压缩包内文件「" + norm + "」超过 2 MB，请改读更小的源码文件。";
+                    return formatZipEntryResult(zipName, norm, bytes);
+                }
+                if (norm.toLowerCase().endsWith("/" + normWanted.toLowerCase())) {
+                    suffixHits++;
+                    if (suffixHits == 1) {
+                        suffixMatchPath = norm;
+                        suffixMatchBytes = readZipEntryBounded(in, 2L * 1024 * 1024);
+                    }
+                }
+            }
+        }
+        if (suffixHits == 1 && suffixMatchPath != null && suffixMatchBytes != null) {
+            return formatZipEntryResult(zipName, suffixMatchPath, suffixMatchBytes);
+        }
+        StringBuilder miss = new StringBuilder("压缩包「").append(zipName).append("」中未找到条目 `").append(normWanted).append("`。可用文件路径示例：\n");
+        for (String p : available) miss.append("- `").append(p).append("`\n");
+        return miss.toString();
+    }
+
+    private static String formatZipEntryResult(String zipName, String entryPath, byte[] bytes) {
+        if (EncryptedDocs.isEncryptedContainer(bytes)) return EncryptedDocs.encryptedHint(entryPath);
+        String text = extract(entryPath, "", bytes);
+        if (text == null || text.isBlank()) {
+            // 兜底按 UTF-8 文本尝试读取源码文件（如 .vue/.jsx/.less/.env 等）
+            int ctrl = 0;
+            int probe = Math.min(bytes.length, 512);
+            for (int i = 0; i < probe; i++) {
+                int b = bytes[i] & 0xff;
+                if (b == 0) { ctrl = probe; break; }
+                if (b < 9 || (b > 13 && b < 32)) ctrl++;
+            }
+            if (probe > 0 && ctrl < probe / 10) {
+                text = new String(bytes, StandardCharsets.UTF_8);
+            } else {
+                return "压缩包内文件「" + entryPath + "」为二进制文件（" + formatShortBytes(bytes.length) + "），无法按纯文本预览；构建时会自动解压至 public/assets/。";
+            }
+        }
+        final int maxOut = 16000;
+        if (text.length() > maxOut) {
+            text = text.substring(0, maxOut) + "\n……（文件较长，已截断至前 " + maxOut + " 字符）";
+        }
+        return "【压缩包「" + zipName + "」内文件：" + entryPath + "】\n" + text;
+    }
+
+    /** 面向历史上下文的均衡 ZIP 摘要：限制清单占比，保证多轮对话中始终同时看到文件结构与核心前端源码预览。 */
+    private static String zipSummaryBounded(String zipName, byte[] data, int charBudget) throws Exception {
+        String full = zipSummary(zipName, data);
+        if (full.length() <= charBudget) return full;
+        String marker = "\n### 关键文件内容预览";
+        int previewIdx = full.indexOf(marker);
+        if (previewIdx < 0) return full.substring(0, charBudget);
+        String manifestPart = full.substring(0, previewIdx);
+        String previewPart = full.substring(previewIdx);
+        int manifestCap = Math.min(manifestPart.length(), Math.max(1200, (int) (charBudget * 0.38)));
+        String clippedManifest = manifestPart.length() > manifestCap
+                ? manifestPart.substring(0, manifestCap) + "\n- …（其余文件可用 read_uploaded_asset 按需查阅）"
+                : manifestPart;
+        int remain = Math.max(400, charBudget - clippedManifest.length());
+        String clippedPreview = previewPart.length() > remain
+                ? previewPart.substring(0, remain) + "\n…（更多源码可调用 read_uploaded_asset 读取压缩包内具体文件）"
+                : previewPart;
+        return clippedManifest + clippedPreview;
     }
 
     static boolean isDocx(String name, String mime) {

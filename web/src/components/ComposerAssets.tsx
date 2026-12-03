@@ -12,6 +12,7 @@ import {
 } from '../lib/clipboardPaste';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
+import { createUploadWaiter } from '../lib/uploadWaiter';
 
 const MAX_ASSET_MB = 20;
 const UPLOAD_CONCURRENCY = 3;
@@ -77,6 +78,7 @@ export function useComposerAssets(options: {
   const [dragOver, setDragOver] = useState(false);
   const dragDepth = useRef(0);
   const pendingCountRef = useRef(0);
+  const waiterRef = useRef(createUploadWaiter<Asset>());
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
   // 卸载时释放未回收的本地预览 ObjectURL
@@ -109,9 +111,11 @@ export function useComposerAssets(options: {
       const skippedCount = incoming.length - list.length;
 
       const valid: { file: File; item: PendingUpload }[] = [];
+      let failedCount = 0;
       for (const file of list) {
         if (file.size > MAX_ASSET_MB * 1048576) {
           toast(`${file.name} 超过 ${MAX_ASSET_MB} MB，请压缩后再上传。`, 'error');
+          failedCount++;
           continue;
         }
         const previewUrl = file.type.startsWith('image/') && file.type !== 'image/svg+xml'
@@ -151,6 +155,7 @@ export function useComposerAssets(options: {
               );
             }
           } catch (err) {
+            failedCount++;
             toast(`${entry.file.name}：${errorMessage(err)}`, 'error');
           } finally {
             pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
@@ -163,7 +168,11 @@ export function useComposerAssets(options: {
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, valid.length) }, () => worker()));
+      const batchPromise = Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, valid.length) }, () => worker())).then(() => ({
+        uploaded,
+        failed: failedCount,
+      }));
+      await waiterRef.current.track(batchPromise);
 
       if (uploaded.length) {
         const imgCount = uploaded.filter((a) => a.mime.startsWith('image/')).length;
@@ -306,9 +315,14 @@ export function useComposerAssets(options: {
     },
   };
 
+  const isUploading = useCallback(() => pendingCountRef.current > 0 || waiterRef.current.isUploading(), []);
+  const waitForUploads = useCallback(() => waiterRef.current.waitAll(), []);
+
   return {
     pending,
     uploading: pending.length > 0,
+    isUploading,
+    waitForUploads,
     pasteNotice,
     dismissPasteNotice: () => setPasteNotice(null),
     dragOver,

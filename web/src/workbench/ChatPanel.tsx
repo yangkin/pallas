@@ -9,6 +9,7 @@ import { isScriptApp, isServiceApp, type AppDetail, type ElementContext, type Me
 import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
+import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
 import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
@@ -125,6 +126,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const focusTick = useChat((s) => s.focusTick);
   const [focusPulse, setFocusPulse] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [stopping, setStopping] = useState(false);
   const navigate = useNavigate();
   const [error, setError] = useState('');
@@ -241,7 +243,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     textareaRef: input,
     maxAttachments: MAX_ATTACHMENTS,
     maxChars: MAX_PROMPT_CHARS,
-    disabled: !canDropOrPaste || sending,
+    disabled: !canDropOrPaste,
   });
 
   // 切换应用时清理粘贴提示
@@ -409,14 +411,26 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
 
   /** forceModify：用户已经确认就在当前应用里做，不再判断意图 */
   const send = async (override?: string, forceModify = false) => {
-    if (composer.uploading) {
-      toast('附件正在上传中，请稍候片刻再发送。');
-      return;
-    }
-    const rawContent = (override ?? draft).trim();
-    const content = rawContent || (!runningTaskId && chatAssets.length ? '请根据我附上的参考内容帮我处理' : '');
-    if (!content || sending) return;
-    composer.dismissPasteNotice();
+    if (sendingRef.current || sending) return;
+    sendingRef.current = true;
+    try {
+      let currentAssets = [...useChat.getState().assets];
+      if (composer.isUploading()) {
+        setSending(true);
+        const waited = await composer.waitForUploads();
+        currentAssets = mergeUniqueAssets(useChat.getState().assets, waited.uploaded);
+        if (waited.uploaded.length) useChat.getState().setAssets(currentAssets);
+        if (!waited.ok) {
+          setSending(false);
+          toast('部分附件上传未成功，已暂缓发送，请检查附件后重试。', 'error');
+          return;
+        }
+        setSending(false);
+      }
+      const rawContent = (override ?? useChat.getState().draft).trim();
+      const content = rawContent || (!runningTaskId && currentAssets.length ? '请根据我附上的参考内容帮我处理' : '');
+      if (!content) return;
+      composer.dismissPasteNotice();
     // 正在等「继续」「方案确认」或「云服务确认」：输入框里说的话直接作为回复发给当前任务，不进队列
     const waitingPromptConfirm =
       runningTaskId && stream.taskId === runningTaskId && stream.confirm?.state === 'pending' && (stream.confirm.kind === 'continue' || stream.confirm.kind === 'choice')
@@ -485,10 +499,15 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setError(`「${otherBusy.name}」正在运行任务，完成后再试。`);
         return;
       }
-      const sentAssets = [...useChat.getState().assets];
+      const sentAssets = currentAssets;
       const sentAssetIds = sentAssets.map((a) => a.id);
       setSending(true);
       setError('');
+      const detachStoppedDraft = () => {
+        setDraft('');
+        if (sentAssets.length) useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+      };
+      let detached = false;
       try {
         if (!sentAssetIds.length && BACK_TO_PLAN_RE.test(content)) {
           if (!skill && app.planDoc && stream.taskId) {
@@ -509,12 +528,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           toast('已取消，不会自动继续生成。');
           return;
         }
+        detachStoppedDraft();
+        detached = true;
         if (REGEN_TASK_RE.test(content)) {
           const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
             ? await api.retryTask(stream.taskId)
             : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined, content);
-          setDraft('');
-          if (sentAssetIds.length) useChat.getState().setAssets([]);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
           void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
@@ -531,8 +550,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             sentAssetIds.length ? sentAssetIds : undefined,
             content,
           );
-          setDraft('');
-          if (sentAssetIds.length) useChat.getState().setAssets([]);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
           void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
@@ -543,14 +560,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
           ? await api.retryTask(stream.taskId)
           : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined, content);
-        setDraft('');
-        if (sentAssetIds.length) useChat.getState().setAssets([]);
         void qc.invalidateQueries({ queryKey: qk.app(app.id) });
         void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
         onTaskStarted(next);
         toast(sentAssetIds.length ? '已附带参考文件重新开始生成。' : '已重新开始生成。');
       } catch (err) {
+        if (detached) {
+          setDraft(rawContent);
+          if (sentAssets.length) useChat.getState().setAssets(mergeUniqueAssets(useChat.getState().assets, sentAssets));
+        }
         setError(errorMessage(err));
       } finally {
         setSending(false);
@@ -561,7 +580,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     if (runningTaskId) {
       const ctxNow = useChat.getState().elementContext;
       const hasElement = Boolean(ctxNow && ctxNow.appId === app.id);
-      if (chatAssets.length > 0 || chatSkills.length > 0 || hasElement) {
+      if (currentAssets.length > 0 || chatSkills.length > 0 || hasElement) {
         setError('排队消息暂不支持同时携带附件、技能或选中页面元素；请等当前任务完成后直接发送，或先移除附件/元素后再排队。');
         return;
       }
@@ -582,7 +601,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       return;
     }
     if (app.phase === 'plan') {
-      const sentAssets = [...useChat.getState().assets];
+      const sentAssets = currentAssets;
       const sentSkills = [...useChat.getState().skills];
       const planContent = appendEcosystemContext(content, ecosystems);
       // 纯粹的一句话开工确认（如「可以了，开始做吧」「立即执行」）：秒级启动生成，无需多等一轮对话
@@ -608,7 +627,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setDraft('');
       setEcosystems([]);
       useChat.getState().setSkills([]);
-      useChat.getState().setAssets([]);
+      useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
       setAsking({
         q: planContent,
         a: '',
@@ -624,7 +643,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed' && m.status !== 'cancelled')
         .slice(-24)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+        .map((m) => {
+          const assetTag =
+            m.role === 'user' && m.assets?.length
+              ? `\n（附带文件：${m.assets.map((a) => a.name).join('、')}）`
+              : '';
+          return { role: m.role, content: (m.content + assetTag).slice(0, 4000) };
+        });
       const ctrl = new AbortController();
       askAbortRef.current = ctrl;
       try {
@@ -687,8 +712,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           if (freshPlanMsgs) qc.setQueryData(qk.messages(app.id), freshPlanMsgs);
           else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         } else {
-          setDraft(content);
-          if (sentAssets.length) useChat.getState().setAssets(sentAssets);
+          setDraft(rawContent);
+          if (sentAssets.length) useChat.getState().setAssets(mergeUniqueAssets(useChat.getState().assets, sentAssets));
           if (sentSkills.length) useChat.getState().setSkills(sentSkills);
           setError(errorMessage(err));
         }
@@ -704,7 +729,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     const ctxForRoute = useChat.getState().elementContext;
     const hasElement = !!ctxForRoute && ctxForRoute.appId === app.id;
     if (!forceModify && !hasElement) {
-      const sentAssets = [...useChat.getState().assets];
+      const sentAssets = currentAssets;
       const sentSkills = [...useChat.getState().skills];
       const askContent = appendEcosystemContext(content, ecosystems);
       const stamp = Date.now();
@@ -713,7 +738,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setDraft('');
       setEcosystems([]);
       useChat.getState().setSkills([]);
-      useChat.getState().setAssets([]);
+      useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
       setAsking({
         q: askContent,
         a: '',
@@ -731,7 +756,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed')
         .slice(-24)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, m.content.includes('[[file:') ? 40000 : 2000) }));
+        .map((m) => {
+          const assetTag =
+            m.role === 'user' && m.assets?.length
+              ? `\n（附带文件：${m.assets.map((a) => a.name).join('、')}）`
+              : '';
+          return { role: m.role, content: (m.content + assetTag).slice(0, m.content.includes('[[file:') ? 40000 : 2000) };
+        });
       let handoffReq: { summary?: string; instruction: string } | null = null;
       let startedTask: Task | null = null;
       const ctrl = new AbortController();
@@ -800,6 +831,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
         else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         setAsking(null);
+        void qc.invalidateQueries({ queryKey: qk.app(app.id) });
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
@@ -808,8 +840,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           toast('已停止本次回答。');
         } else {
-          setDraft(content);
-          if (sentAssets.length) useChat.getState().setAssets(sentAssets);
+          setDraft(rawContent);
+          if (sentAssets.length) useChat.getState().setAssets(mergeUniqueAssets(useChat.getState().assets, sentAssets));
           if (sentSkills.length) useChat.getState().setSkills(sentSkills);
           setError(errorMessage(err));
         }
@@ -847,6 +879,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       return;
     }
     if (otherBusy) return;
+    const sentAssets = currentAssets;
+    const sentSkills = [...useChat.getState().skills];
     setSending(true);
     setError('');
     if (beforeSend && !(await beforeSend())) {
@@ -858,33 +892,43 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     const ctxNow = useChat.getState().elementContext;
     const elementContext = ctxNow && ctxNow.appId === app.id ? ctxNow : null;
     keyRef.current ??= newIdempotencyKey();
+    const sentEcosystems = [...ecosystems];
+    setDraft('');
+    setEcosystems([]);
+    setCtx(null);
+    useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+    useChat.getState().setSkills([]);
     try {
       const res = await api.sendMessage(
         app.id,
         {
-          content: appendEcosystemContext(content, ecosystems),
+          content: appendEcosystemContext(content, sentEcosystems),
           ...(elementContext ? { elementContext } : {}),
-          ...(chatAssets.length ? { assetIds: chatAssets.map((a) => a.id) } : {}),
-          ...(chatSkills.length ? { skillAppIds: chatSkills.map((k) => k.id) } : {}),
+          ...(sentAssets.length ? { assetIds: sentAssets.map((a) => a.id) } : {}),
+          ...(sentSkills.length ? { skillAppIds: sentSkills.map((k) => k.id) } : {}),
         },
         keyRef.current,
       );
       keyRef.current = null;
-      setDraft('');
-      setEcosystems([]);
-      setCtx(null);
-      useChat.getState().setAssets([]);
-      useChat.getState().setSkills([]);
       if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
+      void qc.invalidateQueries({ queryKey: qk.app(app.id) });
       void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       if (n > 0 && res.message) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
       onTaskStarted(res.task);
     } catch (err) {
-      // 失败时保留输入与元素上下文
+      // 失败时保留输入、附件与元素上下文
       keyRef.current = null;
+      setDraft(rawContent);
+      if (sentEcosystems.length) setEcosystems(sentEcosystems);
+      if (elementContext) setCtx(elementContext);
+      if (sentAssets.length) useChat.getState().setAssets(mergeUniqueAssets(useChat.getState().assets, sentAssets));
+      if (sentSkills.length) useChat.getState().setSkills(sentSkills);
       setError(errorMessage(err));
     } finally {
       setSending(false);
+    }
+    } finally {
+      sendingRef.current = false;
     }
   };
 
@@ -1066,7 +1110,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             app={app}
             onStarted={onTaskStarted}
             updatedTick={planUpdatedTick}
-            userInteracting={draft.trim().length > 0 || sending || Boolean(asking)}
+            userInteracting={draft.trim().length > 0 || chatAssets.length > 0 || composer.uploading || sending || Boolean(asking)}
             suppressAutoExecute={
               suppressPlanAuto ||
               stream.status === 'CANCELLED' ||
@@ -1651,8 +1695,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   <button
                     className="send-button"
                     aria-label="提交修改需求"
-                    title={composer.uploading ? '附件上传中，请稍候…' : '提交修改需求'}
-                    disabled={(!draft.trim() && !chatAssets.length) || sending || composer.uploading}
+                    title={composer.uploading ? '点击后将在附件上传完成时自动发送' : '提交修改需求'}
+                    disabled={(!draft.trim() && !chatAssets.length && !composer.pending.length) || sending}
                     onClick={() => void send()}
                   >
                     <Icon name={sending || composer.uploading ? 'refresh' : 'send'} className={sending || composer.uploading ? 'spinning' : ''} />
@@ -1797,8 +1841,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   <button
                     className="send-button"
                     aria-label="发送消息"
-                    title={composer.uploading ? '附件上传中，请稍候…' : '发送'}
-                    disabled={(!draft.trim() && !chatAssets.length) || composer.uploading}
+                    title={composer.uploading ? '点击后将在附件上传完成时自动发送' : '发送'}
+                    disabled={!draft.trim() && !chatAssets.length && !composer.pending.length}
                     onClick={() => void send()}
                   >
                     <Icon name={composer.uploading ? 'refresh' : 'send'} className={composer.uploading ? 'spinning' : ''} />
@@ -1959,8 +2003,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 <button
                   className="send-button"
                   aria-label="发送指令"
-                  title={composer.uploading ? '附件上传中，请稍候…' : '发送指令'}
-                  disabled={(!draft.trim() && !chatAssets.length) || sending || composer.uploading}
+                  title={composer.uploading ? '点击后将在附件上传完成时自动发送' : '发送指令'}
+                  disabled={(!draft.trim() && !chatAssets.length && !composer.pending.length) || sending}
                   onClick={() => void send()}
                 >
                   <Icon name={sending || composer.uploading ? 'refresh' : 'send'} className={sending || composer.uploading ? 'spinning' : ''} />

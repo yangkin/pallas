@@ -302,7 +302,18 @@ public class ConversationService {
     private List<JsonNode> storedHistory(String id) {
         List<JsonNode> out = new ArrayList<>();
         for (ConversationRepository.MessageRow msg : repo.recent(id, MAX_HISTORY * 2)) {
-            out.add(Json.obj().put("role", msg.role()).put("content", msg.content()));
+            String content = msg.content() == null ? "" : msg.content();
+            if ("user".equals(msg.role()) && msg.assetIds() != null && msg.assetIds().isArray() && !msg.assetIds().isEmpty()) {
+                List<String> names = new ArrayList<>();
+                for (JsonNode n : msg.assetIds()) {
+                    String aid = n.asText("");
+                    if (aid.isBlank()) continue;
+                    String fn = jdbc.sql("select name from asset where id = ?").param(aid).query(String.class).optional().orElse(null);
+                    if (fn != null && !fn.isBlank()) names.add(fn);
+                }
+                if (!names.isEmpty()) content = content + "\n（附带文件：" + String.join("、", names) + "）";
+            }
+            out.add(Json.obj().put("role", msg.role()).put("content", content));
         }
         return AskService.normalizeHistory(out);
     }

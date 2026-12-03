@@ -38,6 +38,9 @@ public class AskController {
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> activeAsks = new java.util.concurrent.ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.app.AppService appService;
 
     public AskController(AskService ask, AskAttachments attachments, CurrentPrincipal principal, AppRepository apps, MessageRepository messages) {
         this.ask = ask;
@@ -125,8 +128,13 @@ public class AskController {
         // 消息里附带的素材：图片走视觉、文档提取文本，问答时能读
         java.util.List<String> assetIds = AskService.assetIds(body);
         java.util.List<AskAttachments.Attached> attached = attachments.load(ws, assetIds);
-        if (app != null) messages.insert(app, "user", c, null, null, "ok",
-                assetIds.isEmpty() ? null : assetIds, skillIds.isEmpty() ? null : skillIds);
+        if (app != null) {
+            if (!assetIds.isEmpty() && appService != null) {
+                appService.mergeAppAssets(ws, app, assetIds);
+            }
+            messages.insert(app, "user", c, null, null, "ok",
+                    assetIds.isEmpty() ? null : assetIds, skillIds.isEmpty() ? null : skillIds);
+        }
         final String appForSave = app;
         final java.util.List<JsonNode> hist = java.util.List.copyOf(history);
         final java.util.List<String> savedAssetIds = java.util.List.copyOf(assetIds);

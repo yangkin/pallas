@@ -18,6 +18,7 @@ import { toast, useUi } from '../lib/store';
 import { AddMenuButton } from '../components/AddMenu';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
+import { mergeUniqueAssets } from '../lib/uploadWaiter';
 import { ModelModeButton, PolishButton, SkillPicker, mentionAt, useModelList } from '../components/ComposerPopovers';
 import { ComposerCapabilityTray, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
 import { Modal } from '../components/Modal';
@@ -199,6 +200,7 @@ export function CreatePage() {
   const skillBtn = useRef<HTMLButtonElement>(null);
   const ecoBtn = useRef<HTMLButtonElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
   const [errorKind, setErrorKind] = useState('');
   // 创造页的对话：问一句就回答，聊清楚了再点「开始做」
@@ -302,39 +304,59 @@ export function CreatePage() {
   };
 
   const submit = async (overridePrompt?: string) => {
-    if (composer.uploading) return toast('附件正在上传中，请稍候片刻再发送。');
-    const rawPrompt = (overridePrompt ?? f.prompt).trim();
-    const prompt = rawPrompt || (f.attachments.length ? '请根据我附上的参考内容帮我处理' : '');
-    if (!prompt) return toast('先写下你的应用想法吧。', 'error');
-    if (submitting) return;
-    // 先进入会话；普通问答不受其他应用生成任务影响，真正开始生成时再检查任务限制
-    setSubmitting(true);
-    setError('');
+    if (submittingRef.current || submitting) return;
+    submittingRef.current = true;
     try {
-      const conv = await api.createConversation(f.sources.map((s) => s.id));
-      const fullPrompt = appendEcosystemContext(prompt, ecosystems);
-      const state = {
-        initialMessage: fullPrompt,
-        ...(typeChosen ? { type: f.type } : {}),
-        model: f.model,
-        mode: f.mode,
-        attachments: f.attachments,
-        skills: f.skills,
-        sources: f.sources,
-        ...(canUseAssistant && assistantPick ? { assistant: assistantPick } : {}),
-      };
-      f.set({ type: '开发网站', prompt: '', attachments: [], skills: [], sources: [], typeChosen: false });
-      setAssistantPick(null);
-      setEcosystems([]);
-      composer.dismissPasteNotice();
-      navigate('/chat/' + conv.id, { state });
-    } catch (err) {
-      setError(errorMessage(err));
-      setErrorKind(errorCode(err));
+      let currentAttachments = [...useCreateForm.getState().attachments];
+      if (composer.isUploading()) {
+        setSubmitting(true);
+        const waited = await composer.waitForUploads();
+        currentAttachments = mergeUniqueAssets(useCreateForm.getState().attachments, waited.uploaded);
+        if (waited.uploaded.length) f.set({ attachments: currentAttachments });
+        if (!waited.ok) {
+          setSubmitting(false);
+          toast('部分附件上传未成功，已暂缓发送，请检查附件后重试。', 'error');
+          return;
+        }
+        setSubmitting(false);
+      }
+      const curState = useCreateForm.getState();
+      const rawPrompt = (overridePrompt ?? curState.prompt).trim();
+      const prompt = rawPrompt || (currentAttachments.length ? '请根据我附上的参考内容帮我处理' : '');
+      if (!prompt) {
+        toast('先写下你的应用想法吧。', 'error');
+        return;
+      }
+      // 先进入会话；普通问答不受其他应用生成任务影响，真正开始生成时再检查任务限制
+      setSubmitting(true);
+      setError('');
+      try {
+        const conv = await api.createConversation(curState.sources.map((s) => s.id));
+        const fullPrompt = appendEcosystemContext(prompt, ecosystems);
+        const state = {
+          initialMessage: fullPrompt,
+          ...(typeChosen ? { type: curState.type } : {}),
+          model: curState.model,
+          mode: curState.mode,
+          attachments: currentAttachments,
+          skills: curState.skills,
+          sources: curState.sources,
+          ...(canUseAssistant && assistantPick ? { assistant: assistantPick } : {}),
+        };
+        f.set({ type: '开发网站', prompt: '', attachments: [], skills: [], sources: [], typeChosen: false });
+        setAssistantPick(null);
+        setEcosystems([]);
+        composer.dismissPasteNotice();
+        navigate('/chat/' + conv.id, { state });
+      } catch (err) {
+        setError(errorMessage(err));
+        setErrorKind(errorCode(err));
+      } finally {
+        setSubmitting(false);
+      }
     } finally {
-      setSubmitting(false);
+      submittingRef.current = false;
     }
-    return;
   };
 
   const [headline, setHeadline] = useState(0);
@@ -639,8 +661,8 @@ export function CreatePage() {
             <button
               className="send-button"
               aria-label="发送"
-              title={composer.uploading ? '附件上传中，请稍候…' : '发到对话里继续聊；聊清楚后再开始生成'}
-              disabled={(!f.prompt.trim() && !f.attachments.length) || submitting || composer.uploading}
+              title={composer.uploading ? '点击后将在附件上传完成时自动发送' : '发到对话里继续聊；聊清楚后再开始生成'}
+              disabled={(!f.prompt.trim() && !f.attachments.length && !composer.pending.length) || submitting}
               onClick={() => void submit()}
             >
               <Icon name={submitting || composer.uploading ? 'refresh' : 'send'} className={submitting || composer.uploading ? 'spinning' : ''} />

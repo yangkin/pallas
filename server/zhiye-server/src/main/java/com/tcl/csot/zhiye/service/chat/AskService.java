@@ -277,6 +277,9 @@ public class AskService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AskAttachments askAttachments;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.repository.MessageRepository messageRepo;
+
     public interface Sink {
         void event(String name, Object data) throws Exception;
     }
@@ -462,9 +465,19 @@ public class AskService {
                 && feishuUserDocs.isAuthorized(ws)
                 && shouldEnableFeishuUserDocs(content, history, null);
         // 静态内容前置（SYSTEM + 规则 + 内置技能目录），最大化上游前缀 KV Cache 命中率
+        String appHistAssets = "";
+        if (!conversation && askAttachments != null) {
+            var appRow = apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null).orElse(null);
+            if (appRow != null) {
+                java.util.Set<String> curIds = new java.util.HashSet<>();
+                if (assets != null) for (var a : assets) if (a.id() != null) curIds.add(a.id());
+                List<String> earlier = collectAppEarlierAssetIds(appRow, curIds);
+                appHistAssets = askAttachments.historicalContext(ws, earlier);
+            }
+        }
         String context = builtinContext() + mcpContext(ws) + sourceCatalogContext(ws)
                 + connectorCatalogContext(ws, enablePersonalFeishu)
-                + skillContext(ws, skillAppIds) + appContext(ws, appId) + (sourceContext == null ? "" : sourceContext);
+                + skillContext(ws, skillAppIds) + appContext(ws, appId) + appHistAssets + (sourceContext == null ? "" : sourceContext);
         boolean explicitBackend = conversation && com.tcl.csot.zhiye.service.app.Catalog.shouldForceFullstack(content);
         if (conversation) {
             if (com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE.equals(type) || explicitBackend) {
@@ -577,26 +590,30 @@ public class AskService {
         return (int) Math.ceil(nonAscii * 1.5 + ascii * 0.35);
     }
 
-    /** 本轮用户消息：文字内容 + 附件里提取的文档片段；有图片时用多模态 content 数组（每个附件先出名字再给内容） */
+    /** 本轮用户消息：文字内容 + 附件里提取的文档片段；有图片时用多模态 content 数组（每个附件先出名字与 assetId 再给内容） */
     public static ObjectNode userMessage(String content, List<AskAttachments.Attached> assets) {
         boolean hasImage = assets != null && assets.stream().anyMatch(AskAttachments.Attached::isImage);
         ObjectNode msg = Json.obj().put("role", "user");
         if (!hasImage) {
             StringBuilder text = new StringBuilder(content);
-            if (assets != null) for (AskAttachments.Attached a : assets)
-                text.append("\n\n—— 附件「").append(a.name()).append("」——\n").append(a.text());
+            if (assets != null) for (AskAttachments.Attached a : assets) {
+                text.append("\n\n—— 附件「").append(a.name()).append("」");
+                if (a.id() != null && !a.id().isBlank()) text.append(" (assetId=").append(a.id()).append(')');
+                text.append(" ——\n").append(a.text());
+            }
             msg.put("content", text.toString());
             return msg;
         }
         ArrayNode parts = msg.putArray("content");
         parts.addObject().put("type", "text").put("text", content);
         for (AskAttachments.Attached a : assets) {
+            String idTag = a.id() != null && !a.id().isBlank() ? " (assetId=" + a.id() + ")" : "";
             if (a.isImage()) {
-                parts.addObject().put("type", "text").put("text", "附件「" + a.name() + "」（图片）：");
+                parts.addObject().put("type", "text").put("text", "附件「" + a.name() + "」" + idTag + "（图片）：");
                 parts.addObject().put("type", "image_url").putObject("image_url")
                         .put("url", "data:" + a.mime() + ";base64," + java.util.Base64.getEncoder().encodeToString(a.image()));
             } else {
-                parts.addObject().put("type", "text").put("text", "附件「" + a.name() + "」：\n" + a.text());
+                parts.addObject().put("type", "text").put("text", "附件「" + a.name() + "」" + idTag + "：\n" + a.text());
             }
         }
         return msg;
@@ -675,7 +692,12 @@ public class AskService {
             try { emit(sink, "error", Json.obj().put("message", e.getMessage())); } catch (Exception ignored) { }
             return;
         }
-        if (!hasApp && !builtins && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs) {
+        boolean hasUploadedAssets = askAttachments != null && (
+                (assets != null && !assets.isEmpty())
+                || (sourceContext != null && sourceContext.contains("assetId="))
+                || (hasApp && !collectAppEarlierAssetIds(apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null).orElse(null), java.util.Set.of()).isEmpty())
+        );
+        if (!hasApp && !builtins && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
             run(route, body(route, ws, content, skillAppIds, appId, history, type, assets, sourceContext), done, sink);
             return;
         }
@@ -688,7 +710,7 @@ public class AskService {
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
-                boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs) && round < MAX_TOOL_ROUNDS;
+                boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
                 req.put("stream", true);
@@ -696,7 +718,7 @@ public class AskService {
                 req.put("reasoning_effort", hasApp ? "low" : "medium");
                 req.putObject("stream_options").put("include_usage", true);
                 req.set("messages", msgs.deepCopy());
-                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, builtins, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, appId));
+                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, builtins, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, hasUploadedAssets, appId));
 
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
@@ -1178,10 +1200,45 @@ public class AskService {
         return sb.toString();
     }
 
+    /**
+     * 按「最新上传优先」收集本应用全部前序附件 id（同时涵盖 message.asset_ids 与 app.asset_ids，去重并排除本轮已附带附件），
+     * 防止较早上传的多份需求文档把最新上传的 ZIP 前端代码或截图挤出历史摘要窗口。
+     */
+    private List<String> collectAppEarlierAssetIds(com.tcl.csot.zhiye.entity.AppRow app, java.util.Set<String> excludeIds) {
+        if (app == null) return List.of();
+        java.util.LinkedHashSet<String> ordered = new java.util.LinkedHashSet<>();
+        if (messageRepo != null) {
+            try {
+                var msgs = messageRepo.list(app.id());
+                for (int i = msgs.size() - 1; i >= 0; i--) {
+                    JsonNode aids = msgs.get(i).assetIds();
+                    if (aids == null || !aids.isArray()) continue;
+                    for (int j = aids.size() - 1; j >= 0; j--) {
+                        String aid = aids.get(j).asText("").trim();
+                        if (!aid.isEmpty() && (excludeIds == null || !excludeIds.contains(aid))) ordered.add(aid);
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        if (app.assetIds() != null && !app.assetIds().isEmpty()) {
+            for (int i = app.assetIds().size() - 1; i >= 0; i--) {
+                String aid = app.assetIds().get(i);
+                if (aid != null && !aid.isBlank() && (excludeIds == null || !excludeIds.contains(aid))) ordered.add(aid);
+            }
+        }
+        return List.copyOf(ordered);
+    }
+
     private ArrayNode toolDefs(boolean hasApp, boolean appTools, boolean skillTool, boolean mcpTools,
                                boolean sourceTools, boolean connectorTools, boolean allowWriteConnectors,
-                               boolean feishuUserTools, String appId) {
+                               boolean feishuUserTools, boolean uploadedAssetTools, String appId) {
         ArrayNode tools = Json.M.createArrayNode();
+        if (uploadedAssetTools) {
+            ObjectNode pa = Json.obj();
+            pa.putObject("asset_id").put("type", "string").put("description", "已上传附件的 assetId（从上下文里的 assetId=as_... 获取）");
+            pa.putObject("entry_path").put("type", "string").put("description", "可选：当附件是 ZIP 压缩包时，指定压缩包内的相对文件路径（如 src/App.vue 或 index.html）以读取完整源码；留空则返回文件目录清单与概要");
+            tools.add(tool("read_uploaded_asset", "读取用户在本应用或本会话已上传的附件完整内容（支持查看 ZIP 压缩包内任意指定文件的源码/文档，或读取文档完整正文）。遇到已上传文件需查看细节时直接调用，绝不要让用户重新上传", pa, "asset_id"));
+        }
         if (skillTool) {
             ObjectNode p0 = Json.obj();
             p0.putObject("name").put("type", "string").put("description", "内置技能名，例如 charts-dashboard");
@@ -1354,6 +1411,10 @@ public class AskService {
             }
             case "feishu_read_doc" -> "正在读取飞书文档内容…";
             case "feishu_bind_bitable" -> "正在将飞书多维表格绑定为应用数据源…";
+            case "read_uploaded_asset" -> {
+                String ep = args.path("entry_path").asText(args.path("path").asText("")).trim();
+                yield ep.isEmpty() ? "正在读取已上传附件内容…" : "正在读取压缩包内 " + cap(ep, 44) + "…";
+            }
             default -> "正在处理请求…";
         };
     }
@@ -1373,6 +1434,15 @@ public class AskService {
                 case "read_skill" -> {
                     String text = skillRefs.readBuiltin(args.path("name").asText(""), args.path("path").asText("SKILL.md"));
                     yield text == null ? "没有这个内置技能或文件" : text.length() > 12000 ? text.substring(0, 12000) + "\n…（已截断）" : text;
+                }
+                case "read_uploaded_asset" -> {
+                    if (askAttachments == null) yield "当前环境未启用附件读取服务。";
+                    String aid = args.path("asset_id").asText(args.path("assetId").asText("")).trim();
+                    String ep = args.path("entry_path").asText(args.path("entryPath").asText(args.path("path").asText(""))).trim();
+                    String note = "正在读取已上传附件" + (ep.isEmpty() ? "" : "（" + cap(ep, 44) + "）") + "…\n";
+                    if (thinking.length() < 20000) thinking.append(note);
+                    emit(sink, "thinking", Json.obj().put("text", note));
+                    yield askAttachments.readAssetContent(ws, aid, ep);
                 }
                 case "mcp_list" -> {
                     if (mcpRegistry == null) yield "当前环境未启用企业 MCP 注册中心。";
@@ -1921,13 +1991,14 @@ public class AskService {
                 && shouldEnableFeishuUserDocs(c, history, app.prompt());
         String connCtx = connectorCatalogContext(ws, hasFeishuUserDocs);
         if (!connCtx.isBlank()) ctx.append(connCtx).append('\n');
-        if (askAttachments != null && app.assetIds() != null && !app.assetIds().isEmpty()) {
-            java.util.Set<String> curIds = new java.util.HashSet<>();
-            if (assets != null) for (var a : assets) if (a.id() != null) curIds.add(a.id());
-            List<String> earlier = app.assetIds().stream().filter(aid -> aid != null && !aid.isBlank() && !curIds.contains(aid)).toList();
-            String histAssets = askAttachments.historicalContext(ws, earlier);
+        java.util.Set<String> curIds = new java.util.HashSet<>();
+        if (assets != null) for (var a : assets) if (a.id() != null) curIds.add(a.id());
+        List<String> earlierAssets = askAttachments == null ? List.of() : collectAppEarlierAssetIds(app, curIds);
+        if (askAttachments != null && !earlierAssets.isEmpty()) {
+            String histAssets = askAttachments.historicalContext(ws, earlierAssets);
             if (!histAssets.isBlank()) ctx.append(histAssets).append('\n');
         }
+        boolean hasUploadedAssets = askAttachments != null && (!curIds.isEmpty() || !earlierAssets.isEmpty());
         ctx.append("\n【当前创造计划全文】\n");
         ctx.append(app.planDoc() == null || app.planDoc().isBlank() ? "（当前计划为空）" : cap(app.planDoc(), 12000));
 
@@ -1951,7 +2022,7 @@ public class AskService {
             StringBuilder raw = new StringBuilder();
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (stopped.getAsBoolean()) return;
-                boolean allowEco = (hasMcp || hasSources || hasConnectors || hasFeishuUserDocs) && round < MAX_TOOL_ROUNDS;
+                boolean allowEco = (hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
                 ObjectNode body = Json.obj();
                 body.put("model", route.model());
                 body.put("stream", true);
@@ -1959,7 +2030,7 @@ public class AskService {
                 body.put("reasoning_effort", "medium");
                 body.putObject("stream_options").put("include_usage", true);
                 body.set("messages", msgs.deepCopy());
-                if (allowEco) body.set("tools", toolDefs(false, false, false, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, null));
+                if (allowEco) body.set("tools", toolDefs(false, false, false, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, hasUploadedAssets, null));
 
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(body).getBytes(StandardCharsets.UTF_8));
                 ArrayNode toolCalls = Json.M.createArrayNode();
