@@ -477,15 +477,30 @@ button.pet.pet-snap{transition:transform .3s cubic-bezier(.3,1.4,.5,1)}
 .conversation-scroll{padding-top:4px}
 .conversation-disclaimer{margin:0 0 -14px;text-align:center;font-size:11.5px;color:#b0bdcd}
 
-/* 会话：思考过程（可折叠）与文件卡片 */
-.chat-thinking{margin:0 0 10px}
-.chat-thinking>button{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 8px;border:0;border-radius:999px;background:#f5f6f9;color:#718097;font:inherit;font-size:12px;cursor:pointer}
-.chat-thinking>button:hover{background:#eff1f5;color:#556379}
-.chat-thinking.live>button{color:#155bfc}
-.chat-thinking>button .icon{width:13px;height:13px}
-.chat-thinking>button .icon:last-child{transition:transform .15s}
-.chat-thinking>button .icon.up{transform:rotate(90deg)}
-.chat-thinking>p{margin:8px 0 0;padding:2px 0 2px 12px;border-left:2px solid #e8eaee;color:#8190a6;font-size:12.5px;line-height:1.85;white-space:pre-wrap;max-height:260px;overflow:auto}
+/* 会话与工作台共用：思考过程（精致柔和卡片，思考中自动跟随滚动，正文开始后收起） */
+.chat-thinking{margin:2px 0 10px;display:inline-flex;flex-direction:column;max-width:100%}
+.chat-thinking.is-open{display:flex;width:100%;border:1px solid #e6ecf5;border-radius:12px;background:linear-gradient(180deg,#fafcff 0%,#f7f9fc 100%);overflow:hidden;box-shadow:0 1px 3px rgba(24,39,75,.04)}
+.chat-thinking.live.is-open{border-color:#d2e2ff;background:linear-gradient(180deg,#f8fbff 0%,#f4f8ff 100%)}
+.chat-thinking-head{display:inline-flex;align-items:center;gap:7px;padding:5px 11px 5px 10px;border:1px solid #e7ecf4;border-radius:999px;background:#f7f9fc;color:#5c6c82;font:inherit;font-size:12px;font-weight:500;line-height:1.4;cursor:pointer;transition:background .15s,border-color .15s,color .15s;max-width:100%}
+.chat-thinking-head:hover{background:#eef3fa;border-color:#d4dfef;color:#35465e}
+.chat-thinking.live .chat-thinking-head{border-color:#cce0ff;background:#f2f7ff;color:#1456f0}
+.chat-thinking.is-open .chat-thinking-head{width:100%;border:0;border-bottom:1px solid #ebf0f7;border-radius:0;background:transparent;padding:8px 12px}
+.chat-thinking.live.is-open .chat-thinking-head{border-bottom-color:#deebff}
+.chat-thinking-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#165dff;box-shadow:0 0 0 3px rgba(22,93,255,.18);animation:thinking-breathe 1.6s ease-in-out infinite}
+@keyframes thinking-breathe{0%,100%{transform:scale(.92);box-shadow:0 0 0 2px rgba(22,93,255,.14)}50%{transform:scale(1.08);box-shadow:0 0 0 5px rgba(22,93,255,.22)}}
+.chat-thinking-spark{flex:none;width:13px;height:13px;color:#4e73c6}
+.chat-thinking-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-thinking-time{font-size:11px;color:#6e88ba;font-variant-numeric:tabular-nums;padding:0 5px;border-radius:999px;background:rgba(22,93,255,.08)}
+.chat-thinking-badge{font-size:11px;color:#5f7089;padding:0 6px;border-radius:999px;background:#eaf0f8}
+.chat-thinking-chevron{flex:none;width:12px;height:12px;margin-left:auto;color:#8e9db3;transition:transform .18s ease}
+.chat-thinking-chevron.up{transform:rotate(90deg)}
+.chat-thinking-body{padding:10px 14px 12px;max-height:220px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#d4dce8 transparent}
+.chat-thinking-steps{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.chat-thinking-step{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#edf4ff;border:1px solid #d5e5ff;color:#274a87;font-size:11.5px;line-height:1.4}
+.chat-thinking-step .icon{width:11px;height:11px;color:#165dff}
+.chat-thinking-text{padding-left:10px;border-left:2px solid #dde6f3;color:#5c6c82;font-size:12.5px;line-height:1.75}
+.chat-thinking-text p{margin:0 0 7px;white-space:pre-wrap;word-break:break-word}
+.chat-thinking-text p:last-child{margin-bottom:0}
 .chat-file{margin:12px 0;border:1px solid #e8eaee;border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(36, 48, 67,.04)}
 .chat-file-head{display:flex;align-items:center;gap:12px;padding:12px 14px}
 .chat-file-icon{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:9px;background:#edf3ff;color:#2064ff}

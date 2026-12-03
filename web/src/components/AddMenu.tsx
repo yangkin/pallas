@@ -187,7 +187,7 @@ export function AddMenuButton({
         type="file"
         multiple
         hidden
-        accept="image/*,application/pdf,application/zip,application/x-zip-compressed,text/*,.md,.txt,.csv,.json,.docx,.xlsx,.pptx,.zip"
+        accept="image/*,application/pdf,application/zip,application/x-zip-compressed,text/*,.md,.txt,.csv,.json,.html,.htm,.css,.js,.ts,.tsx,.vue,.docx,.xlsx,.pptx,.zip"
         onChange={(e) => {
           void upload(e.target.files);
           e.target.value = '';

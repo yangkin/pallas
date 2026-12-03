@@ -5,7 +5,7 @@ import type { ConfirmRequest } from '../api/types';
 import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
 
-const ITEM_ICONS: IconName[] = ['database', 'folder', 'code', 'lock'];
+const ITEM_ICONS: IconName[] = ['database', 'lock', 'code', 'check'];
 const STORAGE_ITEM_ICONS: IconName[] = ['folder', 'lock', 'code', 'check'];
 
 /**
@@ -13,7 +13,11 @@ const STORAGE_ITEM_ICONS: IconName[] = ['folder', 'lock', 'code', 'check'];
  * 列出会开通的能力，「暂不启用」/「确认启用」。选完卡片消失，agent 按结果继续。
  */
 /** 与服务端 TaskExecutor.CLOUD_CONFIRM_ITEMS 一致 */
-export const CLOUD_CONFIRM_ITEMS = ['PostgreSQL 数据库（这个应用独立的一份表）', '文件存储（图片、附件、导出文件）', '预览页自动注入 SDK，不需要自己部署服务端'];
+export const CLOUD_CONFIRM_ITEMS = [
+  '独立 PostgreSQL 表空间与行级数据权限',
+  '员工登录鉴权、整站门禁与 Deno 云函数',
+  '预览与发布页自动注入 SDK（文件存储可按需单独开关）',
+];
 
 export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId: string; confirm: ConfirmRequest }) {
   const qc = useQueryClient();

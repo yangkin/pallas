@@ -127,7 +127,7 @@ public class AppController {
         if (prev != null) prev.abort();
 
         java.time.Instant startedAt = clearRemotePlanStop(app.id());
-        String userMsgId = apps.recordPlanUserMessage(app.id(), c, assetIds);
+        String userMsgId = apps.recordPlanUserMessage(workspaceId, app.id(), c, assetIds);
         final java.util.List<JsonNode> hist = java.util.List.copyOf(history);
         final StringBuilder shown = new StringBuilder();
         final long[] lastStopPollAt = { 0L };
@@ -249,8 +249,11 @@ public class AppController {
     }
 
     @PostMapping("/{id}/generate")
-    public Map<String, Object> generate(@PathVariable String id, @RequestHeader(value = "Idempotency-Key", required = false) String key) {
-        return apps.generate(ws(), id, key);
+    public Map<String, Object> generate(@PathVariable String id,
+                                        @RequestHeader(value = "Idempotency-Key", required = false) String key,
+                                        @RequestBody(required = false) JsonNode body) {
+        List<String> assetIds = com.tcl.csot.zhiye.service.chat.AskService.assetIds(body);
+        return apps.generate(ws(), id, key, assetIds);
     }
 
     @GetMapping("/{id}/messages")

@@ -348,7 +348,18 @@ export const api = {
   consoleDeleteFile: (appId: string, path: string) =>
     request<void>(`/api/apps/${enc(appId)}/cloud/console/files${qs({ path })}`, { method: 'DELETE' }),
   appConversation: (appId: string) =>
-    request<{ id: string; title: string; messages: { id: string; role: 'user' | 'assistant'; content: string; createdAt: string }[] } | null>(
+    request<{
+      id: string;
+      title: string;
+      messages: {
+        id: string;
+        role: 'user' | 'assistant';
+        content: string;
+        createdAt: string;
+        thinking?: string;
+        assets?: { id: string; name: string; mime?: string }[];
+      }[];
+    } | null>(
       `/api/apps/${enc(appId)}/conversation`,
     ),
   ask: (
@@ -531,8 +542,12 @@ export const api = {
   templateLike: (id: string, on: boolean) =>
     request<{ liked: boolean; likeCount: number }>(`/api/templates/${enc(id)}/like`, { method: on ? 'POST' : 'DELETE' }),
   templateRemove: (id: string) => request<void>(`/api/templates/${enc(id)}`, { method: 'DELETE' }),
-  generate: (id: string, idempotencyKey?: string) =>
-    request<Task>(`/api/apps/${enc(id)}/generate`, { method: 'POST', idempotencyKey }),
+  generate: (id: string, idempotencyKey?: string, assetIds?: string[]) =>
+    request<Task>(`/api/apps/${enc(id)}/generate`, {
+      method: 'POST',
+      ...(assetIds?.length ? { body: { assetIds } } : {}),
+      idempotencyKey,
+    }),
   messages: (id: string) => request<Message[]>(`/api/apps/${enc(id)}/messages`),
   sendMessage: (
     id: string,
@@ -567,6 +582,8 @@ export const api = {
     handlers: {
       onDelta: (text: string) => void;
       onThinking?: (text: string) => void;
+      onStatus?: (label: string) => void;
+      onResetDelta?: () => void;
       onPlanUpdating?: () => void;
       onPlanUpdated?: (app: AppDetail) => void;
       onTaskStarted?: (task: Task) => void;
@@ -575,6 +592,8 @@ export const api = {
   ) =>
     askStream(`/api/apps/${enc(appId)}/plan-chat`, input, handlers.onDelta, signal, {
       onThinking: handlers.onThinking,
+      onStatus: handlers.onStatus,
+      onResetDelta: handlers.onResetDelta,
       onPlanUpdating: handlers.onPlanUpdating,
       onPlanUpdated: handlers.onPlanUpdated,
       onTaskStarted: handlers.onTaskStarted,
@@ -603,8 +622,15 @@ export const api = {
   getTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}`),
   taskEventsUrl: (id: string, after?: number) => `/api/tasks/${enc(id)}/events` + qs({ after: after ? String(after) : undefined }),
   cancelTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/cancel`, { method: 'POST' }),
-  resumeTask: (id: string, content?: string) =>
-    request<Task>(`/api/tasks/${enc(id)}/resume`, { method: 'POST', ...(content?.trim() ? { body: { content: content.trim() } } : {}) }),
+  resumeTask: (id: string, content?: string, assetIds?: string[]) => {
+    const body: { content?: string; assetIds?: string[] } = {};
+    if (content?.trim()) body.content = content.trim();
+    if (assetIds?.length) body.assetIds = assetIds;
+    return request<Task>(`/api/tasks/${enc(id)}/resume`, {
+      method: 'POST',
+      ...(Object.keys(body).length ? { body } : {}),
+    });
+  },
   discardTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/discard`, { method: 'POST' }),
   retryTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/retry`, { method: 'POST' }),
 

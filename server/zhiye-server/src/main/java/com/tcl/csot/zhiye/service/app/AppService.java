@@ -214,7 +214,10 @@ public class AppService {
             String quoted = qm.group(1).trim();
             if (!quoted.isEmpty()) return quoted.length() > 16 ? quoted.substring(0, 16) : quoted;
         }
-        String p = prompt.replaceAll("\\s+", " ")
+        String p = prompt
+                .replaceAll("https?://\\S+", " ")
+                .replaceAll("\\s+", " ")
+                .trim()
                 .replaceFirst("^(帮我|请|我想|我要|麻烦)?(做|创建|生成|设计|写|搭建|开发|实现|制作)?(一个|一款|一套|份|个)?", "")
                 .replaceFirst("^(纯静态|纯|静态)?\\s*(HTML5?|html5?|网页|页面|单页|前端|React|Vue\\s*3?)\\s*(的|版|页面|网页)?\\s*", "");
         p = p.split("[，,。.：:；;！!？?]")[0].trim();
@@ -282,9 +285,30 @@ public class AppService {
         return app;
     }
 
-    /** 计划阶段对话：先落库用户消息并返回消息 ID */
+    /** 计划阶段对话：先落库用户消息，同时把新上传的参考素材并入 app.asset_ids（否则后续 generate 时不会拷贝/解压这些素材） */
     public String recordPlanUserMessage(String appId, String content, List<String> assetIds) {
         return messages.insert(appId, "user", content, null, null, "ok", assetIds == null || assetIds.isEmpty() ? null : assetIds).id();
+    }
+
+    public String recordPlanUserMessage(String ws, String appId, String content, List<String> assetIds) {
+        List<String> valid = mergeAppAssets(ws, appId, assetIds);
+        return messages.insert(appId, "user", content, null, null, "ok", valid.isEmpty() ? null : valid).id();
+    }
+
+    /** 将对话阶段新上传的素材（去重、校验归属）合并到 app.asset_ids，确保构建/恢复生成时自动拷入并解包 */
+    public List<String> mergeAppAssets(String ws, String appId, List<String> extraAssetIds) {
+        List<String> valid = validAssets(ws, extraAssetIds);
+        if (valid.isEmpty()) return List.of();
+        AppRow app = require(ws, appId);
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (app.assetIds() != null) merged.addAll(app.assetIds());
+        int before = merged.size();
+        merged.addAll(valid);
+        if (merged.size() != before) {
+            jdbc.sql("update app set asset_ids = ?::jsonb, updated_at = now() where id = ?")
+                    .params(Json.write(List.copyOf(merged)), app.id()).update();
+        }
+        return valid;
     }
 
     /** 计划阶段对话被用户手动停止：标记用户消息为已取消并写入轻量停止记录（不污染后续历史、不覆盖计划） */
@@ -448,12 +472,19 @@ public class AppService {
 
     // ---------- 任务入口 ----------
     public Map<String, Object> generate(String ws, String id, String idemKey) {
+        return generate(ws, id, idemKey, null);
+    }
+
+    public Map<String, Object> generate(String ws, String id, String idemKey, List<String> extraAssetIds) {
         Optional<TaskRow> dup = taskService.byIdem(ws, idemKey);
         if (dup.isPresent()) return views.task(dup.get());
         AppRow app = require(ws, id);
         if (tasks.activeForApp(app.id()).isPresent()) throw ApiException.busy();
         if (!"plan".equals(app.phase()) && !"failed".equals(app.phase()) && !"stopped".equals(app.phase()))
             throw ApiException.conflict("INVALID_PHASE", "当前阶段不能执行生成");
+        if (extraAssetIds != null && !extraAssetIds.isEmpty()) {
+            mergeAppAssets(ws, app.id(), extraAssetIds);
+        }
         if ("import".equals(app.source()) && app.currentVersionId() == null) {
             TaskRow lastClone = tasks.listByApp(app.id(), false).stream()
                     .filter(tk -> "clone".equals(tk.type()))

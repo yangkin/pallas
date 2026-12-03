@@ -53,7 +53,10 @@ const stripBuildMarker = (text: string) =>
     .replace(/^(\s*\[\[build(?::[^\]]*)?\]\]\s*)+/, '')
     .replace(/^\s*\[(?:\[(?:b(?:u(?:i(?:l(?:d(?::[^\]\r\n]*)?)?)?)?)?)?)?\]?$/, '');
 const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/.test(text);
-const START_REQUEST = /(?<![别不勿没非无])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)/;
+/** 用户明确表示暂缓构建/仍在分步给料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」）：绝不误触发创建 */
+export const DEFER_BUILD_REQUEST =
+  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+export const START_REQUEST = /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)/;
 const STARTED_CLAIM = /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
 /** 模型偶尔会漏掉 [[build]] 却声称已经开工；只在这种自相矛盾时由前端兜底触发创建。 */
@@ -62,7 +65,10 @@ function missedStart(messages: ChatMessage[], index: number): boolean {
   if (answer?.role !== 'assistant' || !STARTED_CLAIM.test(answer.content)) return false;
   if (messages.slice(index + 1).some((m) => m.role === 'assistant')) return false;
   for (let i = index - 1; i >= 0; i--) {
-    if (messages[i].role === 'user') return START_REQUEST.test(messages[i].content);
+    if (messages[i].role === 'user') {
+      const userText = parseEcosystemContext(messages[i].content).text || messages[i].content;
+      return !DEFER_BUILD_REQUEST.test(userText) && START_REQUEST.test(userText);
+    }
   }
   return false;
 }
@@ -162,7 +168,7 @@ export function ChatPage() {
     textareaRef: textarea,
     maxAttachments: MAX_ATTACHMENTS,
     maxChars: MAX_PROMPT_CHARS,
-    disabled: busy,
+    disabled: building,
   });
 
   // 输入框随内容自动伸缩（粘贴多段文字时舒展可读，最多 200px 后内部滚动）
@@ -205,9 +211,9 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // 拆分 messages/meta 与 sources 的水合依赖：避免中途增删 AGW 数据源更新缓存时覆盖掉本地刚发出的最新消息
+  // 拆分 messages/meta 与 sources 的水合依赖：避免中途增删 AGW 数据源或窗口失焦重拉覆盖掉本地正在流式输出的最新消息
   useEffect(() => {
-    if (!data?.messages) return;
+    if (!data?.messages || action.current === 'ask') return;
     setMessages(data.messages.filter((m) => m.role !== 'system').map((m) => ({
       ...m,
       builtApp: m.role === 'assistant' && /\[\[build(?::[^\]]*)?\]\]/.test(m.content),
@@ -326,7 +332,7 @@ export function ChatPage() {
       toast('附件正在上传中，请稍候片刻再发送。');
       return;
     }
-    const sentAssets = again ? again.assets : attachments;
+    const sentAssets = again ? again.assets : attachmentsRef.current;
     const rawContent = (override ?? prompt).trim();
     const baseContent = rawContent || (sentAssets.length ? '请根据我附上的参考内容帮我处理' : '');
     if (!id || !baseContent || action.current || sourceSaving) return;
@@ -367,6 +373,8 @@ export function ChatPage() {
     const ctrl = new AbortController();
     askAbort.current?.abort();
     askAbort.current = ctrl;
+    const userPlain = parseEcosystemContext(content).text || content;
+    const deferred = DEFER_BUILD_REQUEST.test(userPlain);
     let answer = '';
     let thinking = '';
     let thinkSeconds: number | undefined;
@@ -379,7 +387,7 @@ export function ChatPage() {
         (text) => {
           if (!answer && thinking && thinkSeconds === undefined) thinkSeconds = Math.max(1, Math.round((Date.now() - stamp) / 1000));
           answer += text;
-          const detectedBuild = hasBuildMarker(answer);
+          const detectedBuild = !deferred && hasBuildMarker(answer);
           setMessages((list) =>
             list.map((m) =>
               m.id === assistantId
@@ -402,9 +410,9 @@ export function ChatPage() {
           },
         },
       );
-      // 优先认模型的 [[build]]；若用户已明确要求开始且模型声称在写却没给标记，也直接创建，避免停在假进度。
-      // 模型不一定严格把它放在第一行（可能前面先写一句「好，开始动手」），回答里出现就按建应用处理。
-      const wantsBuild = /\[\[build(?::[^\]]*)?\]\]/.test(answer) || (START_REQUEST.test(content) && STARTED_CLAIM.test(answer));
+      // 优先认模型的 [[build]]；若用户已明确要求现在开始且模型声称在写却没给标记，也直接创建；
+      // 但若用户明确表示「先别开始 / 后面再发页面 / 到时再开始」，绝不擅自进入建应用流程。
+      const wantsBuild = !deferred && (/\[\[build(?::[^\]]*)?\]\]/.test(answer) || (START_REQUEST.test(userPlain) && STARTED_CLAIM.test(answer)));
       setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: stripBuildMarker(answer), pending: false, builtApp: wantsBuild } : m)));
       // 后端在首个用户消息时自动命名；这里同步一下标题，避免停留在「新会话」
       const cleanTitleText = parseEcosystemContext(content).text || content;
@@ -563,7 +571,14 @@ export function ChatPage() {
                 <span className="chat-avatar"><img src="/brand.svg" alt="" /></span>
                 <div className="chat-body">
                   <div className="chat-msg-meta"><b>Pallas</b><span>· Auto</span></div>
-                  {message.thinking ? <ThinkingBlock text={message.thinking} live={!!message.pending && !message.content} seconds={message.thinkSeconds} /> : null}
+                  {message.thinking ? (
+                    <ThinkingBlock
+                      text={message.thinking}
+                      live={!!message.pending && !message.content}
+                      seconds={message.thinkSeconds}
+                      status={message.status}
+                    />
+                  ) : null}
                   {message.content ? (
                     <AnswerBody
                       text={message.content}

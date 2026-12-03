@@ -40,3 +40,48 @@ test('independent storage SDK works with cloud disabled and sends multipart Form
   await zhiye.storage.list();
   assert.equal(calls[1].url, '/cloud/app1/storage');
 });
+
+test('published site storage SDK uses /__zhiye/storage endpoints with X-Zhiye-Request header', async () => {
+  const calls: Array<{ url: string; options: { method?: string; body?: unknown; headers?: Record<string, string> } }> = [];
+  const window: Record<string, unknown> = {
+    __ZHIYE_CLOUD__: { appId: 'app1', api: '/__zhiye', site: true, cloud: false, storage: true },
+  };
+  const context = {
+    window,
+    console,
+    Blob,
+    FormData,
+    ArrayBuffer,
+    URL,
+    URLSearchParams,
+    location: { pathname: '/', search: '', hash: '' },
+    fetch: async (url: string, options: { method?: string; body?: unknown; headers?: Record<string, string> }) => {
+      calls.push({ url, options });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ path: 'site/doc.pdf' }),
+        blob: async () => new Blob(['pdf']),
+      };
+    },
+  };
+  vm.runInNewContext(readFileSync('public/cloud/sdk.js', 'utf8'), context);
+  const zhiye = window.zhiye as {
+    storage: {
+      uploadFile: (file: Blob, path: string) => Promise<{ path: string }>;
+      remove: (path: string) => Promise<void>;
+      download: (path: string) => Promise<string>;
+    };
+  };
+  const file = Object.assign(new Blob(['pdf']), { name: 'doc.pdf' });
+  await zhiye.storage.uploadFile(file, 'site/doc.pdf');
+  assert.equal(calls[0].url, '/__zhiye/storage/upload?path=site%2Fdoc.pdf');
+  assert.equal(calls[0].options.headers?.['X-Zhiye-Request'], '1');
+  await zhiye.storage.remove('site/doc.pdf');
+  assert.equal(calls[1].url, '/__zhiye/storage?path=site%2Fdoc.pdf');
+  assert.equal(calls[1].options.method, 'DELETE');
+  assert.equal(calls[1].options.headers?.['X-Zhiye-Request'], '1');
+  const blobUrl = await zhiye.storage.download('site/doc.pdf');
+  assert.ok(blobUrl.startsWith('blob:'));
+  assert.equal(calls[2].url, '/__zhiye/storage?path=site%2Fdoc.pdf');
+});

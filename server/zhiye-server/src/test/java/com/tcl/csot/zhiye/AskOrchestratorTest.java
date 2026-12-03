@@ -106,8 +106,10 @@ class AskOrchestratorTest extends IntegrationTest {
                 Map.of("appId", id, "content", "帮我看下项目结构 [babble_tool]"),
                 Map.of("Accept", "text/event-stream"));
         assertThat(sse.status()).isEqualTo(200);
+        // 调工具前的短过渡废话（「我先核对下当前文件结构…」）在缓冲区被静默拦截，绝不先流给界面再闪烁撤回
         assertThat(sse.body())
-                .contains("event:reset_delta")
+                .doesNotContain("我先核对下当前文件结构")
+                .doesNotContain("event:reset_delta")
                 .contains("event:status")
                 .contains("正在浏览项目文件结构")
                 .contains("正在整理回复")

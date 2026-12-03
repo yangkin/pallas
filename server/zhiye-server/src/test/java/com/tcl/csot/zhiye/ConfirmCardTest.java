@@ -50,6 +50,7 @@ class ConfirmCardTest extends IntegrationTest {
         assertThat(card.path("kind").asText()).isEqualTo("cloud");
         assertThat(card.path("title").asText()).isEqualTo("是否要启用 Pallas 云服务？");
         assertThat(card.path("items").size()).isEqualTo(3);
+        assertThat(card.path("items").toString()).doesNotContain("文件存储（图片、附件、导出文件）");
         assertThat(card.path("reason").asText()).isEqualTo("工单数据要多人共用");
         assertThat(c.ok(c.get("/api/apps/" + id + "/cloud")).path("enabled").asBoolean()).isFalse();
 

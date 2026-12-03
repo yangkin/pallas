@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DownloadButton, kindLabel } from './ChatFiles';
 import { Icon } from '../lib/icons';
 import { copyText } from '../lib/format';
@@ -89,25 +89,114 @@ export function FileCard({ name, body, done, active, onPreview }: { name: string
 /** 清理思考过程中偶尔提及的内部控制协议标记，避免原始标签泄漏给用户 */
 function cleanThinkingText(raw: string): string {
   return raw
-    .replace(/\[\[(?:build(?::[^\]]*)?|next|\/?file(?::[^\]]*)?)\]\]/g, '')
-    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?)?$/g, '')
+    .replace(/\[\[(?:build(?::[^\]]*)?|next|\/?file(?::[^\]]*)?|\/?plan|execute|shape:[^\]]*)\]\]/gi, '')
+    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?|\/?plan|execute|shape:[^\]\r\n]*)?$/gi, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-/** 思考过程：思考时展开并实时滚动；开始输出正文后自动收起成「已思考 N 秒」，点开可看 */
-export function ThinkingBlock({ text, live, seconds }: { text: string; live: boolean; seconds?: number }) {
+/** 思考过程：思考时柔和展开并自动跟随滚动，开始输出正文后自动收起为「已深度思考 N 秒」，支持展开回看与步骤摘要 */
+export function ThinkingBlock({
+  text,
+  live,
+  seconds,
+  status,
+  steps,
+}: {
+  text: string;
+  live: boolean;
+  seconds?: number;
+  status?: string;
+  steps?: string[];
+}) {
   const [toggled, setToggled] = useState<boolean | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const userScrolledUp = useRef(false);
+  const liveStartedAt = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!live) {
+      liveStartedAt.current = null;
+      return;
+    }
+    if (liveStartedAt.current == null) liveStartedAt.current = Date.now();
+    const tick = () => {
+      if (liveStartedAt.current != null) {
+        setElapsed(Math.max(1, Math.floor((Date.now() - liveStartedAt.current) / 1000)));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
   const open = toggled ?? live;
-  const cleaned = cleanThinkingText(text);
-  if (!cleaned) return null;
+  const cleaned = useMemo(() => cleanThinkingText(text), [text]);
+  const paragraphs = useMemo(
+    () => (cleaned ? cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean) : []),
+    [cleaned],
+  );
+  const hasSteps = Boolean(steps && steps.length > 0);
+
+  useEffect(() => {
+    if (!live || !open || userScrolledUp.current) return;
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [cleaned, live, open]);
+
+  if (!cleaned && !hasSteps) return null;
+
+  const liveLabel = status?.trim() ? status.trim().replace(/[…\.]+$/, '') : '深度思考中';
+  const duration = seconds ?? (elapsed > 0 ? elapsed : undefined);
+  const doneLabel = duration ? `已深度思考 ${duration} 秒` : '思考过程';
+
   return (
-    <div className={`chat-thinking ${live ? 'live' : 'done'}`}>
-      <button type="button" onClick={() => setToggled(!open)} aria-expanded={open}>
-        {live ? <Icon name="refresh" className="spinning" /> : <Icon name="spark" />}
-        <span>{live ? '思考中…' : seconds ? `已思考 ${seconds} 秒` : '思考过程'}</span>
-        <Icon name="chevron" className={open ? 'up' : ''} />
+    <div className={`chat-thinking ${live ? 'live' : 'done'}${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="chat-thinking-head"
+        onClick={() => {
+          userScrolledUp.current = false;
+          setToggled(!open);
+        }}
+        aria-expanded={open}
+      >
+        {live ? <span className="chat-thinking-dot" aria-hidden="true" /> : <Icon name="spark" className="chat-thinking-spark" />}
+        <span className="chat-thinking-title">{live ? liveLabel : doneLabel}</span>
+        {live && elapsed > 0 ? <span className="chat-thinking-time">{elapsed}s</span> : null}
+        {!live && hasSteps ? <span className="chat-thinking-badge">{steps!.length} 步</span> : null}
+        <Icon name="chevron" className={`chat-thinking-chevron${open ? ' up' : ''}`} />
       </button>
-      {open ? <p>{cleaned}</p> : null}
+      {open ? (
+        <div
+          ref={bodyRef}
+          className="chat-thinking-body"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            userScrolledUp.current = el.scrollHeight - el.scrollTop - el.clientHeight > 28;
+          }}
+        >
+          {hasSteps ? (
+            <div className="chat-thinking-steps" aria-label="已执行步骤">
+              {steps!.map((st, idx) => (
+                <span key={st + idx} className="chat-thinking-step">
+                  <Icon name="check" />
+                  {st}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {paragraphs.length ? (
+            <div className="chat-thinking-text">
+              {paragraphs.map((p, idx) => (
+                <p key={idx}>{p}</p>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

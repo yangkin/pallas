@@ -205,7 +205,7 @@ public class AskAttachments {
         String m = mime == null ? "" : mime;
         try {
             if (lower.endsWith(".csv") || "text/csv".equalsIgnoreCase(m)) return csvProfile(data);
-            if (m.startsWith("text/") || lower.matches(".*\\.(txt|md|markdown|json|log|xml|ya?ml|sql)$"))
+            if (m.startsWith("text/") || lower.matches(".*\\.(txt|md|markdown|json|log|xml|ya?ml|sql|html?|css|scss|js|jsx|mjs|ts|tsx|vue)$"))
                 return new String(data, StandardCharsets.UTF_8);
             if (m.equals("application/pdf") || lower.endsWith(".pdf")) return pdfText(data);
             if (isDocx(name, m)) return docxText(data);
@@ -565,8 +565,9 @@ public class AskAttachments {
         String lower = normPath.toLowerCase();
         String base = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
         if ("skill.md".equals(base)) return 0;
-        if ("readme.md".equals(base) || "agents.md".equals(base) || "claude.md".equals(base)) return 1;
-        if (lower.endsWith(".md") || lower.endsWith(".markdown") || base.equals("package.json") || base.endsWith(".yaml") || base.endsWith(".yml")) return 2;
+        if ("readme.md".equals(base) || "agents.md".equals(base) || "claude.md".equals(base) || "index.html".equals(base) || "index.htm".equals(base)) return 1;
+        if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".css") || lower.endsWith(".md") || lower.endsWith(".markdown")
+                || base.equals("package.json") || lower.endsWith(".yaml") || lower.endsWith(".yml")) return 2;
         return 3;
     }
 

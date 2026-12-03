@@ -24,6 +24,7 @@ import { Markdown, NextSteps, splitNext } from '../lib/markdown';
 
 import { TodoPanel } from './TodoPanel';
 import { CLOUD_CONFIRM_ITEMS, ConfirmCard, ConfirmView } from './ConfirmCard';
+import { ThinkingBlock } from '../pages/ChatParts';
 
 interface Props {
   app: AppDetail;
@@ -223,7 +224,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
 
   const chatAssets = useChat((s) => s.assets);
   const chatHint = useChat((s) => s.hint);
-  const canDropOrPaste = app.phase === 'ready' || app.phase === 'plan' || (app.phase === 'generating' && !!runningTaskId);
+  const canDropOrPaste =
+    app.phase === 'ready' ||
+    app.phase === 'plan' ||
+    app.phase === 'stopped' ||
+    app.phase === 'failed' ||
+    (app.phase === 'generating' && !!runningTaskId);
   const composer = useComposerAssets({
     getAttachments: () => useChat.getState().assets,
     addAttachment: (asset) => {
@@ -295,13 +301,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       toast(errorMessage(err), 'error');
     }
   };
-  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时工具步骤反馈）
+  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时思考过程、附件与工具步骤反馈）
   const [asking, setAsking] = useState<null | {
     q: string;
     a: string;
     thinking: string;
+    thinkSeconds?: number;
+    startedAt: number;
     status: string;
     steps: string[];
+    assets: ChatAsset[];
     createdAt: string;
     planUpdating: boolean;
   }>(null);
@@ -309,7 +318,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     if (!asking) return;
     const el = scroll.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [asking?.q, asking?.a, asking?.planUpdating]);
+  }, [asking?.q, asking?.a, asking?.thinking, asking?.planUpdating]);
   const skillBtn = useRef<HTMLButtonElement>(null);
   const draftNotes = useChat((s) => s.draftNotes);
   const mySkills = useMySkills((messages ?? []).some((m) => m.skillAppIds?.length));
@@ -480,16 +489,18 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         return;
       }
     }
-    // 首轮生成已停止 / 失败阶段：全对话操控「继续 / 补充继续 / 重新生成 / 返回改计划」
+    // 首轮生成已停止 / 失败阶段：全对话操控「继续 / 补充继续 / 重新生成 / 返回改计划」（支持同时附带 HTML/ZIP/图片等参考文件）
     if (!runningTaskId && (app.phase === 'stopped' || app.phase === 'failed')) {
       if (otherBusy) {
         setError(`「${otherBusy.name}」正在运行任务，完成后再试。`);
         return;
       }
+      const sentAssets = [...useChat.getState().assets];
+      const sentAssetIds = sentAssets.map((a) => a.id);
       setSending(true);
       setError('');
       try {
-        if (BACK_TO_PLAN_RE.test(content)) {
+        if (!sentAssetIds.length && BACK_TO_PLAN_RE.test(content)) {
           if (!skill && app.planDoc && stream.taskId) {
             await api.discardTask(stream.taskId);
             setDraft('');
@@ -509,29 +520,38 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           return;
         }
         if (REGEN_TASK_RE.test(content)) {
-          const next = app.phase === 'failed' && stream.taskId && stream.task?.retryable
+          const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
             ? await api.retryTask(stream.taskId)
-            : await api.generate(app.id);
+            : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined);
           setDraft('');
+          if (sentAssetIds.length) useChat.getState().setAssets([]);
+          void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+          void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
           onTaskStarted(next);
-          toast('已重新开始生成。');
+          toast(sentAssetIds.length ? '已附带新素材重新开始生成。' : '已重新开始生成。');
           return;
         }
         if (stream.taskId && stream.task?.resumable) {
           const rm = RESUME_TASK_RE.exec(content);
           const extra = rm ? (rm[5] ?? '').trim() : content;
-          const next = await api.resumeTask(stream.taskId, extra || undefined);
+          const next = await api.resumeTask(stream.taskId, extra || undefined, sentAssetIds.length ? sentAssetIds : undefined);
           setDraft('');
+          if (sentAssetIds.length) useChat.getState().setAssets([]);
+          void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+          void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
           onTaskStarted(next);
-          toast(extra ? '已带着你的补充继续生成。' : '好的，继续完成刚才的生成。');
+          toast(sentAssetIds.length ? '已附带参考文件继续生成。' : extra ? '已带着你的补充继续生成。' : '好的，继续完成刚才的生成。');
           return;
         }
-        const next = app.phase === 'failed' && stream.taskId && stream.task?.retryable
+        const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
           ? await api.retryTask(stream.taskId)
-          : await api.generate(app.id);
+          : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined);
         setDraft('');
+        if (sentAssetIds.length) useChat.getState().setAssets([]);
+        void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+        void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
         onTaskStarted(next);
-        toast('已重新开始生成。');
+        toast(sentAssetIds.length ? '已附带参考文件重新开始生成。' : '已重新开始生成。');
       } catch (err) {
         setError(errorMessage(err));
       } finally {
@@ -564,9 +584,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       return;
     }
     if (app.phase === 'plan') {
+      const sentAssets = [...useChat.getState().assets];
+      const sentSkills = [...useChat.getState().skills];
       const planContent = appendEcosystemContext(content, ecosystems);
       // 纯粹的一句话开工确认（如「可以了，开始做吧」「立即执行」）：秒级启动生成，无需多等一轮对话
-      if (!chatAssets.length && !chatSkills.length && !ecosystems.length && !otherBusy && PLAN_START_RE.test(content)) {
+      if (!sentAssets.length && !sentSkills.length && !ecosystems.length && !otherBusy && PLAN_START_RE.test(content)) {
         setSending(true);
         setError('');
         try {
@@ -581,10 +603,24 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         }
         return;
       }
+      const stamp = Date.now();
       setSending(true);
       setError('');
       setDraft('');
-      setAsking({ q: planContent, a: '', thinking: '', status: '', steps: [], createdAt: new Date().toISOString(), planUpdating: false });
+      setEcosystems([]);
+      useChat.getState().setSkills([]);
+      useChat.getState().setAssets([]);
+      setAsking({
+        q: planContent,
+        a: '',
+        thinking: '',
+        startedAt: stamp,
+        status: '',
+        steps: [],
+        assets: sentAssets.map((a) => ({ id: a.id, name: a.name, mime: a.mime })),
+        createdAt: new Date(stamp).toISOString(),
+        planUpdating: false,
+      });
       const history = (messages ?? [])
         .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed' && m.status !== 'cancelled')
@@ -598,12 +634,35 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           {
             content: planContent,
             ...(history.length ? { history } : {}),
-            ...(chatSkills.length ? { skillAppIds: chatSkills.map((k) => k.id) } : {}),
-            ...(chatAssets.length ? { assetIds: chatAssets.map((a) => a.id) } : {}),
+            ...(sentSkills.length ? { skillAppIds: sentSkills.map((k) => k.id) } : {}),
+            ...(sentAssets.length ? { assetIds: sentAssets.map((a) => a.id) } : {}),
           },
           {
             onThinking: (t) => setAsking((r) => (r ? { ...r, thinking: r.thinking + t } : r)),
-            onDelta: (t) => setAsking((r) => (r ? { ...r, a: r.a + t } : r)),
+            onDelta: (t) =>
+              setAsking((r) =>
+                r
+                  ? {
+                      ...r,
+                      a: r.a + t,
+                      thinkSeconds:
+                        !r.a && r.thinking && r.thinkSeconds === undefined
+                          ? Math.max(1, Math.round((Date.now() - r.startedAt) / 1000))
+                          : r.thinkSeconds,
+                    }
+                  : r,
+              ),
+            onStatus: (label) =>
+              setAsking((r) => {
+                if (!r) return r;
+                const prevClean = r.status.replace(/^正在/, '').replace(/[…\.]+$/, '').trim();
+                const steps =
+                  prevClean && prevClean !== '整理回复' && !r.steps.includes(prevClean)
+                    ? [...r.steps.slice(-4), prevClean]
+                    : r.steps;
+                return { ...r, status: label, steps };
+              }),
+            onResetDelta: () => setAsking((r) => (r ? { ...r, a: '' } : r)),
             onPlanUpdating: () => setAsking((r) => (r ? { ...r, planUpdating: true } : r)),
             onPlanUpdated: (nextApp) => {
               qc.setQueryData(qk.app(app.id), nextApp);
@@ -617,13 +676,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           },
           ctrl.signal,
         );
-        setEcosystems([]);
-        useChat.getState().setSkills([]);
-        useChat.getState().setAssets([]);
         const freshPlanMsgs = await api.messages(app.id).catch(() => null);
         if (freshPlanMsgs) qc.setQueryData(qk.messages(app.id), freshPlanMsgs);
         else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         setAsking(null);
+        void qc.invalidateQueries({ queryKey: qk.app(app.id) });
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
@@ -632,6 +689,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         } else {
           setDraft(content);
+          if (sentAssets.length) useChat.getState().setAssets(sentAssets);
+          if (sentSkills.length) useChat.getState().setSkills(sentSkills);
           setError(errorMessage(err));
         }
       } finally {
@@ -646,11 +705,27 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     const ctxForRoute = useChat.getState().elementContext;
     const hasElement = !!ctxForRoute && ctxForRoute.appId === app.id;
     if (!forceModify && !hasElement) {
+      const sentAssets = [...useChat.getState().assets];
+      const sentSkills = [...useChat.getState().skills];
       const askContent = appendEcosystemContext(content, ecosystems);
+      const stamp = Date.now();
       setSending(true);
       setError('');
       setDraft('');
-      setAsking({ q: askContent, a: '', thinking: '', status: '', steps: [], createdAt: new Date().toISOString(), planUpdating: false });
+      setEcosystems([]);
+      useChat.getState().setSkills([]);
+      useChat.getState().setAssets([]);
+      setAsking({
+        q: askContent,
+        a: '',
+        thinking: '',
+        startedAt: stamp,
+        status: '',
+        steps: [],
+        assets: sentAssets.map((a) => ({ id: a.id, name: a.name, mime: a.mime })),
+        createdAt: new Date(stamp).toISOString(),
+        planUpdating: false,
+      });
       // 带上本应用已有的对话，追问、澄清与方案确认才有完整上下文：最近 24 条交服务端合并归一化为 12 轮
       // 首条用户消息是应用最初需求（界面上已单独展示），不再重复喂给模型
       const history = (messages ?? [])
@@ -670,10 +745,22 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             model: app.model ?? 'auto',
             ...(billingOf(modelList, app.model ?? 'auto') ? { billingType: billingOf(modelList, app.model ?? 'auto')! } : {}),
             ...(history.length ? { history } : {}),
-            ...(chatSkills.length ? { skillAppIds: chatSkills.map((k) => k.id) } : {}),
-            ...(chatAssets.length ? { assetIds: chatAssets.map((a) => a.id) } : {}),
+            ...(sentSkills.length ? { skillAppIds: sentSkills.map((k) => k.id) } : {}),
+            ...(sentAssets.length ? { assetIds: sentAssets.map((a) => a.id) } : {}),
           },
-          (t) => setAsking((r) => (r ? { ...r, a: r.a + t } : r)),
+          (t) =>
+            setAsking((r) =>
+              r
+                ? {
+                    ...r,
+                    a: r.a + t,
+                    thinkSeconds:
+                      !r.a && r.thinking && r.thinkSeconds === undefined
+                        ? Math.max(1, Math.round((Date.now() - r.startedAt) / 1000))
+                        : r.thinkSeconds,
+                  }
+                : r,
+            ),
           ctrl.signal,
           (t) => setAsking((r) => (r ? { ...r, thinking: r.thinking + t } : r)),
           (h) => { handoffReq = h; },
@@ -709,9 +796,6 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             },
           },
         );
-        setEcosystems([]);
-        useChat.getState().setSkills([]);
-        useChat.getState().setAssets([]);
         // 拉取最新消息后与 setAsking(null) 同帧批处理，彻底消除回答收尾瞬间的双气泡闪跳与滚动抖动
         const freshMsgs = await api.messages(app.id).catch(() => null);
         if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
@@ -726,6 +810,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           toast('已停止本次回答。');
         } else {
           setDraft(content);
+          if (sentAssets.length) useChat.getState().setAssets(sentAssets);
+          if (sentSkills.length) useChat.getState().setSkills(sentSkills);
           setError(errorMessage(err));
         }
       } finally {
@@ -745,6 +831,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               content: picked.instruction,
               handoff: true,
               ...(picked.summary ? { summary: picked.summary } : {}),
+              ...(sentAssets.length ? { assetIds: sentAssets.map((a) => a.id) } : {}),
+              ...(sentSkills.length ? { skillAppIds: sentSkills.map((k) => k.id) } : {}),
               model: selectedModel,
               ...(billing ? { billingType: billing } : {}),
             });
@@ -927,7 +1015,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         {convMessages.length ? (
           convMessages.map((m) =>
             m.role === 'user' ? (
-              <UserBubble key={m.id} content={m.content} createdAt={m.createdAt} canEdit={false} />
+              <UserBubble key={m.id} content={m.content} createdAt={m.createdAt} canEdit={false} assets={m.assets ?? []} />
             ) : (
               <div className="assistant-message msg-row" key={m.id}>
                 <span className="assistant-avatar">
@@ -937,6 +1025,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   <b className="assistant-head">
                     Pallas <small>{fmtTime(m.createdAt)}</small>
                   </b>
+                  {m.thinking ? <ThinkingBlock text={m.thinking} live={false} /> : null}
                   <Markdown text={splitNext(m.content).body} />
                   <div className="msg-actions assistant-actions">
                     <button type="button" aria-label="复制消息" title="复制" onClick={() => void copyMessage(splitNext(m.content).body)}>
@@ -1071,46 +1160,59 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             </Fragment>
           );
         })}
-        {asking ? (
-          <>
-            {!(list.length > 0 && list[list.length - 1].role === 'user' && list[list.length - 1].content.trim() === asking.q.trim()) ? (
-              <UserBubble content={asking.q} createdAt={asking.createdAt} canEdit={false} />
-            ) : null}
-            <div className="assistant-message msg-row" aria-live="polite">
-              <span className="assistant-avatar">
-                <img src="/brand.svg" alt="" />
-              </span>
-              <div className="assistant-content">
-                <b className="assistant-head">
-                  Pallas
-                </b>
-                {asking.steps.length ? (
-                  <div className="asking-steps" aria-label="已执行步骤">
-                    {asking.steps.map((st, idx) => (
-                      <span key={st + idx} className="asking-step-done">
-                        <Icon name="check" />
-                        {st}
-                      </span>
-                    ))}
+        {asking ? (() => {
+          const lastM = list[list.length - 1];
+          const prevM = list[list.length - 2];
+          const userAlreadyInList =
+            (lastM?.role === 'user' && lastM.content.trim() === asking.q.trim()) ||
+            (lastM?.role === 'assistant' && prevM?.role === 'user' && prevM.content.trim() === asking.q.trim());
+          const replyAlreadyInList =
+            lastM?.role === 'assistant' &&
+            prevM?.role === 'user' &&
+            prevM.content.trim() === asking.q.trim() &&
+            new Date(lastM.createdAt).getTime() >= asking.startedAt - 2000;
+          return (
+            <>
+              {!userAlreadyInList ? (
+                <UserBubble content={asking.q} createdAt={asking.createdAt} canEdit={false} assets={asking.assets} />
+              ) : null}
+              {!replyAlreadyInList ? (
+                <div className="assistant-message msg-row" aria-live="polite">
+                  <span className="assistant-avatar">
+                    <img src="/brand.svg" alt="" />
+                  </span>
+                  <div className="assistant-content">
+                    <b className="assistant-head">
+                      Pallas
+                    </b>
+                    {asking.thinking || asking.steps.length ? (
+                      <ThinkingBlock
+                        text={asking.thinking}
+                        live={!asking.a && !asking.planUpdating}
+                        seconds={asking.thinkSeconds}
+                        status={asking.status}
+                        steps={asking.steps}
+                      />
+                    ) : null}
+                    {!asking.a && !asking.thinking && !asking.planUpdating ? (
+                      <p className="asking-thinking" role="status">
+                        <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
+                        <span>{asking.status || '正在思考…'}</span>
+                      </p>
+                    ) : null}
+                    {asking.a ? <Markdown className="asking-a" text={splitNext(asking.a).body} /> : null}
+                    {asking.planUpdating ? (
+                      <p className="plan-updating-pill" role="status">
+                        <Icon name="refresh" className="spinning" />
+                        正在根据你的意见修订上方「创造计划」…
+                      </p>
+                    ) : null}
                   </div>
-                ) : null}
-                {!asking.a && !asking.planUpdating ? (
-                  <p className="asking-thinking" role="status">
-                    <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-                    <span>{asking.status || (asking.thinking ? '正在整理思路…' : '正在思考…')}</span>
-                  </p>
-                ) : null}
-                {asking.a ? <Markdown className="asking-a" text={splitNext(asking.a).body} /> : null}
-                {asking.planUpdating ? (
-                  <p className="plan-updating-pill" role="status">
-                    <Icon name="refresh" className="spinning" />
-                    正在根据你的意见修订上方「创造计划」…
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </>
-        ) : null}
+                </div>
+              ) : null}
+            </>
+          );
+        })() : null}
         {showBottomWriteTask ? (
           <div className="assistant-message">
             <span className="assistant-avatar">
@@ -1165,9 +1267,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           />
         ) : cloudAsk && cloudEnabled === false ? (
           <ConfirmView
-            title="是否要启用 Pallas 云服务？"
-            reason="确认后立即启用，AI 会按这个应用现在的功能设计数据表，并把数据改成云端保存。"
+            title="是否要开通共享云数据库？"
+            reason="确认后立即开通独立表空间，AI 会按这个应用现在的功能设计数据表，并把数据改成云端保存。"
             items={CLOUD_CONFIRM_ITEMS}
+            acceptLabel="确认开通"
+            declineLabel="暂不开通"
             busy={cloudBusy ? 'accept' : null}
             onAnswer={(accept) => void answerCloud(accept)}
           />
@@ -1658,9 +1762,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     disabled={sending}
                     onClick={async () => {
                       if (!stream.taskId) return;
+                      const sentAssets = [...useChat.getState().assets];
+                      const sentIds = sentAssets.map((a) => a.id);
                       setSending(true);
                       try {
-                        onTaskStarted(await api.resumeTask(stream.taskId));
+                        onTaskStarted(await api.resumeTask(stream.taskId, draft.trim() || undefined, sentIds.length ? sentIds : undefined));
+                        if (draft.trim()) setDraft('');
+                        if (sentIds.length) {
+                          useChat.getState().setAssets([]);
+                          void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+                          void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
+                        }
                       } catch (err) {
                         toast(errorMessage(err), 'error');
                       } finally {
@@ -1677,11 +1789,18 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   className={app.source === 'import' ? 'task-pill accent' : 'task-pill'}
                   disabled={sending}
                   onClick={async () => {
+                    const sentAssets = [...useChat.getState().assets];
+                    const sentIds = sentAssets.map((a) => a.id);
                     setSending(true);
                     try {
-                      const next = phase === 'failed' && stream.taskId && task?.retryable
+                      const next = !sentIds.length && phase === 'failed' && stream.taskId && task?.retryable
                         ? await api.retryTask(stream.taskId)
-                        : await api.generate(app.id);
+                        : await api.generate(app.id, undefined, sentIds.length ? sentIds : undefined);
+                      if (sentIds.length) {
+                        useChat.getState().setAssets([]);
+                        void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+                        void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
+                      }
                       onTaskStarted(next);
                     } catch (err) {
                       toast(errorMessage(err), 'error');
@@ -1717,6 +1836,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 ) : null}
               </div>
             </div>
+            {chatAssets.length || composer.pending.length ? (
+              <div className="attachments chat-attachments">
+                <ComposerAttachmentList
+                  assets={chatAssets}
+                  pending={composer.pending}
+                  onRemove={(assetId) => useChat.getState().setAssets(chatAssets.filter((x) => x.id !== assetId))}
+                />
+              </div>
+            ) : null}
+            <PasteNoticeBanner notice={composer.pasteNotice} onDismiss={composer.dismissPasteNotice} />
             <textarea
               ref={input}
               id="stopped-followup"
@@ -1725,11 +1854,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               placeholder={
                 !skill && app.planDoc
                   ? task?.resumable
-                    ? '直接说「继续」、补充调整要求，或说「重新生成」「返回改计划」…'
-                    : '直接说「重新生成」或「返回改计划」…'
+                    ? '直接说「继续」、附带 HTML/文档补充要求，或说「重新生成」「返回改计划」…'
+                    : '直接说「重新生成」「返回改计划」，也可拖入参考文件…'
                   : task?.resumable
-                    ? '直接说「继续」、补充调整要求，或说「重新生成」「放弃」…'
-                    : '直接说「重新生成」或补充调整要求后重新开始…'
+                    ? '直接说「继续」、附带 HTML/文档补充要求，或说「重新生成」「放弃」…'
+                    : '直接说「重新生成」或附带参考文件重新开始…'
               }
               aria-label="继续或调整生成"
               value={draft}
@@ -1737,6 +1866,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 setDraft(e.target.value);
                 if (error) setError('');
               }}
+              onPaste={composer.handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -1746,15 +1876,25 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             />
             {error ? <p className="composer-error" role="alert">{error}</p> : null}
             <div className="composer-bottom">
-              <div className="composer-tools" />
+              <div className="composer-tools">
+                <AddMenuButton
+                  variant="workbench"
+                  buttonClassName="icon-button"
+                  placement="top"
+                  attachedCount={chatAssets.length + composer.pending.length}
+                  maxAttachments={MAX_ATTACHMENTS}
+                  onUploadFiles={composer.uploadBatch}
+                />
+              </div>
               <div className="composer-actions">
                 <button
                   className="send-button"
                   aria-label="发送指令"
-                  disabled={!draft.trim() || sending}
+                  title={composer.uploading ? '附件上传中，请稍候…' : '发送指令'}
+                  disabled={(!draft.trim() && !chatAssets.length) || sending || composer.uploading}
                   onClick={() => void send()}
                 >
-                  <Icon name={sending ? 'refresh' : 'send'} className={sending ? 'spinning' : ''} />
+                  <Icon name={sending || composer.uploading ? 'refresh' : 'send'} className={sending || composer.uploading ? 'spinning' : ''} />
                 </button>
               </div>
             </div>

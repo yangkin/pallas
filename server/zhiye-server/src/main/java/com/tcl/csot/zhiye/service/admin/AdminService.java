@@ -1453,6 +1453,11 @@ public class AdminService {
                         "schemaName", rs.getString("schema_name") == null ? "" : rs.getString("schema_name"),
                         "storagePrefix", rs.getString("storage_prefix") == null ? "" : rs.getString("storage_prefix")))
                 .optional();
+        String independentStoragePrefix = jdbc.sql("select storage_prefix from app_storage where app_id = ?")
+                .param(id)
+                .query(String.class)
+                .optional()
+                .orElse("");
 
         // 在删除 version 前收集该应用引用的独立 build 记录，随后清理无其他应用引用的孤儿 build 与对象存储预览/发布产物
         List<String> candidateBuildIds = jdbc.sql("""
@@ -1478,6 +1483,7 @@ public class AdminService {
         jdbc.sql("delete from data_source_call where app_id = ?").param(id).update();
         jdbc.sql("delete from app_cloud_table where app_id = ?").param(id).update();
         jdbc.sql("delete from app_cloud where app_id = ?").param(id).update();
+        jdbc.sql("delete from app_storage where app_id = ?").param(id).update();
         jdbc.sql("delete from app_pageview_daily where app_id = ?").param(id).update();
         jdbc.sql("delete from asset where app_id = ?").param(id).update();
         jdbc.sql("delete from app where id = ?").param(id).update();
@@ -1505,6 +1511,7 @@ public class AdminService {
             }
         }
 
+        java.util.LinkedHashSet<String> storagePrefixes = new java.util.LinkedHashSet<>();
         if (cloudRow.isPresent()) {
             String schema = cloudRow.get().get("schemaName");
             if (schema != null && schema.matches("^app_[a-z0-9_]+$")) {
@@ -1515,10 +1522,14 @@ public class AdminService {
                 }
             }
             String prefix = cloudRow.get().get("storagePrefix");
-            if (prefix != null && !prefix.isBlank()) {
-                try { store.deletePrefix(prefix); }
-                catch (Exception ex) { cleanupWarnings.add("云存储清理失败(" + prefix + "): " + ex.getMessage()); }
-            }
+            if (prefix != null && !prefix.isBlank()) storagePrefixes.add(prefix);
+        }
+        if (independentStoragePrefix != null && !independentStoragePrefix.isBlank()) {
+            storagePrefixes.add(independentStoragePrefix);
+        }
+        for (String prefix : storagePrefixes) {
+            try { store.deletePrefix(prefix); }
+            catch (Exception ex) { cleanupWarnings.add("云存储清理失败(" + prefix + "): " + ex.getMessage()); }
         }
         try { store.deletePrefix("apps/" + id + "/"); }
         catch (Exception ex) { cleanupWarnings.add("应用存储清理失败: " + ex.getMessage()); }

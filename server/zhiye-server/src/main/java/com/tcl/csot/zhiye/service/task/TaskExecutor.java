@@ -184,7 +184,10 @@ public class TaskExecutor {
         return true;
     }
 
-    static final List<String> CLOUD_CONFIRM_ITEMS = List.of("PostgreSQL 数据库（这个应用独立的一份表）", "文件存储（图片、附件、导出文件）", "预览页自动注入 SDK，不需要自己部署服务端");
+    static final List<String> CLOUD_CONFIRM_ITEMS = List.of(
+            "独立 PostgreSQL 表空间与行级数据权限",
+            "员工登录鉴权、整站门禁与 Deno 云函数",
+            "预览与发布页自动注入 SDK（文件存储可按需单独开关）");
     static final List<String> STORAGE_CONFIRM_ITEMS = List.of("对象存储（图片、文档、附件）", "按应用隔离，不创建云数据库", "预览和发布页面自动注入文件存储 SDK");
 
     /** runner 的 request_confirm：cloud 已启用就直接放行；cloud/choice 发确认卡等用户选 */
@@ -561,11 +564,14 @@ public class TaskExecutor {
         }
         // 之前的任务已经保存过手动修改（重试 / 继续）：不再写回草稿
         if (input.has("manualVersionId")) { ctx.draftApplied = true; ctx.manualVersionNumber = input.path("manualVersionNumber").asInt(0); }
-        if ("generate".equals(t.type()) && !resumed) copyAssets(ctx, app, app.assetIds());
         List<String> msgAssets = Json.M.convertValue(input.path("assetIds").isArray() ? input.get("assetIds") : Json.M.createArrayNode(),
                 new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+        if ("generate".equals(t.type())) {
+            if (!resumed) copyAssets(ctx, app, app.assetIds());
+            else if (!msgAssets.isEmpty()) copyAssets(ctx, app, msgAssets);
+        }
         boolean continuing = input.hasNonNull("continueContent");
-        if ("modify".equals(t.type()) && (!resumed || continuing)) copyAssets(ctx, app, msgAssets);
+        if ("modify".equals(t.type()) && (!resumed || continuing || !msgAssets.isEmpty())) copyAssets(ctx, app, msgAssets);
         // 引用的技能：生成用创建时选的，对话修改用这条消息选的
         List<String> skillIds = "modify".equals(t.type())
                 ? Json.M.convertValue(input.path("skillAppIds").isArray() ? input.get("skillAppIds") : Json.M.createArrayNode(),
@@ -698,6 +704,13 @@ public class TaskExecutor {
             if (!mcpGuide.isBlank()) instruction += mcpGuide;
         }
         String resumeNote = input.hasNonNull("resumeNote") ? input.path("resumeNote").asText("") : "";
+        if (resumed && !msgAssets.isEmpty()) {
+            List<String> addedPaths = assetPaths(ctx, app, msgAssets);
+            if (!addedPaths.isEmpty()) {
+                String addedBlock = "本次恢复任务新附带的参考文件已拷贝并自动解包到项目目录：\n- " + String.join("\n- ", addedPaths);
+                resumeNote = resumeNote.isBlank() ? addedBlock : resumeNote + "\n\n" + addedBlock;
+            }
+        }
         String text = continuing && resumed ? Prompts.continuePrevious(input.path("continueContent").asText(), instruction)
                 : resumed && (!retry || resume.path("continueWork").asBoolean(false)) ? Prompts.resume(instruction, resumeNote) : instruction;
         String summary = prompt(ctx, text);

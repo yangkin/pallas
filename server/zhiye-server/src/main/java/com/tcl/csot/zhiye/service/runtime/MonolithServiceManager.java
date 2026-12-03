@@ -1278,6 +1278,7 @@ public class MonolithServiceManager {
             m.put("configured", false);
             m.put("status", "stopped");
             m.put("envVars", List.of());
+            m.put("platformInjectedEnv", buildPlatformInjectedEnvSummary(app, null));
             m.put("releases", List.of());
             return m;
         }

@@ -207,7 +207,8 @@ public class TaskController {
                                       @RequestBody(required = false) JsonNode body) {
         String note = body == null ? null : body.path("content").asText(body.path("note").asText("")).trim();
         if (note != null && note.length() > 2000) throw ApiException.validation("补充内容最多 2000 字");
-        return views.task(tasks.resume(principal.workspaceId(), id, key, note));
+        List<String> assetIds = com.tcl.csot.zhiye.service.chat.AskService.assetIds(body);
+        return views.task(tasks.resume(principal.workspaceId(), id, key, note, assetIds));
     }
 
     @PostMapping("/{id}/discard")

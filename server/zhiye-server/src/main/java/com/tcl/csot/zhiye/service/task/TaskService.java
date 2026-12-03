@@ -41,6 +41,9 @@ public class TaskService {
     private final GitService git;
     private final ZhiyeProperties props;
     private final TaskQueueService queued;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private AppService appService;
 
     public TaskService(TaskRepository tasks, TaskEvents events, TaskSignals signals, AppRepository apps,
                        MessageRepository messages, QuotaService quota, TaskTokenService tokens, GitService git,
@@ -119,10 +122,14 @@ public class TaskService {
 
     // ---------- 继续 ----------
     public TaskRow resume(String ws, String id, String idemKey) {
-        return resume(ws, id, idemKey, null);
+        return resume(ws, id, idemKey, null, null);
     }
 
     public TaskRow resume(String ws, String id, String idemKey, String extraContent) {
+        return resume(ws, id, idemKey, extraContent, null);
+    }
+
+    public TaskRow resume(String ws, String id, String idemKey, String extraContent, java.util.List<String> extraAssetIds) {
         Optional<TaskRow> dup = byIdem(ws, idemKey);
         if (dup.isPresent()) return dup.get();
         TaskRow old = get(ws, id);
@@ -136,6 +143,19 @@ public class TaskService {
         String note = extraContent == null ? "" : extraContent.trim();
         if (!note.isEmpty()) input.put("resumeNote", note);
         else input.remove("resumeNote");
+        if (extraAssetIds != null && !extraAssetIds.isEmpty() && appService != null) {
+            java.util.List<String> valid = appService.mergeAppAssets(ws, app.id(), extraAssetIds);
+            if (!valid.isEmpty()) {
+                java.util.LinkedHashSet<String> allIds = new java.util.LinkedHashSet<>();
+                if (input.path("assetIds").isArray()) {
+                    for (JsonNode n : input.get("assetIds")) {
+                        if (n.isTextual() && !n.asText().isBlank()) allIds.add(n.asText());
+                    }
+                }
+                allIds.addAll(valid);
+                input.set("assetIds", Json.M.valueToTree(java.util.List.copyOf(allIds)));
+            }
+        }
         // 手动修改已经保存成版本时，从那个版本继续（不再写回草稿）
         String base = input.hasNonNull("manualVersionId") ? input.path("manualVersionId").asText() : old.baseVersionId();
         TaskRow t = create(ws, app.id(), old.type(), base, input, idemKey, old.attempt(), old.id());

@@ -45,10 +45,12 @@ public class AssetService {
         boolean ok = mime.startsWith("image/") || mime.equals("application/pdf") || mime.startsWith("text/")
                 || mime.contains("officedocument")
                 || mime.equals("application/zip") || mime.equals("application/x-zip-compressed")
-                || lower.matches(".*\\.(png|jpe?g|gif|webp|svg|pdf|txt|md|markdown|csv|json|log|ya?ml|docx|xlsx|pptx|zip)$");
-        if (!ok) throw ApiException.validation("只支持图片、PDF、新版 Office（.docx/.xlsx/.pptx）、ZIP 压缩包和文本文件");
+                || lower.matches(".*\\.(png|jpe?g|gif|webp|svg|pdf|txt|md|markdown|csv|json|log|ya?ml|xml|sql|html?|css|scss|js|jsx|mjs|ts|tsx|vue|docx|xlsx|pptx|zip)$");
+        if (!ok) throw ApiException.validation("只支持图片、PDF、新版 Office（.docx/.xlsx/.pptx）、ZIP 压缩包、HTML/前端源码与文本文件");
         if (lower.endsWith(".svg")) mime = "image/svg+xml";
         else if (lower.endsWith(".zip")) mime = "application/zip";
+        else if (lower.endsWith(".html") || lower.endsWith(".htm")) mime = "text/html";
+        else if (lower.endsWith(".css")) mime = "text/css";
         String id = Ids.newId("as");
         String key = "assets/" + ws + "/" + id;
         byte[] data = file.getBytes();

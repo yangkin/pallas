@@ -42,8 +42,26 @@ public class AppConversationController {
             Map<String, Object> x = new LinkedHashMap<>();
             x.put("id", msg.id());
             x.put("role", msg.role());
-            x.put("content", msg.content());
+            String content = "assistant".equals(msg.role())
+                    ? com.tcl.csot.zhiye.service.conversation.ConversationService.stripBuildMarker(msg.content())
+                    : msg.content();
+            x.put("content", content);
             x.put("createdAt", msg.createdAt() == null ? null : msg.createdAt().toString());
+            if (msg.thinking() != null && !msg.thinking().isBlank()) x.put("thinking", msg.thinking());
+            if (msg.assetIds() != null && msg.assetIds().isArray() && !msg.assetIds().isEmpty()) {
+                java.util.List<Map<String, Object>> assets = new java.util.ArrayList<>();
+                for (com.fasterxml.jackson.databind.JsonNode n : msg.assetIds()) {
+                    String aid = n.asText();
+                    if (aid == null || aid.isBlank()) continue;
+                    Map<String, Object> a = new LinkedHashMap<>();
+                    a.put("id", aid);
+                    jdbc.sql("select name, mime from asset where id = ?").param(aid)
+                            .query((rs, i) -> Map.of("name", rs.getString(1), "mime", rs.getString(2))).optional()
+                            .ifPresentOrElse(meta -> { a.putAll(meta); assets.add(a); },
+                                    () -> { a.put("name", aid); assets.add(a); });
+                }
+                if (!assets.isEmpty()) x.put("assets", assets);
+            }
             return x;
         }).toList());
         return m;

@@ -93,7 +93,10 @@ export function useComposerAssets(options: {
       files: Iterable<File>,
       opts?: { silentSuccessToast?: boolean; onUploaded?: (assets: Asset[]) => void },
     ): Promise<Asset[]> => {
-      if (optsRef.current.disabled) return [];
+      if (optsRef.current.disabled) {
+        toast('当前正在处理中，请稍候片刻再上传附件。');
+        return [];
+      }
       const currentTotal = optsRef.current.getAttachments().length + pendingCountRef.current;
       const room = Math.max(0, maxAttachments - currentTotal);
       const incoming = Array.from(files);

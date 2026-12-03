@@ -70,8 +70,9 @@ class AskAttachmentsTest {
         assertThat(AskAttachments.extract("说明书.pdf", "application/pdf", pdf)).contains("hello zhiye attachment");
 
         assertThat(AskAttachments.extract("note.md", "text/markdown", "# 标题\n正文".getBytes(StandardCharsets.UTF_8))).contains("# 标题");
-        // 读不了的格式返回 null，由调用方决定提示语
-        assertThat(AskAttachments.extract("a.zip", "application/zip", "x".getBytes(StandardCharsets.UTF_8))).isNull();
+        // 读不了的未知二进制格式返回 null，由调用方决定提示语；空/损坏 ZIP 返回可读提示
+        assertThat(AskAttachments.extract("a.bin", "application/octet-stream", "x".getBytes(StandardCharsets.UTF_8))).isNull();
+        assertThat(AskAttachments.extract("a.zip", "application/zip", "x".getBytes(StandardCharsets.UTF_8))).contains("未检测到有效文件");
 
         // 结构化 Excel / CSV 数据画像验证
         String csv = "\uFEFF厂区,产线,良率,产出片数\nT1,Array-1,98.5%,1200\nT1,Array-2,97.2%,1100\nT2,Cell-1,99.1%,1450\n";

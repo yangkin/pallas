@@ -66,9 +66,46 @@ public class AskService {
     public static final int MAX_HISTORY_TOTAL_TOKENS = 28000;
     private static final java.util.regex.Pattern FILE_BLOCK = java.util.regex.Pattern.compile(
             "\\[\\[file:([^\\]\\r\\n]+)\\]\\][\\s\\S]*?\\[\\[/file\\]\\]");
-    /** 用户已明确要求开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除「别直接生成/先不开始」等否定表达 */
+    /** 用户明确表示暂缓构建/仍在分步提供材料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」）：绝不强催或触发 [[build]] */
+    static final java.util.regex.Pattern DEFER_BUILD_REQUEST = java.util.regex.Pattern.compile(
+            "(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|"
+            + "(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|"
+            + "(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|"
+            + "(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|"
+            + "(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|"
+            + "到时(?:候)?(?:再|基于|按|照|根据)|"
+            + "(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|"
+            + "先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))");
+    /** 用户已明确要求现在开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除「别直接生成/先不开始/再开始/才开始」等否定与延迟表达 */
     private static final java.util.regex.Pattern START_REQUEST = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)");
+            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)");
+    /** 允许调用工具的轮次里暂存符合「调用前过渡废话」模式的短文本，若随后发起 tool_calls 则静默吞掉，零闪烁且不拖慢正常回复首字 */
+    private static final int TOOL_PRELUDE_HOLD_CHARS = 180;
+    private static final java.util.regex.Pattern TOOL_PRELUDE_START = java.util.regex.Pattern.compile(
+            "^(?:好的|好|收到|明白|没问题|嗯)?[，,。.！!：:\\s]*(?:我|让我|我们)?(?:先|这就|马上|来)?(?:帮您|帮你|为您|为你)?(?:核对|查|看|读|搜|检索|浏览|检查|调用|获取|分析|确认|探查|打开|找)");
+    private static final java.util.regex.Pattern TOOL_PRELUDE_PREFIX = java.util.regex.Pattern.compile(
+            "^(?:好的?|收到|明白|没问题|嗯|我|让我?|我们)[，,。.！!：:\\s]*$");
+
+    private static boolean mightBeToolPrelude(String buf) {
+        String t = buf == null ? "" : buf.trim();
+        if (t.isEmpty()) return true;
+        if (t.startsWith("[[") || t.startsWith("#") || t.startsWith("**") || t.startsWith("-") || t.startsWith(">")) return false;
+        if (t.length() <= 6 && TOOL_PRELUDE_PREFIX.matcher(t).matches()) return true;
+        return t.length() < TOOL_PRELUDE_HOLD_CHARS && TOOL_PRELUDE_START.matcher(t).find();
+    }
+
+    static boolean isDeferredBuildRequest(String content) {
+        if (content == null || content.isBlank()) return false;
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content);
+        return DEFER_BUILD_REQUEST.matcher(clean).find();
+    }
+
+    static boolean shouldForceStartBuild(String content) {
+        if (content == null || content.isBlank()) return false;
+        if (isDeferredBuildRequest(content)) return false;
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content);
+        return START_REQUEST.matcher(clean).find();
+    }
 
     /** 一次回答：正文 + 模型的思考过程（可能为空） */
     public record Reply(String content, String thinking) {}
@@ -87,7 +124,9 @@ public class AskService {
               3. 需要时写一条反例：什么情况下结论要反过来
               4. 最后一行「一句话：……」，给一个能直接执行的结论
             - 需求还很宽泛模糊、缺少会直接影响架构或核心流程的关键信息时：简要给出核心方案，只问 1～2 个最关键的问题，其余写清你的默认假设，结尾说「确认这几点（或直接说开始），我马上动工」。
-            - **不要为了凑回合硬提问**：如果用户已经说清楚了想做什么（例如贴了完整文档/大纲、附了参考截图、描述了具体页面内容，或明确说「帮我做一个 / 生成一个 / 开始做 / 就这样做 / 直接生成」），**直接在回答第一行单独输出构建标记**，第二行开始用 2～3 句话简明说明实现方案，系统会立刻进入创建，无需让用户再催一次！
+            - **严格尊重用户的「暂缓 / 分步提供材料」指令（最高优先级）**：只要用户明确表示「这只是需求文档 / 后面再发 HTML 页面或设计稿 / 到时基于那个页面再开始 / 先别开始 / 暂不开发 / 先看看先聊聊」，**绝不要输出 [[build...]]，也不要擅自提前搭框架或创建应用**；简洁确认你已理解当前需求要点与约束，说明准备好接收后续材料即可，等用户发来后续页面或明确说现在开始后再动手。
+            - **调用工具时严禁输出过渡废话**：当你需要调用任何工具（读代码、查数据源、读飞书、改名、启动修改等）时，思考写在 reasoning 里，**不要**在正文里先输出「我先查一下 / 让我看看 / 好的，我先读一下」这类过渡语，直接发起工具调用；只在不调用工具的最终轮次再输出正式回复。
+            - **不要为了凑回合硬提问**：在用户**没有**表示暂缓或等待后续材料的前提下，如果用户已经说清楚了想做什么（例如贴了完整文档/大纲、附了参考截图、描述了具体页面内容，或明确说「帮我做一个 / 生成一个 / 开始做 / 就这样做 / 直接生成」），**直接在回答第一行单独输出构建标记**，第二行开始用 2～3 句话简明说明实现方案，系统会立刻进入创建，无需让用户再催一次！
             - **自主决定「直接生成」还是「先出创造计划」**（减少不必要的确认弹窗）：
               · **直接生成（跳过计划卡）**：当需求清晰自洽、形态明确、不需要多轮架构评审时（例如：单个/纯静态 HTML 页面、汇报/述职展示页、落地页、个人主页、简单小工具/计算器/倒计时、贴了完整大纲/文档/参考图、或用户说了「直接生成 / 不用出计划 / 马上写」），在标记末尾加 `|direct`，如 `[[build:开发网站|static|direct]]`（纯静态 HTML 页面）或 `[[build:日常开发|direct]]`（轻量单页工具）或 `[[build:开发网站|vue|direct]]`（明确指定 Vue 的简单页面），系统将直接开写代码！
               · **先出创造计划（等待确认）**：当需求是多模块业务系统、多角色权限/审批流、前后端全栈应用、或仍有值得用户先确认范围/页面结构的较复杂项目时，输出标准 `[[build:类型]]`（不带 `|direct`），系统先整理创造计划供确认。
@@ -234,6 +273,9 @@ public class AskService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.app.Views appViews;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AskAttachments askAttachments;
 
     public interface Sink {
         void event(String name, Object data) throws Exception;
@@ -446,7 +488,10 @@ public class AskService {
         }
         for (JsonNode h : norm) msgs.add(h);
         String buildHint = "";
-        if (conversation && START_REQUEST.matcher(content).find()) {
+        if (conversation && isDeferredBuildRequest(content)) {
+            buildHint = "\n\n【系统提醒：用户明确表示暂不立即构建，仍在分步提供材料（如先给需求文档、后续再发页面/素材后再开始）。"
+                    + "本轮严禁输出 [[build...]]，绝不要创建应用或提前搭框架；只需简洁确认已理解当前内容与关键约束，等待用户下一步材料或指令即可。】";
+        } else if (conversation && shouldForceStartBuild(content)) {
             String hintType = explicitBackend ? com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE : (com.tcl.csot.zhiye.service.app.Catalog.TYPES.contains(type) ? type : "类型");
             buildHint = "\n\n【系统提醒：用户已明确要求现在开始。本轮回答第一行必须输出 [[build:" + hintType
                     + "]] 且前面不能有任何文字；只写「系统已经开始构建 / 正在写」而不输出标记，系统不会创建任何文件或任务。】";
@@ -656,6 +701,8 @@ public class AskService {
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
                 StringBuilder roundThinking = new StringBuilder();
+                StringBuilder roundPending = new StringBuilder();
+                boolean roundFlushed = false;
                 String finish = "";
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = res.body()) {
@@ -693,17 +740,36 @@ public class AskService {
                         streamThinking(delta, thinking, sink);
                         JsonNode cont = delta.get("content");
                         if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
-                            text.append(cont.asText());
-                            // 只在还没出现工具调用时流式输出，避免把中间轮次的半句话透给用户
+                            String piece = cont.asText();
+                            text.append(piece);
+                            // 工具轮次仅暂存像「我先查一下…」这类过渡废话：正常回复首字零延迟直出，过渡废话则在调用工具时静默吞掉（0 闪烁撤回）
                             if (toolCalls.isEmpty()) {
-                                answer.append(cont.asText());
-                                emit(sink, "delta", Json.obj().put("text", cont.asText()));
+                                if (!allowTools || roundFlushed) {
+                                    answer.append(piece);
+                                    emit(sink, "delta", Json.obj().put("text", piece));
+                                } else {
+                                    roundPending.append(piece);
+                                    boolean hasParagraphBreak = roundPending.length() >= 90 && roundPending.indexOf("\n\n") >= 0;
+                                    if (!mightBeToolPrelude(roundPending.toString()) || hasParagraphBreak) {
+                                        String flush = roundPending.toString();
+                                        roundPending.setLength(0);
+                                        roundFlushed = true;
+                                        answer.append(flush);
+                                        emit(sink, "delta", Json.obj().put("text", flush));
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 if (cancelled.getAsBoolean()) return;
                 if (toolCalls.isEmpty()) {
+                    if (!roundPending.isEmpty()) {
+                        String flush = roundPending.toString();
+                        roundPending.setLength(0);
+                        answer.append(flush);
+                        emit(sink, "delta", Json.obj().put("text", flush));
+                    }
                     if (text.length() == 0) {
                         if (emptyRetries < 1 && answer.length() == 0) {
                             emptyRetries++;
@@ -723,9 +789,21 @@ public class AskService {
                     }
                     return;
                 }
-                // 本轮包含工具调用：前面流出的过渡性自言自语（如「我先查下代码…」）不算最终回复，清掉避免多轮拼成啰嗦废话
+                // 本轮包含工具调用：若前段过渡语仍在缓冲区未发出，直接静默吞掉（0 闪烁、不发 reset_delta）；仅在极少数已流出超长正文后仍调工具时才回退
+                if (!roundPending.isEmpty()) {
+                    String prelude = roundPending.toString().trim();
+                    roundPending.setLength(0);
+                    if (roundThinking.length() == 0 && prelude.length() > 16 && thinking.length() < 20000) {
+                        thinking.append(prelude).append('\n');
+                        emit(sink, "thinking", Json.obj().put("text", prelude + "\n"));
+                    }
+                }
                 if (answer.length() > 0) {
-                    if (thinking.length() < 20000) thinking.append(answer).append('\n');
+                    String retracted = answer.toString().trim();
+                    if (!retracted.isEmpty() && thinking.length() < 20000) {
+                        thinking.append(retracted).append('\n');
+                        emit(sink, "thinking", Json.obj().put("text", retracted + "\n"));
+                    }
                     answer.setLength(0);
                     emit(sink, "reset_delta", Json.obj());
                 }
@@ -1714,9 +1792,11 @@ public class AskService {
                     # 名称
                     ...
                     [[/plan]]
-               - **确认计划并开始执行**：用户表示满意、要求开始生成或动手写代码（例如「可以了，开始做吧」「没问题，生成吧」「按这个执行」「把第三节删掉然后直接开始做」）：
+               - **确认计划并开始执行**：用户表示满意、要求现在开始生成或动手写代码（例如「可以了，开始做吧」「没问题，生成吧」「按这个执行」「把第三节删掉然后直接开始做」）：
                  a) 如果顺带提了最后一条修改意见，先输出修订后的 [[plan]]...[[/plan]]；
                  b) 用 1～2 句简短中文确认，然后**在单独一行输出 `[[execute]]`**，系统会立刻自动启动代码生成，**不要**让用户再去点「立即执行」按钮！
+                 c) **注意**：如果用户说「先别开始 / 后面再发页面或素材 / 到时基于那个页面再开始」，绝不要输出 `[[execute]]`，只确认已收到材料或按要求更新计划即可。
+               - **调用工具时严禁在正文输出过渡废话**（如「我先查一下…」），思考写在 reasoning 里，直接发起工具调用。
             3. **切换项目形态**：如果用户在计划阶段明确要求改变技术形态（例如「改成纯静态 HTML，不要后端/不要 React」「换成 Vue 3」「改成全栈前后端服务」），在回复中输出对应标记：`[[shape:static]]` / `[[shape:web]]` / `[[shape:vue]]` / `[[shape:script]]` / `[[shape:service]]`，并同步更新 `[[plan]]...[[/plan]]`。
             4. **新版计划质量要求**：
                - 必须输出**完整可直接交付执行的整份计划**，把用户的新要求融进对应正式章节（如 # 名称 / ## 目标 / ## 内容与功能 / ## 业务规则 / ## 异常与边界情况 / ## 验收标准 / ## 本期不实现；技能包保持 # 技能名称 / ## 技能目标 / ## 文件结构 / ## 使用流程 / ## 验收标准）。
@@ -1841,6 +1921,13 @@ public class AskService {
                 && shouldEnableFeishuUserDocs(c, history, app.prompt());
         String connCtx = connectorCatalogContext(ws, hasFeishuUserDocs);
         if (!connCtx.isBlank()) ctx.append(connCtx).append('\n');
+        if (askAttachments != null && app.assetIds() != null && !app.assetIds().isEmpty()) {
+            java.util.Set<String> curIds = new java.util.HashSet<>();
+            if (assets != null) for (var a : assets) if (a.id() != null) curIds.add(a.id());
+            List<String> earlier = app.assetIds().stream().filter(aid -> aid != null && !aid.isBlank() && !curIds.contains(aid)).toList();
+            String histAssets = askAttachments.historicalContext(ws, earlier);
+            if (!histAssets.isBlank()) ctx.append(histAssets).append('\n');
+        }
         ctx.append("\n【当前创造计划全文】\n");
         ctx.append(app.planDoc() == null || app.planDoc().isBlank() ? "（当前计划为空）" : cap(app.planDoc(), 12000));
 
@@ -1878,10 +1965,13 @@ public class AskService {
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder roundText = new StringBuilder();
                 StringBuilder roundThinking = new StringBuilder();
+                StringBuilder roundRaw = new StringBuilder();
                 StringBuilder pending = new StringBuilder();
                 boolean inPlan = false;
                 boolean planClosed = false;
+                boolean roundFlushed = false;
                 final int guard = 22;
+                final int flushThreshold = allowEco ? TOOL_PRELUDE_HOLD_CHARS : guard;
 
                 try (InputStream in = res.body()) {
                     if (onStreamOpen != null) onStreamOpen.accept(in);
@@ -1913,7 +2003,7 @@ public class AskService {
                         String piece = cont.asText();
                         roundText.append(piece);
                         if (!toolCalls.isEmpty()) continue;
-                        raw.append(piece);
+                        roundRaw.append(piece);
                         if (!inPlan) {
                             pending.append(piece);
                             String stripped = PLAN_CTRL_TAGS.matcher(pending).replaceAll("");
@@ -1924,7 +2014,10 @@ public class AskService {
                             int idx = pending.indexOf(PLAN_OPEN);
                             if (idx >= 0) {
                                 String before = PLAN_CTRL_TAGS.matcher(pending.substring(0, idx)).replaceAll("");
-                                if (!before.isEmpty()) emit(sink, "delta", Json.obj().put("text", before));
+                                if (!before.isEmpty()) {
+                                    roundFlushed = true;
+                                    emit(sink, "delta", Json.obj().put("text", before));
+                                }
                                 String tail = pending.substring(idx + PLAN_OPEN.length());
                                 pending.setLength(0);
                                 pending.append(tail);
@@ -1937,10 +2030,13 @@ public class AskService {
                                     pending.setLength(0);
                                     pending.append(after);
                                 }
-                            } else if (pending.length() > guard) {
+                            } else if (pending.length() > (roundFlushed || !allowEco || !mightBeToolPrelude(pending.toString()) ? guard : flushThreshold)) {
                                 String flush = pending.substring(0, pending.length() - guard);
                                 pending.delete(0, pending.length() - guard);
-                                if (!flush.isEmpty()) emit(sink, "delta", Json.obj().put("text", flush));
+                                if (!flush.isEmpty()) {
+                                    roundFlushed = true;
+                                    emit(sink, "delta", Json.obj().put("text", flush));
+                                }
                             }
                         } else if (!planClosed) {
                             pending.append(piece);
@@ -1963,7 +2059,10 @@ public class AskService {
                             if (pending.length() > guard) {
                                 String flush = pending.substring(0, pending.length() - guard);
                                 pending.delete(0, pending.length() - guard);
-                                if (!flush.isEmpty()) emit(sink, "delta", Json.obj().put("text", flush));
+                                if (!flush.isEmpty()) {
+                                    roundFlushed = true;
+                                    emit(sink, "delta", Json.obj().put("text", flush));
+                                }
                             }
                         }
                         if (stopped.getAsBoolean()) return;
@@ -1975,8 +2074,12 @@ public class AskService {
                             if (!rest.isEmpty()) emit(sink, "delta", Json.obj().put("text", rest));
                             pending.setLength(0);
                         }
+                        raw.append(roundRaw);
                         break;
                     }
+                }
+                if (roundFlushed) {
+                    emit(sink, "reset_delta", Json.obj());
                 }
                 normalizeToolCalls(toolCalls);
                 ObjectNode assistant = msgs.addObject().put("role", "assistant");
@@ -1987,9 +2090,11 @@ public class AskService {
                     String id = call.path("id").asText("");
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
+                    emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
                     String result = execTool(ws, app.id(), null, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
+                emit(sink, "status", Json.obj().put("label", "正在整理回复…"));
             }
             if (stopped.getAsBoolean()) return;
             if (raw.isEmpty()) {
@@ -1997,6 +2102,9 @@ public class AskService {
                 return;
             }
             PlanChatResult parsed = parsePlanReply(raw.toString(), thinking.toString());
+            if (parsed.startGenerate() && isDeferredBuildRequest(c)) {
+                parsed = new PlanChatResult(parsed.reply(), parsed.planDoc(), parsed.thinking(), false, parsed.switchProjectKind());
+            }
             if (stopped.getAsBoolean()) return;
             Map<String, Object> outcome = null;
             try {
