@@ -5,7 +5,7 @@ import { api, errorMessage, newIdempotencyKey } from '../api/client';
 import { api as convApi } from '../api/conversation';
 import { qk, useMessages, useMeta } from '../api/queries';
 import type { TaskStreamState } from '../api/sse';
-import { isScriptApp, isServiceApp, isTerminal, type AppDetail, type ElementContext, type Message, type QueuedMessage, type Task, type Version } from '../api/types';
+import { isScriptApp, isServiceApp, type AppDetail, type ElementContext, type Message, type QueuedMessage, type Task, type Version } from '../api/types';
 import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
@@ -20,6 +20,7 @@ import { styleFor } from '../components/Thumbnail';
 import { PlanCard } from './PlanCard';
 import { TaskCard } from './TaskCard';
 import { Timeline } from './Timeline';
+import { computeChatCardPlacement, isDupSystemMessage } from './chatOrdering';
 import { Markdown, NextSteps, splitNext } from '../lib/markdown';
 
 import { TodoPanel } from './TodoPanel';
@@ -149,27 +150,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [removingQueued, setRemovingQueued] = useState<string | null>(null);
   const [planUpdatedTick, setPlanUpdatedTick] = useState(0);
   const [suppressPlanAuto, setSuppressPlanAuto] = useState(false);
-  const [planInView, setPlanInView] = useState(true);
+  const [planOffscreen, setPlanOffscreen] = useState<null | 'above' | 'below'>(null);
   const planCardRef = useRef<HTMLDivElement | null>(null);
   const askAbortRef = useRef<AbortController | null>(null);
   const scrollToPlan = () => {
     planCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-  useEffect(() => {
-    if (app.phase !== 'plan' || skill) {
-      setPlanInView(true);
-      return;
-    }
-    const target = planCardRef.current;
-    const root = scroll.current;
-    if (!target || !root || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => setPlanInView(entries[0]?.isIntersecting ?? true),
-      { root, threshold: 0.15 },
-    );
-    io.observe(target);
-    return () => io.disconnect();
-  }, [app.id, app.phase, skill]);
   const elementContext = ctx && ctx.appId === app.id ? ctx : null;
   const queuedQuery = useQuery({
     queryKey: ['queued', app.id],
@@ -197,6 +183,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
 
   useEffect(() => {
     if (app.phase === 'stopped' || app.phase === 'failed') setSuppressPlanAuto(true);
+    if (app.phase !== 'plan') setPlanUpdatedTick(0);
   }, [app.phase]);
 
   // 任务切换或结束时同步待发送队列（避免上一条刚出队变成新任务时仍显示旧缓存）
@@ -219,8 +206,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
 
   const count = messages?.length ?? 0;
   useEffect(() => {
-    scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' });
-  }, [count, app.phase]);
+    const id = requestAnimationFrame(() => {
+      scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [count, app.phase, planUpdatedTick, stream.taskId]);
 
   const chatAssets = useChat((s) => s.assets);
   const chatHint = useChat((s) => s.hint);
@@ -522,10 +512,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         if (REGEN_TASK_RE.test(content)) {
           const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
             ? await api.retryTask(stream.taskId)
-            : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined);
+            : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined, content);
           setDraft('');
           if (sentAssetIds.length) useChat.getState().setAssets([]);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+          void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
           onTaskStarted(next);
           toast(sentAssetIds.length ? '已附带新素材重新开始生成。' : '已重新开始生成。');
@@ -534,10 +525,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         if (stream.taskId && stream.task?.resumable) {
           const rm = RESUME_TASK_RE.exec(content);
           const extra = rm ? (rm[5] ?? '').trim() : content;
-          const next = await api.resumeTask(stream.taskId, extra || undefined, sentAssetIds.length ? sentAssetIds : undefined);
+          const next = await api.resumeTask(
+            stream.taskId,
+            extra || undefined,
+            sentAssetIds.length ? sentAssetIds : undefined,
+            content,
+          );
           setDraft('');
           if (sentAssetIds.length) useChat.getState().setAssets([]);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+          void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
           onTaskStarted(next);
           toast(sentAssetIds.length ? '已附带参考文件继续生成。' : extra ? '已带着你的补充继续生成。' : '好的，继续完成刚才的生成。');
@@ -545,10 +542,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         }
         const next = !sentAssetIds.length && app.phase === 'failed' && stream.taskId && stream.task?.retryable
           ? await api.retryTask(stream.taskId)
-          : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined);
+          : await api.generate(app.id, undefined, sentAssetIds.length ? sentAssetIds : undefined, content);
         setDraft('');
         if (sentAssetIds.length) useChat.getState().setAssets([]);
         void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+        void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
         onTaskStarted(next);
         toast(sentAssetIds.length ? '已附带参考文件重新开始生成。' : '已重新开始生成。');
@@ -592,8 +590,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setSending(true);
         setError('');
         try {
-          const next = await api.generate(app.id);
+          const next = await api.generate(app.id, undefined, undefined, content);
           setDraft('');
+          void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           onTaskStarted(next);
           toast('收到，正在按计划开始为你生成应用。');
         } catch (err) {
@@ -667,7 +666,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             onPlanUpdated: (nextApp) => {
               qc.setQueryData(qk.app(app.id), nextApp);
               setPlanUpdatedTick((v) => v + 1);
-              toast('已同步更新上方「创造计划」', 'ok', { label: '查看计划', run: scrollToPlan });
+              toast('已同步更新「创造计划」', 'ok', { label: '查看计划', run: scrollToPlan });
             },
             onTaskStarted: (t) => {
               onTaskStarted(t);
@@ -926,29 +925,54 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const lastAssistant = list.reduce((acc, m, i) => (m.role === 'assistant' ? i : m.role === 'user' ? -1 : acc), -1);
   // 成功结束的修改任务：进度收成「已处理 N 个任务 · 耗时」一行，挂在它的回复上方（回复自带回退/查看改动/复制/时间），不再在底部重复一张卡片
   const streamStatus = stream.status ?? task?.status ?? null;
-  const streamTerminal = isTerminal(streamStatus);
   const streamSucceeded = streamStatus === 'SUCCEEDED';
-  const streamDiscarded = !!task?.discarded;
-  const mergedTaskId =
-    streamSucceeded && stream.taskId && list.some((m) => m.role === 'assistant' && m.taskId === stream.taskId) ? stream.taskId : null;
-  const rawShowWriteTask =
-    phase === 'ready' &&
-    !!stream.taskId &&
-    !!(task || stream.status) &&
-    (task?.type ?? 'modify') !== 'plan' &&
-    task?.type !== 'generate' &&
-    !mergedTaskId &&
-    !streamDiscarded;
-  // 定位该写任务在消息时间线中的原始位置：已停止/失败的任务就地留在原消息下方，绝不跟着后续新聊天反复跳到最底部！
-  const writeTaskAnchorIdx =
-    rawShowWriteTask && stream.taskId ? list.reduce((acc, m, i) => (m.taskId === stream.taskId ? i : acc), -1) : -1;
-  const taskTime = task?.finishedAt || task?.createdAt || '';
-  const hasNewerChatAfterTask =
-    streamTerminal &&
-    !!taskTime &&
-    list.some((m) => (m.role === 'user' || m.role === 'assistant') && m.taskId !== stream.taskId && m.createdAt > taskTime);
-  const inlineWriteTaskIdx = rawShowWriteTask && streamTerminal && writeTaskAnchorIdx >= 0 ? writeTaskAnchorIdx : -1;
-  const showBottomWriteTask = rawShowWriteTask && inlineWriteTaskIdx < 0 && !(streamTerminal && hasNewerChatAfterTask);
+  const hasTimeline = stream.timeline.length > 0 || stream.tools.length > 0;
+  const placement = computeChatCardPlacement({
+    phase,
+    list,
+    convMessageCount: convMessages.length,
+    streamTaskId: stream.taskId,
+    streamStatus: stream.status,
+    task: task ?? null,
+    hasTimeline,
+  });
+  const {
+    mergedTaskId,
+    activeTaskCardId,
+    hasVisibleListMessages,
+    topPhaseCard,
+    bottomPlanCard,
+    bottomPhaseTaskCard,
+    topGenerateTimeline,
+    bottomGenerateTimeline,
+    showTopAssistantIntro,
+    inlineWriteTaskIdx,
+    showBottomWriteTask,
+    hasNewerChatAfterTask,
+  } = placement;
+  useEffect(() => {
+    if (app.phase !== 'plan' || skill) {
+      setPlanOffscreen(null);
+      return;
+    }
+    const target = planCardRef.current;
+    const root = scroll.current;
+    if (!target || !root || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry || entry.isIntersecting) {
+          setPlanOffscreen(null);
+        } else {
+          const rootTop = entry.rootBounds?.top ?? root.getBoundingClientRect().top;
+          setPlanOffscreen(entry.boundingClientRect.top < rootTop ? 'above' : 'below');
+        }
+      },
+      { root, threshold: 0.15 },
+    );
+    io.observe(target);
+    return () => io.disconnect();
+  }, [app.id, app.phase, skill, bottomPlanCard]);
   // 若最近一轮写任务被停止/失败（含刷新后落在消息末尾），或最后一条是纯问答而非版本交付，不把旧版本的「已完成页面与交互」强行钉在最底部误导用户
   const lastListMsg = list[list.length - 1];
   const latestWriteInterrupted =
@@ -977,10 +1001,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           Math.abs(lastMsgTime - lastVersionTime) < 30_000)));
   const showCompletionCard =
     phase === 'ready' && !runningTaskId && !asking && !latestWriteInterrupted && latestMsgIsVersionResult;
-  const topGenerateTimeline =
-    (!task || task.type === 'generate') && (stream.timeline.length > 0 || stream.tools.length > 0);
-  const assistantText =
-    phase === 'planning'
+  const topAssistantText = hasVisibleListMessages
+    ? app.source === 'import'
+      ? skill
+        ? '技能包已导入，可在「代码」中查看、对话迭代，或在「技能」菜单中直接挂载复用。'
+        : '代码已经导入并部署，可以继续打磨。'
+      : skill
+        ? '收到你的想法，已为你启动技能包创作。'
+        : app.planDoc
+          ? '收到你的想法，我为你整理了一份实现计划。'
+          : '收到你的想法，下面我们一起把想法做成看得见的作品。'
+    : phase === 'planning'
       ? '收到你的想法，正在为你整理一份实现计划。'
       : phase === 'plan'
         ? skill
@@ -1005,6 +1036,50 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 ? '技能包已导入，可在「代码」中查看、对话迭代，或在「技能」菜单中直接挂载复用。'
                 : '代码已经导入并部署，可以继续打磨。'
               : '你的想法，已经有了新的模样。';
+
+  const renderPhaseCard = () => {
+    if (phase === 'planning' || phase === 'generating' || phase === 'failed' || phase === 'stopped') {
+      if (stream.taskId) {
+        return (
+          <TaskCard
+            stream={stream}
+            type={phase === 'planning' ? 'plan' : undefined}
+            onNewTask={onTaskStarted}
+            onDismiss={onDismissTask}
+            onCancelRequested={onCancelRequested}
+            canReturnToPlan={!skill && !!app.planDoc}
+          />
+        );
+      }
+      if (phase === 'failed' || phase === 'stopped') {
+        return <FailedNoTask app={app} onTaskStarted={onTaskStarted} />;
+      }
+      return <p className="task-waiting">正在读取任务进度…</p>;
+    }
+    if (phase === 'plan' && skill) {
+      return <SkillStart app={app} onStarted={onTaskStarted} />;
+    }
+    if (phase === 'plan') {
+      return (
+        <div ref={planCardRef}>
+          <PlanCard
+            app={app}
+            onStarted={onTaskStarted}
+            updatedTick={planUpdatedTick}
+            userInteracting={draft.trim().length > 0 || sending || Boolean(asking)}
+            suppressAutoExecute={
+              suppressPlanAuto ||
+              stream.status === 'CANCELLED' ||
+              stream.task?.status === 'CANCELLED' ||
+              stream.task?.type === 'generate' ||
+              list.some((m) => m.role === 'user' || m.role === 'assistant')
+            }
+          />
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
     <section className="chat-panel">
@@ -1057,7 +1132,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           }
         />
         )}
-        {(convMessages.length === 0 || phase !== 'ready' || topGenerateTimeline) ? (
+        {showTopAssistantIntro ? (
         <div className="assistant-message">
           <span className="assistant-avatar">
             <img src="/brand.svg" alt="" />
@@ -1068,44 +1143,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 Pallas <small>与你一起创造</small>
               </b>
             )}
-            {convMessages.length ? null : <p>{assistantText}</p>}
-            {phase === 'planning' || phase === 'generating' || phase === 'failed' || phase === 'stopped' ? (
-              stream.taskId ? (
-                <TaskCard
-                  stream={stream}
-                  type={phase === 'planning' ? 'plan' : undefined}
-                  onNewTask={onTaskStarted}
-                  onDismiss={onDismissTask}
-                  onCancelRequested={onCancelRequested}
-                  canReturnToPlan={!skill && !!app.planDoc}
-                />
-              ) : phase === 'failed' || phase === 'stopped' ? (
-                <FailedNoTask app={app} onTaskStarted={onTaskStarted} />
-              ) : (
-                <p className="task-waiting">正在读取任务进度…</p>
-              )
-            ) : phase === 'plan' && skill ? (
-              <SkillStart app={app} onStarted={onTaskStarted} />
-            ) : phase === 'plan' ? (
-              <div ref={planCardRef}>
-                <PlanCard
-                  app={app}
-                  onStarted={onTaskStarted}
-                  updatedTick={planUpdatedTick}
-                  userInteracting={draft.trim().length > 0 || sending || Boolean(asking)}
-                  suppressAutoExecute={
-                    suppressPlanAuto ||
-                    stream.task?.type === 'generate' ||
-                    list.some((m) => m.role === 'user' || m.role === 'assistant')
-                  }
-                />
-              </div>
-            ) : (
-              <>
-                {/* 刚结束的首次生成任务保留一行文件改动汇总（可展开回看每一步）；后续修改任务不覆盖首轮汇总 */}
-                {topGenerateTimeline && <Timeline stream={stream} finished summaryOnly />}
-              </>
-            )}
+            {convMessages.length ? null : <p>{topAssistantText}</p>}
+            {topPhaseCard ? renderPhaseCard() : null}
+            {topGenerateTimeline ? <Timeline stream={stream} finished summaryOnly /> : null}
           </div>
         </div>
         ) : null}
@@ -1114,12 +1154,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             ? (versions.find((v) => v.id === m.versionId) ?? (currentVersion?.id === m.versionId ? currentVersion : undefined))
             : undefined;
           const versionNumber = version?.number ?? (m.versionId && app.currentVersion?.id === m.versionId ? app.currentVersion?.number : undefined);
-          // 当前就地渲染该任务的停止/失败卡片时，隐藏紧邻的重复系统取消/失败条，避免双卡片重叠
-          const hideDupSystem =
-            inlineWriteTaskIdx >= 0 &&
-            m.role === 'system' &&
-            m.taskId === stream.taskId &&
-            (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('修改失败：'));
+          // 当前展示该任务的停止/失败卡片时，隐藏同 taskId 的重复系统取消/失败条，避免双卡片重叠
+          const hideDupSystem = isDupSystemMessage(m, activeTaskCardId);
           return (
             <Fragment key={m.id}>
               {hideDupSystem ? null : (
@@ -1136,7 +1172,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onEnableCloud={phase === 'ready' ? onEnableCloud : undefined}
                   onRestoreVersion={onRestoreVersion}
                   onRestoreEcosystems={setEcosystems}
-                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && (stream.timeline.length > 0 || stream.tools.length > 0) ? <Timeline stream={stream} finished summaryOnly /> : null}
+                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly /> : null}
                   next={idx === lastAssistant && !asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
                 />
               )}
@@ -1160,6 +1196,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             </Fragment>
           );
         })}
+        {bottomPlanCard ? (
+          <div className="assistant-message">
+            <span className="assistant-avatar">
+              <img src="/brand.svg" alt="" />
+            </span>
+            <div className="assistant-content">
+              {renderPhaseCard()}
+            </div>
+          </div>
+        ) : null}
         {asking ? (() => {
           const lastM = list[list.length - 1];
           const prevM = list[list.length - 2];
@@ -1204,7 +1250,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     {asking.planUpdating ? (
                       <p className="plan-updating-pill" role="status">
                         <Icon name="refresh" className="spinning" />
-                        正在根据你的意见修订上方「创造计划」…
+                        正在根据你的意见修订「创造计划」…
                       </p>
                     ) : null}
                   </div>
@@ -1213,6 +1259,26 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             </>
           );
         })() : null}
+        {bottomPhaseTaskCard ? (
+          <div className="assistant-message">
+            <span className="assistant-avatar">
+              <img src="/brand.svg" alt="" />
+            </span>
+            <div className="assistant-content">
+              {renderPhaseCard()}
+            </div>
+          </div>
+        ) : null}
+        {bottomGenerateTimeline ? (
+          <div className="assistant-message">
+            <span className="assistant-avatar">
+              <img src="/brand.svg" alt="" />
+            </span>
+            <div className="assistant-content">
+              <Timeline stream={stream} finished summaryOnly />
+            </div>
+          </div>
+        ) : null}
         {showBottomWriteTask ? (
           <div className="assistant-message">
             <span className="assistant-avatar">
@@ -1701,9 +1767,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}
                   onConfigureAssistant={canHaveAssistant ? () => setAssistantModalOpen(true) : undefined}
                 />
-                {!skill && !planInView ? (
+                {!skill && planOffscreen ? (
                   <button type="button" className="plan-jump-btn" onClick={scrollToPlan}>
-                    查看计划 ↑
+                    {planOffscreen === 'below' ? '查看计划 ↓' : '查看计划 ↑'}
                   </button>
                 ) : null}
               </div>
@@ -1768,6 +1834,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                       try {
                         onTaskStarted(await api.resumeTask(stream.taskId, draft.trim() || undefined, sentIds.length ? sentIds : undefined));
                         if (draft.trim()) setDraft('');
+                        void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
                         if (sentIds.length) {
                           useChat.getState().setAssets([]);
                           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
@@ -1795,7 +1862,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     try {
                       const next = !sentIds.length && phase === 'failed' && stream.taskId && task?.retryable
                         ? await api.retryTask(stream.taskId)
-                        : await api.generate(app.id, undefined, sentIds.length ? sentIds : undefined);
+                        : await api.generate(app.id, undefined, sentIds.length ? sentIds : undefined, draft.trim() || undefined);
+                      if (draft.trim()) setDraft('');
+                      void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
                       if (sentIds.length) {
                         useChat.getState().setAssets([]);
                         void qc.invalidateQueries({ queryKey: qk.app(app.id) });
@@ -2056,7 +2125,7 @@ function MessageItem({
   onRestoreEcosystems?: (items: EcosystemItem[]) => void;
 }) {
   const { body, next: nextItems } = splitNext(m.content);
-  if (m.role === 'system' && (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('已停止，')))
+  if (m.role === 'system' && (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('已停止，') || m.content.startsWith('已停止上一轮')))
     return (
       <p className="stop-note">
         <Icon name="stop" />

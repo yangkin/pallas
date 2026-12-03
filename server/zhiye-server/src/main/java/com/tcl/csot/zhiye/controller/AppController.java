@@ -253,7 +253,9 @@ public class AppController {
                                         @RequestHeader(value = "Idempotency-Key", required = false) String key,
                                         @RequestBody(required = false) JsonNode body) {
         List<String> assetIds = com.tcl.csot.zhiye.service.chat.AskService.assetIds(body);
-        return apps.generate(ws(), id, key, assetIds);
+        String content = body == null ? null : body.path("content").asText("").trim();
+        if (content != null && content.length() > 2000) throw com.tcl.csot.zhiye.exception.ApiException.validation("补充内容最多 2000 字");
+        return apps.generate(ws(), id, key, assetIds, content);
     }
 
     @GetMapping("/{id}/messages")

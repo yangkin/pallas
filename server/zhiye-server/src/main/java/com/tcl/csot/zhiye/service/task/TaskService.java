@@ -130,6 +130,10 @@ public class TaskService {
     }
 
     public TaskRow resume(String ws, String id, String idemKey, String extraContent, java.util.List<String> extraAssetIds) {
+        return resume(ws, id, idemKey, extraContent, extraAssetIds, null);
+    }
+
+    public TaskRow resume(String ws, String id, String idemKey, String extraContent, java.util.List<String> extraAssetIds, String userMessage) {
         Optional<TaskRow> dup = byIdem(ws, idemKey);
         if (dup.isPresent()) return dup.get();
         TaskRow old = get(ws, id);
@@ -143,16 +147,17 @@ public class TaskService {
         String note = extraContent == null ? "" : extraContent.trim();
         if (!note.isEmpty()) input.put("resumeNote", note);
         else input.remove("resumeNote");
+        java.util.List<String> validAssets = java.util.List.of();
         if (extraAssetIds != null && !extraAssetIds.isEmpty() && appService != null) {
-            java.util.List<String> valid = appService.mergeAppAssets(ws, app.id(), extraAssetIds);
-            if (!valid.isEmpty()) {
+            validAssets = appService.mergeAppAssets(ws, app.id(), extraAssetIds);
+            if (!validAssets.isEmpty()) {
                 java.util.LinkedHashSet<String> allIds = new java.util.LinkedHashSet<>();
                 if (input.path("assetIds").isArray()) {
                     for (JsonNode n : input.get("assetIds")) {
                         if (n.isTextual() && !n.asText().isBlank()) allIds.add(n.asText());
                     }
                 }
-                allIds.addAll(valid);
+                allIds.addAll(validAssets);
                 input.set("assetIds", Json.M.valueToTree(java.util.List.copyOf(allIds)));
             }
         }
@@ -161,6 +166,16 @@ public class TaskService {
         TaskRow t = create(ws, app.id(), old.type(), base, input, idemKey, old.attempt(), old.id());
         tasks.deleteCheckpoint(old.id());
         onRestart(app, old, t);
+        // 首轮生成被停止后用户通过对话补充说明或附件继续生成：落库对应用户消息，确保对话气泡与新进度卡按时间顺序衔接
+        if ("generate".equals(old.type())) {
+            String bubble = userMessage != null && !userMessage.isBlank() ? userMessage.trim() : note;
+            if (!bubble.isEmpty() || !validAssets.isEmpty()) {
+                messages.insert(app.id(), "user",
+                        bubble.isEmpty() ? "附上了参考文件，请继续生成" : bubble,
+                        null, t.id(), "ok",
+                        validAssets.isEmpty() ? null : validAssets);
+            }
+        }
         return t;
     }
 
@@ -324,8 +339,10 @@ public class TaskService {
                     if (!cancelled) messages.insert(app.id(), "system", "创造计划生成失败：" + errorMessage + "。已为你准备了一份默认计划，可以编辑后执行，或重试。", null, t.id(), "ok");
                 }
                 case "generate" -> {
-                    // 主动停止且还没有任何版本：记为 stopped，和真正的失败分开显示
-                    apps.setPhase(app.id(), app.currentVersionId() != null ? "ready" : cancelled ? "stopped" : "failed");
+                    // 主动停止且还没有任何版本：记为 stopped，和真正的失败分开显示（若期间已有新任务启动则绝不回写 phase）
+                    if (tasks.activeForApp(app.id()).isEmpty()) {
+                        apps.setPhase(app.id(), app.currentVersionId() != null ? "ready" : cancelled ? "stopped" : "failed");
+                    }
                     messages.insert(app.id(), "system", cancelled
                             ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存，可以点「继续」接着做。" : "Pallas 的回复被用户取消。进度已保存，可以点「继续」接着做。"
                             : "生成失败：" + errorMessage, null, t.id(), "ok");

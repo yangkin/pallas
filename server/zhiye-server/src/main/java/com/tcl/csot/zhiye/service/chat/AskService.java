@@ -1854,7 +1854,7 @@ public class AskService {
             if (bodyWithoutNext.isEmpty()) {
                 String fallback = startGenerate
                         ? "已按你的意见更新「创造计划」，正在立即开始生成。"
-                        : "已按你的意见优化了上方「创造计划」，可以查看确认或继续补充。";
+                        : "已按你的意见优化了「创造计划」，可以查看确认或继续补充。";
                 replyText = replyText.isEmpty() ? fallback : fallback + "\n\n" + replyText;
             }
         } else if (replyText.isEmpty() && startGenerate) {

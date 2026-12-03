@@ -394,7 +394,7 @@ public class AppService {
             }
         }
         if ((updated || shapeChanged) && startedTask == null) {
-            String badge = "> ✓ 已同步更新上方「创造计划」，可直接说「开始做」或点击「立即执行」。";
+            String badge = "> ✓ 已同步更新「创造计划」，可直接说「开始做」或点击「立即执行」。";
             int nextIdx = reply.indexOf("\n[[next]]");
             if (nextIdx >= 0) {
                 reply = reply.substring(0, nextIdx).trim() + "\n\n" + badge + "\n" + reply.substring(nextIdx + 1);
@@ -476,15 +476,21 @@ public class AppService {
     }
 
     public Map<String, Object> generate(String ws, String id, String idemKey, List<String> extraAssetIds) {
+        return generate(ws, id, idemKey, extraAssetIds, null);
+    }
+
+    public Map<String, Object> generate(String ws, String id, String idemKey, List<String> extraAssetIds, String triggerContent) {
         Optional<TaskRow> dup = taskService.byIdem(ws, idemKey);
         if (dup.isPresent()) return views.task(dup.get());
         AppRow app = require(ws, id);
         if (tasks.activeForApp(app.id()).isPresent()) throw ApiException.busy();
         if (!"plan".equals(app.phase()) && !"failed".equals(app.phase()) && !"stopped".equals(app.phase()))
             throw ApiException.conflict("INVALID_PHASE", "当前阶段不能执行生成");
+        List<String> validAssets = List.of();
         if (extraAssetIds != null && !extraAssetIds.isEmpty()) {
-            mergeAppAssets(ws, app.id(), extraAssetIds);
+            validAssets = mergeAppAssets(ws, app.id(), extraAssetIds);
         }
+        String note = triggerContent == null ? "" : triggerContent.trim();
         if ("import".equals(app.source()) && app.currentVersionId() == null) {
             TaskRow lastClone = tasks.listByApp(app.id(), false).stream()
                     .filter(tk -> "clone".equals(tk.type()))
@@ -493,12 +499,20 @@ public class AppService {
                 taskService.discardPendingStoppedCheckpoints(app.id());
                 TaskRow t = taskService.create(ws, app.id(), "clone", null, lastClone.input(), idemKey, lastClone.attempt() + 1, lastClone.id());
                 apps.markVisibleAndPhase(app.id(), "generating");
+                if (!note.isEmpty() || !validAssets.isEmpty()) {
+                    messages.insert(app.id(), "user", note.isEmpty() ? "附上了参考文件，请重新复刻" : note, null, t.id(), "ok",
+                            validAssets.isEmpty() ? null : validAssets);
+                }
                 return views.task(t);
             }
         }
         taskService.discardPendingStoppedCheckpoints(app.id());
         TaskRow t = taskService.create(ws, app.id(), "generate", app.currentVersionId(), Json.obj(), idemKey, 1, null);
         apps.setPhase(app.id(), "generating");
+        if (!note.isEmpty() || !validAssets.isEmpty()) {
+            messages.insert(app.id(), "user", note.isEmpty() ? "附上了参考文件，请重新生成" : note, null, t.id(), "ok",
+                    validAssets.isEmpty() ? null : validAssets);
+        }
         return views.task(t);
     }
 

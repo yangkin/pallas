@@ -412,9 +412,20 @@ function Workbench({ id }: { id: string }) {
     (t: Task) => {
       setHistoricalId(null);
       setTrackedId(t.id);
-      qc.setQueryData(qk.app(id), (old: typeof app) =>
-        old ? { ...old, activeTask: isTerminal(t.status) ? null : { id: t.id, type: t.type, status: t.status } } : old,
-      );
+      qc.setQueryData(qk.app(id), (old: typeof app) => {
+        if (!old) return old;
+        const nextPhase =
+          !isTerminal(t.status) && (t.type === 'generate' || t.type === 'clone')
+            ? 'generating'
+            : !isTerminal(t.status) && t.type === 'plan'
+              ? 'planning'
+              : old.phase;
+        return {
+          ...old,
+          phase: nextPhase,
+          activeTask: isTerminal(t.status) ? null : { id: t.id, type: t.type, status: t.status },
+        };
+      });
       invalidate(id);
     },
     [id, invalidate, qc],

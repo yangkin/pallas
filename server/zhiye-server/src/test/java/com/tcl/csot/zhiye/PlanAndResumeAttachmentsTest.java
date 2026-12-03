@@ -116,16 +116,45 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
         c.ok(c.post("/api/tasks/" + tid + "/cancel", Map.of()));
         JsonNode stopped = c.waitTask(tid);
         assertThat(stopped.path("status").asText()).isEqualTo("CANCELLED");
+        // 等待 afterTerminal 落盘停止态与系统提示（真实浏览器收到 finished 事件后 phase 才切到 stopped）
+        long stopDeadline = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < stopDeadline) {
+            if ("stopped".equals(c.ok(c.get("/api/apps/" + appId)).path("phase").asText())
+                    && c.ok(c.get("/api/apps/" + appId + "/messages")).toString().contains("Pallas 的回复被用户取消")) {
+                break;
+            }
+            Thread.sleep(50);
+        }
 
         var up = c.upload("/api/assets", "resumed-ref.zip", "application/zip", htmlZip(), Map.of());
         assertThat(up.status()).isEqualTo(200);
         String zipAssetId = up.json().path("id").asText();
 
-        // 停止后带着新上传的 HTML 压缩包恢复任务，校验已合并进 app.asset_ids 且任务完成并解包
+        // 停止后带着新上传的 HTML 压缩包恢复任务，校验已合并进 app.asset_ids、按时间顺序落库用户气泡且任务完成并解包
         JsonNode resumed = c.ok(c.post("/api/tasks/" + tid + "/resume",
                 Map.of("content", "请参考我新传的压缩包样式", "assetIds", List.of(zipAssetId))));
-        JsonNode done = c.waitTask(resumed.path("id").asText());
+        String resumedId = resumed.path("id").asText();
+        JsonNode msgsDuring = c.ok(c.get("/api/apps/" + appId + "/messages"));
+        assertThat(msgsDuring.findValuesAsText("content")).noneMatch(t -> t.startsWith("Pallas 的回复被用户取消"));
+        assertThat(msgsDuring.toString()).contains("请参考我新传的压缩包样式");
+        assertThat(msgsDuring.toString()).contains("resumed-ref.zip");
+
+        JsonNode done = c.waitTask(resumedId);
         assertThat(done.path("status").asText()).isEqualTo("SUCCEEDED");
+
+        JsonNode msgsAfter = c.ok(c.get("/api/apps/" + appId + "/messages"));
+        int userResumeIdx = -1, assistantDoneIdx = -1;
+        for (int i = 0; i < msgsAfter.size(); i++) {
+            JsonNode m = msgsAfter.get(i);
+            if ("user".equals(m.path("role").asText()) && m.path("content").asText().contains("请参考我新传的压缩包样式")) {
+                userResumeIdx = i;
+            }
+            if ("assistant".equals(m.path("role").asText()) && resumedId.equals(m.path("taskId").asText())) {
+                assistantDoneIdx = i;
+            }
+        }
+        assertThat(userResumeIdx).isGreaterThanOrEqualTo(0);
+        assertThat(assistantDoneIdx).isGreaterThan(userResumeIdx);
 
         JsonNode detail = c.ok(c.get("/api/apps/" + appId));
         assertThat(detail.path("assets").toString()).contains("resumed-ref.zip");
@@ -133,5 +162,23 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
         String vid = versions.get(0).path("id").asText();
         JsonNode versionFiles = c.ok(c.get("/api/versions/" + vid + "/files"));
         assertThat(versionFiles.toString()).contains("public/assets/resumed-ref-unpacked/index.html");
+    }
+
+    @Test
+    void generateWithChatTriggerRecordsUserMessageChronologically() throws Exception {
+        Client c = client();
+        String appId = c.createApp("做一个极简日程卡片").path("id").asText();
+        String tid = c.ok(c.post("/api/apps/" + appId + "/generate", Map.of("content", "可以了，开始做吧"))).path("id").asText();
+        JsonNode done = c.waitTask(tid);
+        assertThat(done.path("status").asText()).isEqualTo("SUCCEEDED");
+        JsonNode msgs = c.ok(c.get("/api/apps/" + appId + "/messages"));
+        int userIdx = -1, assistantIdx = -1;
+        for (int i = 0; i < msgs.size(); i++) {
+            JsonNode m = msgs.get(i);
+            if ("user".equals(m.path("role").asText()) && "可以了，开始做吧".equals(m.path("content").asText())) userIdx = i;
+            if ("assistant".equals(m.path("role").asText()) && tid.equals(m.path("taskId").asText())) assistantIdx = i;
+        }
+        assertThat(userIdx).isGreaterThanOrEqualTo(0);
+        assertThat(assistantIdx).isGreaterThan(userIdx);
     }
 }

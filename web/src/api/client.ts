@@ -542,12 +542,16 @@ export const api = {
   templateLike: (id: string, on: boolean) =>
     request<{ liked: boolean; likeCount: number }>(`/api/templates/${enc(id)}/like`, { method: on ? 'POST' : 'DELETE' }),
   templateRemove: (id: string) => request<void>(`/api/templates/${enc(id)}`, { method: 'DELETE' }),
-  generate: (id: string, idempotencyKey?: string, assetIds?: string[]) =>
-    request<Task>(`/api/apps/${enc(id)}/generate`, {
+  generate: (id: string, idempotencyKey?: string, assetIds?: string[], content?: string) => {
+    const body: { assetIds?: string[]; content?: string } = {};
+    if (assetIds?.length) body.assetIds = assetIds;
+    if (content?.trim()) body.content = content.trim();
+    return request<Task>(`/api/apps/${enc(id)}/generate`, {
       method: 'POST',
-      ...(assetIds?.length ? { body: { assetIds } } : {}),
+      ...(Object.keys(body).length ? { body } : {}),
       idempotencyKey,
-    }),
+    });
+  },
   messages: (id: string) => request<Message[]>(`/api/apps/${enc(id)}/messages`),
   sendMessage: (
     id: string,
@@ -622,10 +626,11 @@ export const api = {
   getTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}`),
   taskEventsUrl: (id: string, after?: number) => `/api/tasks/${enc(id)}/events` + qs({ after: after ? String(after) : undefined }),
   cancelTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/cancel`, { method: 'POST' }),
-  resumeTask: (id: string, content?: string, assetIds?: string[]) => {
-    const body: { content?: string; assetIds?: string[] } = {};
+  resumeTask: (id: string, content?: string, assetIds?: string[], userMessage?: string) => {
+    const body: { content?: string; assetIds?: string[]; userMessage?: string } = {};
     if (content?.trim()) body.content = content.trim();
     if (assetIds?.length) body.assetIds = assetIds;
+    if (userMessage?.trim()) body.userMessage = userMessage.trim();
     return request<Task>(`/api/tasks/${enc(id)}/resume`, {
       method: 'POST',
       ...(Object.keys(body).length ? { body } : {}),

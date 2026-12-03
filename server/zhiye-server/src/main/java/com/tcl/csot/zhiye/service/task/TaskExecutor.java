@@ -351,8 +351,8 @@ public class TaskExecutor {
         } else cleanup(ctx);
         boolean won = tasks.finish(t.id(), "CANCELLED", "已停止", currentProgress(t.id()), null, null, savedVersion, null);
         if (!won) return;
-        recordTaskMetric(t, "CANCELLED", null);
         taskService.afterTerminal(t, "CANCELLED", null, null);
+        recordTaskMetric(t, "CANCELLED", null);
         events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
         events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", null, null, null));
     }
