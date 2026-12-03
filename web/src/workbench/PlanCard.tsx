@@ -5,7 +5,7 @@ import { qk, useMeta } from '../api/queries';
 import type { AppDetail, StyleId, Task } from '../api/types';
 import { Icon } from '../lib/icons';
 import { Markdown } from '../lib/markdown';
-import { toast } from '../lib/store';
+import { toast, useChat } from '../lib/store';
 
 const STYLE_FALLBACK: { id: StyleId; label: string }[] = [
   { id: 'lavender', label: '柔雾紫' },
@@ -165,6 +165,13 @@ export function PlanCard({
       }
       if (dirtyDoc.current || savedRevRef.current < revRef.current) {
         await saveDoc(latestDocRef.current, revRef.current);
+      }
+      // 若用户在输入框里选好了技能但直接点「立即执行」，先把技能写入应用配置再启动生成
+      const pendingSkills = [...useChat.getState().skills];
+      if (pendingSkills.length) {
+        const nextApp = await api.patchApp(app.id, { skillAppIds: pendingSkills.map((k) => k.id) });
+        qc.setQueryData(qk.app(app.id), nextApp);
+        useChat.getState().setSkills([]);
       }
       keyRef.current ??= newIdempotencyKey();
       const task = await api.generate(app.id, keyRef.current);

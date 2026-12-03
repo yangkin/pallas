@@ -285,14 +285,79 @@ public class AppService {
         return app;
     }
 
-    /** 计划阶段对话：先落库用户消息，同时把新上传的参考素材并入 app.asset_ids（否则后续 generate 时不会拷贝/解压这些素材） */
+    /** 计划阶段对话：先落库用户消息，同时把新上传的参考素材与选中的技能并入应用配置（否则后续 generate 时不会加载） */
     public String recordPlanUserMessage(String appId, String content, List<String> assetIds) {
         return messages.insert(appId, "user", content, null, null, "ok", assetIds == null || assetIds.isEmpty() ? null : assetIds).id();
     }
 
     public String recordPlanUserMessage(String ws, String appId, String content, List<String> assetIds) {
-        List<String> valid = mergeAppAssets(ws, appId, assetIds);
-        return messages.insert(appId, "user", content, null, null, "ok", valid.isEmpty() ? null : valid).id();
+        return recordPlanUserMessage(ws, appId, content, assetIds, null);
+    }
+
+    public String recordPlanUserMessage(String ws, String appId, String content, List<String> assetIds, List<String> skillAppIds) {
+        List<String> validAssets = mergeAppAssets(ws, appId, assetIds);
+        List<String> validSkills = mergeAppSkills(ws, appId, skillAppIds);
+        return messages.insert(appId, "user", content, null, null, "ok",
+                validAssets.isEmpty() ? null : validAssets,
+                validSkills.isEmpty() ? null : validSkills).id();
+    }
+
+    /** 将计划/对话阶段选中的技能（去重、校验归属，新选优先、最多 MAX_SKILLS 个）合并到 app.skill_app_ids，确保开始生成时自动加载 */
+    public List<String> mergeAppSkills(String ws, String appId, List<String> extraSkillAppIds) {
+        if (extraSkillAppIds == null || extraSkillAppIds.isEmpty()) return List.of();
+        List<String> valid = new ArrayList<>();
+        for (String sid : skillRefs.validate(ws, extraSkillAppIds)) {
+            if (!appId.equals(sid)) valid.add(sid);
+        }
+        if (valid.isEmpty()) return List.of();
+        require(ws, appId);
+        List<String> existing = jdbc.sql("select skill_app_ids from app where id = ?").param(appId)
+                .query(String.class).optional()
+                .map(js -> Json.read(js, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {}))
+                .orElse(List.of());
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        for (String sid : valid) {
+            if (merged.size() < com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS) merged.add(sid);
+        }
+        if (existing != null) {
+            for (String sid : existing) {
+                if (sid != null && !sid.isBlank() && !appId.equals(sid)
+                        && merged.size() < com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS) {
+                    merged.add(sid);
+                }
+            }
+        }
+        List<String> next = List.copyOf(merged);
+        if (!next.equals(existing == null ? List.of() : existing)) {
+            jdbc.sql("update app set skill_app_ids = ?::jsonb, updated_at = now() where id = ?")
+                    .params(Json.write(next), appId).update();
+        }
+        return valid;
+    }
+
+    /** 若当前确认轮未显式点选技能，但紧邻的上一轮纯对话刚选过技能讨论方案（中间未执行过代码任务），自动继承那一轮的技能 */
+    public List<String> recentDiscussionSkills(String appId) {
+        if (appId == null || appId.isBlank()) return List.of();
+        List<MessageRepository.MessageRow> list = messages.list(appId);
+        boolean skippedLatestEmptyUser = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            MessageRepository.MessageRow m = list.get(i);
+            if (m.taskId() != null && !m.taskId().isBlank()) break;
+            if (!"user".equals(m.role()) || m.steer()) continue;
+            List<String> ids = new ArrayList<>();
+            if (m.skillAppIds() != null && m.skillAppIds().isArray()) {
+                for (JsonNode n : m.skillAppIds()) {
+                    if (n.isTextual() && !n.asText().isBlank()) ids.add(n.asText().trim());
+                }
+            }
+            if (!ids.isEmpty()) return ids;
+            if (!skippedLatestEmptyUser) {
+                skippedLatestEmptyUser = true;
+                continue;
+            }
+            break;
+        }
+        return List.of();
     }
 
     /** 将对话阶段新上传的素材（去重、校验归属）合并到 app.asset_ids，确保构建/恢复生成时自动拷入并解包 */
@@ -644,8 +709,13 @@ public class AppService {
                 }
             }
         }
-        List<String> msgSkills = skillAppIds == null || skillAppIds.isEmpty() ? List.of()
-                : skillRefs.validate(ws, Json.M.valueToTree(skillAppIds));
+        List<String> requestedSkills = skillAppIds == null ? List.of() : skillAppIds;
+        if (requestedSkills.isEmpty()) {
+            // 若用户上一轮工作台问答刚挂载了技能讨论方案、本轮回复「按这个改」，自动继承上一轮纯对话消息的技能
+            requestedSkills = recentDiscussionSkills(app.id());
+        }
+        List<String> msgSkills = requestedSkills.isEmpty() ? List.of()
+                : skillRefs.validate(ws, Json.M.valueToTree(requestedSkills));
         if (modelRef != null && !modelRef.isBlank() && Catalog.validModel(modelRef)) {
             input.put("model", modelRef);
         }

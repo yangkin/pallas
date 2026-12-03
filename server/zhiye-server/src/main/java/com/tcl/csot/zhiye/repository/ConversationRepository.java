@@ -24,7 +24,12 @@ public class ConversationRepository {
                                   String lastMessage, JsonNode sourceIds) {}
 
     public record MessageRow(String id, String conversationId, String role, String content, Instant createdAt, String thinking,
-                             JsonNode assetIds) {}
+                             JsonNode assetIds, JsonNode skillAppIds) {
+        public MessageRow(String id, String conversationId, String role, String content, Instant createdAt, String thinking,
+                          JsonNode assetIds) {
+            this(id, conversationId, role, content, createdAt, thinking, assetIds, null);
+        }
+    }
 
     private final JdbcClient jdbc;
 
@@ -37,7 +42,8 @@ public class ConversationRepository {
 
     private static MessageRow message(ResultSet rs, int rowNum) throws SQLException {
         return new MessageRow(rs.getString("id"), rs.getString("conversation_id"), rs.getString("role"),
-                rs.getString("content"), Db.ts(rs, "created_at"), rs.getString("thinking"), Json.read(rs.getString("asset_ids")));
+                rs.getString("content"), Db.ts(rs, "created_at"), rs.getString("thinking"),
+                Json.read(rs.getString("asset_ids")), Json.read(rs.getString("skill_app_ids")));
     }
 
     /** 最近一次消息作为列表摘要；没有消息时为 null。 */
@@ -101,10 +107,15 @@ public class ConversationRepository {
     }
 
     public MessageRow insert(String conversationId, String role, String content, String thinking, List<String> assetIds) {
+        return insert(conversationId, role, content, thinking, assetIds, null);
+    }
+
+    public MessageRow insert(String conversationId, String role, String content, String thinking, List<String> assetIds, List<String> skillAppIds) {
         String id = Ids.newId("cmsg");
-        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, thinking, asset_ids) values (?, ?, ?, ?, ?, ?::jsonb)")
+        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, thinking, asset_ids, skill_app_ids) values (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)")
                 .params(id, conversationId, role, content, thinking == null || thinking.isBlank() ? null : thinking,
-                        assetIds == null || assetIds.isEmpty() ? "[]" : Json.write(assetIds)).update();
+                        assetIds == null || assetIds.isEmpty() ? "[]" : Json.write(assetIds),
+                        skillAppIds == null || skillAppIds.isEmpty() ? null : Json.write(skillAppIds)).update();
         return jdbc.sql("select * from conversation_message where id = ?")
                 .param(id).query(ConversationRepository::message).single();
     }

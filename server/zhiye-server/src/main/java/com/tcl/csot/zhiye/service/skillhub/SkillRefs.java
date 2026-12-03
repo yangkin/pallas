@@ -27,7 +27,9 @@ import java.util.*;
 @Service
 public class SkillRefs {
     public static final int MAX_SKILLS = 5;
-    public static final int MAX_TOTAL_BYTES = 60 * 1024;
+    /** 落盘给编码智能体只读目录的总预算（8 MB）：足够容纳含 scripts/ + references/ + assets/ 组件库的完整技能包 */
+    public static final int MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_SINGLE_FILE_BYTES = 1024 * 1024;
 
     public record Placed(String name, Path dir) {}
 
@@ -233,7 +235,23 @@ public class SkillRefs {
         return new Resolved(name, meta.description(), md, null, app.id());
     }
 
-    /** 写入 {agentDir}/skills/{name}/…（应用与 SkillHub 安装都支持）；总量不超过 60 KB（SKILL.md 优先） */
+    /** 过滤技能包内不该落盘/暴露的系统或无关目录，完整保留 scripts/、references/、assets/、templates/ 等全部技能资源 */
+    public static boolean shouldCopySkillPath(String rel) {
+        if (rel == null || rel.isBlank()) return false;
+        String p = rel.replace('\\', '/');
+        while (p.startsWith("/")) p = p.substring(1);
+        if (p.isEmpty() || p.equals("SKILL.md")) return false;
+        String[] segs = p.split("/");
+        for (String seg : segs) {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+            if (seg.equals(".git") || seg.equals("node_modules") || seg.equals("__MACOSX")
+                    || seg.equals(".DS_Store") || seg.equals(".zhiye") || seg.equals(".pi")) return false;
+            if (seg.toLowerCase(Locale.ROOT).startsWith(".env")) return false;
+        }
+        return true;
+    }
+
+    /** 写入 {agentDir}/skills/{name}/…（完整拷贝 SKILL.md、scripts/、references/、assets/ 等技能资源，总量不超过 8 MB） */
     public List<Placed> place(Path agentDir, List<String> skillAppIds) throws Exception {
         List<Placed> placed = new ArrayList<>();
         Set<String> names = new HashSet<>();
@@ -250,11 +268,14 @@ public class SkillRefs {
             } else if (r.appId() != null) {
                 VersionRow v = versions.find(apps.findById(r.appId()).orElseThrow().currentVersionId()).orElse(null);
                 if (v != null) {
-                    for (var f : git.listFiles(r.appId(), v.gitCommit())) {
-                        if (!(f.path().startsWith("references/") || f.path().startsWith("scripts/"))) continue;
-                        if (f.size() > budget[0]) continue;
+                    List<GitService.FileEntry> entries = new ArrayList<>(git.listFiles(r.appId(), v.gitCommit()));
+                    entries.sort(Comparator.comparingInt((GitService.FileEntry f) -> copyPriority(f.path()))
+                            .thenComparing(GitService.FileEntry::path));
+                    for (var f : entries) {
+                        if (!shouldCopySkillPath(f.path())) continue;
+                        if (f.size() > MAX_SINGLE_FILE_BYTES || f.size() > budget[0]) continue;
                         byte[] data = git.readFile(r.appId(), v.gitCommit(), f.path()).orElse(null);
-                        if (data == null || !isText(data)) continue;
+                        if (data == null || data.length > MAX_SINGLE_FILE_BYTES) continue;
                         write(dir, f.path(), data, budget);
                     }
                 }
@@ -262,6 +283,13 @@ public class SkillRefs {
             placed.add(new Placed(unique, dir));
         }
         return placed;
+    }
+
+    private static int copyPriority(String p) {
+        if (p.startsWith("scripts/")) return 0;
+        if (p.startsWith("references/")) return 1;
+        if (p.startsWith("assets/")) return 2;
+        return 3;
     }
 
     /** place 的解析不做工作空间校验（任务里的 id 已经在创建 / 发送时校验过）；SkillHub 安装按记录里的工作空间找目录 */
@@ -292,14 +320,18 @@ public class SkillRefs {
     private void copyTree(Path src, Path dst, int[] budget) throws Exception {
         if (!Files.isDirectory(src)) return;
         try (var walk = Files.walk(src)) {
-            for (Path f : walk.toList()) {
-                if (Files.isDirectory(f)) continue;
-                Path rel = src.relativize(f);
-                String p = rel.toString().replace('\\', '/');
-                if (!(p.startsWith("references/") || p.startsWith("scripts/"))) continue;
-                if (Files.size(f) > budget[0]) continue;
+            List<Path> files = walk.filter(f -> !Files.isDirectory(f)).sorted((a, b) -> {
+                String pa = src.relativize(a).toString().replace('\\', '/');
+                String pb = src.relativize(b).toString().replace('\\', '/');
+                int cmp = Integer.compare(copyPriority(pa), copyPriority(pb));
+                return cmp != 0 ? cmp : pa.compareTo(pb);
+            }).toList();
+            for (Path f : files) {
+                String p = src.relativize(f).toString().replace('\\', '/');
+                if (!shouldCopySkillPath(p)) continue;
+                long size = Files.size(f);
+                if (size > MAX_SINGLE_FILE_BYTES || size > budget[0]) continue;
                 byte[] data = Files.readAllBytes(f);
-                if (!isText(data)) continue;
                 write(dst, p, data, budget);
             }
         }
@@ -325,17 +357,39 @@ public class SkillRefs {
         return out.toString();
     }
 
-    /** 问答用：每个技能的 SKILL.md + references/scripts 文本，拼成一段（总预算 8KB） */
+    /** 解析并返回成功加载的技能名称列表（用于实时状态反馈与测试校验） */
+    public List<String> resolvedNames(String ws, List<String> skillAppIds) {
+        List<Resolved> all = resolveAll(ws, skillAppIds);
+        if (all.isEmpty()) return List.of();
+        List<String> out = new ArrayList<>(all.size());
+        for (Resolved r : all) {
+            String title = r.appId() != null ? apps.findById(r.appId()).map(AppRow::name).orElse(r.name()) : r.name();
+            out.add(title);
+        }
+        return out;
+    }
+
+    /** 问答用：每个技能的文件清单（含 scripts/、references/、assets/）+ SKILL.md 与精选文本（总预算 12KB），并提示可用 read_skill 按需读取任意文件 */
     public String chatContext(String ws, List<String> skillAppIds) {
         List<Resolved> all = resolveAll(ws, skillAppIds);
         if (all.isEmpty()) return "";
         StringBuilder out = new StringBuilder();
-        int budget = 8000;
+        out.append("\n\n【用户本轮显式选用的技能（必须严格遵循其中的流程、规则、格式与输出模板，不要忽略）】\n")
+                .append("【技能读取与执行说明】以下内联了每个技能的 SKILL.md、部分参考文档及完整文件清单；")
+                .append("如需查看任意脚本或组件源码（如 scripts/*.mjs、assets/**、references/**），请直接调用 read_skill(name, path) 按需读取真实内容（path 传目录前缀如 assets/core 可列出该目录文件）。")
+                .append("当你启动代码生成或 start_modify 编码任务时，系统会自动把技能包完整目录（全部 SKILL.md、scripts/、references/、assets/）挂载到编码智能体只读目录，编码智能体可直接读取/拷贝 assets/ 源码并执行 node scripts/*.mjs —— 切勿因为问答摘要未全量展开而误判「技能包里没有代码文件」或「脚本无法执行」。");
+        int[] budget = { 16000 };
         for (Resolved r : all) {
-            if (budget <= 0) break;
+            if (budget[0] <= 0) break;
             StringBuilder files = new StringBuilder();
-            files.append("\n--- SKILL.md ---\n").append(truncate(r.markdown(), budget));
-            budget -= files.length();
+            List<String> paths = listSkillPaths(r);
+            if (!paths.isEmpty()) {
+                files.append("\n--- 技能包文件清单（共 ").append(paths.size() + 1).append(" 个文件，均可用 read_skill 读取，编码任务自动完整挂载） ---\n")
+                        .append(formatManifest(paths, null));
+            }
+            String md = truncate(r.markdown(), budget[0]);
+            files.append("\n--- SKILL.md ---\n").append(md);
+            budget[0] -= md.length();
             if (r.dir() != null) appendTree(r.dir(), files, budget);
             else if (r.appId() != null) appendGit(r.appId(), files, budget);
             out.append("\n【技能包：").append(r.name()).append("】").append(files);
@@ -343,36 +397,183 @@ public class SkillRefs {
         return out.toString();
     }
 
-    private void appendTree(Path dir, StringBuilder sb, int budget) {
+    /** 供问答工具 read_skill 读取用户选中的技能包（或工作空间已安装/创建的技能包、或平台内置技能）里的任意文本文件或子目录清单 */
+    public String readSkillFile(String ws, List<String> selectedSkillIds, String nameOrId, String relPath) {
+        String key = nameOrId == null ? "" : nameOrId.trim();
+        Resolved matched = findWorkspaceSkill(ws, selectedSkillIds, key);
+        if (matched != null) {
+            String rel = relPath == null ? "" : relPath.trim().replace('\\', '/');
+            while (rel.startsWith("/")) rel = rel.substring(1);
+            if (rel.isEmpty()) rel = "SKILL.md";
+            if ("SKILL.md".equals(rel)) return matched.markdown();
+            if (".".equals(rel) || "list".equalsIgnoreCase(rel) || "*".equals(rel)) {
+                List<String> paths = listSkillPaths(matched);
+                return "【技能包：" + matched.name() + " 文件清单（共 " + (paths.size() + 1) + " 个文件）】\n- SKILL.md\n" + formatManifest(paths, null);
+            }
+            if (!shouldCopySkillPath(rel)) return "不支持读取该路径：" + rel;
+            String text = readResolvedText(matched, rel);
+            if (text != null) return text;
+            // 若调用方传的是目录前缀（如 assets/core 或 scripts），返回该目录下的文件列表
+            String dirPrefix = rel.endsWith("/") ? rel : rel + "/";
+            List<String> sub = listSkillPaths(matched).stream().filter(p -> p.startsWith(dirPrefix)).toList();
+            if (!sub.isEmpty()) {
+                return "【目录 " + dirPrefix + "（共 " + sub.size() + " 个文件）】\n" + formatManifest(sub, dirPrefix);
+            }
+            return "技能「" + matched.name() + "」中未找到文本文件：" + rel;
+        }
+        return readBuiltin(key, relPath);
+    }
+
+    private Resolved findWorkspaceSkill(String ws, List<String> selectedSkillIds, String key) {
+        List<Resolved> selected = resolveAll(ws, selectedSkillIds);
+        if (key.isEmpty() && selected.size() == 1) return selected.get(0);
+        for (Resolved r : selected) {
+            if (matchesSkillKey(r, key)) return r;
+        }
+        if (selected.size() == 1 && !key.isEmpty()) {
+            // 仅选了 1 个技能且名字有中英文/别名差异时，若不是内置技能则优先匹配该选中技能
+            if (readBuiltin(key, "SKILL.md") == null) return selected.get(0);
+        }
+        if (key.isEmpty() || ws == null || ws.isBlank()) return null;
+        if (installs != null) {
+            for (SkillHubInstallService.Install i : installs.list(ws)) {
+                if (key.equalsIgnoreCase(i.id()) || key.equalsIgnoreCase(i.skillSlug()) || key.equalsIgnoreCase(i.name())) {
+                    Resolved r = resolveHub(ws, i.id());
+                    if (r != null) return r;
+                }
+            }
+        }
+        for (AppRow a : apps.listVisible(ws)) {
+            if (!a.isSkill() || a.currentVersionId() == null) continue;
+            if (key.equalsIgnoreCase(a.id()) || key.equalsIgnoreCase(a.name())) {
+                Resolved r = resolveApp(a.id());
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private boolean matchesSkillKey(Resolved r, String key) {
+        if (key == null || key.isBlank()) return false;
+        if (key.equalsIgnoreCase(r.name())) return true;
+        if (r.appId() != null) {
+            if (key.equalsIgnoreCase(r.appId())) return true;
+            String title = apps.findById(r.appId()).map(AppRow::name).orElse("");
+            if (!title.isBlank() && key.equalsIgnoreCase(title)) return true;
+        }
+        return false;
+    }
+
+    private List<String> listSkillPaths(Resolved r) {
+        List<String> out = new ArrayList<>();
+        if (r.dir() != null && Files.isDirectory(r.dir())) {
+            try (var walk = Files.walk(r.dir())) {
+                for (Path f : walk.sorted().toList()) {
+                    if (Files.isDirectory(f)) continue;
+                    String p = r.dir().relativize(f).toString().replace('\\', '/');
+                    if (shouldCopySkillPath(p)) out.add(p);
+                }
+            } catch (Exception ignored) { }
+        } else if (r.appId() != null) {
+            try {
+                AppRow app = apps.findById(r.appId()).orElse(null);
+                VersionRow v = app == null || app.currentVersionId() == null ? null : versions.find(app.currentVersionId()).orElse(null);
+                if (v != null) {
+                    for (var f : git.listFiles(r.appId(), v.gitCommit())) {
+                        if (shouldCopySkillPath(f.path())) out.add(f.path());
+                    }
+                    Collections.sort(out);
+                }
+            } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    private String readResolvedText(Resolved r, String rel) {
+        if (r.dir() != null) {
+            Path root = r.dir().normalize();
+            Path target = root.resolve(rel).normalize();
+            if (!target.startsWith(root) || !Files.isRegularFile(target)) return null;
+            return readText(target, 128 * 1024);
+        }
+        if (r.appId() != null) {
+            try {
+                AppRow app = apps.findById(r.appId()).orElse(null);
+                VersionRow v = app == null || app.currentVersionId() == null ? null : versions.find(app.currentVersionId()).orElse(null);
+                if (v == null) return null;
+                byte[] data = git.readFile(r.appId(), v.gitCommit(), rel).orElse(null);
+                if (data == null || data.length > 128 * 1024 || !isText(data)) return null;
+                return new String(data, StandardCharsets.UTF_8);
+            } catch (Exception ignored) { }
+        }
+        return null;
+    }
+
+    private static String formatManifest(List<String> paths, String stripPrefix) {
+        if (paths.isEmpty()) return "";
+        // 目录浏览（传入了具体前缀）时最多展示 80 条具体路径；摘要清单按二级目录分组汇总，既完整又省 token
+        if (stripPrefix != null) {
+            StringBuilder sb = new StringBuilder();
+            int limit = Math.min(paths.size(), 80);
+            for (int i = 0; i < limit; i++) sb.append("- ").append(paths.get(i)).append('\n');
+            if (paths.size() > limit) sb.append("… 其余 ").append(paths.size() - limit).append(" 个文件\n");
+            return sb.toString();
+        }
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        for (String p : paths) {
+            String[] segs = p.split("/");
+            String grp = segs.length >= 3 ? segs[0] + "/" + segs[1] + "/" : (segs.length == 2 ? segs[0] + "/" : "");
+            groups.computeIfAbsent(grp, k -> new ArrayList<>()).add(p);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (var e : groups.entrySet()) {
+            List<String> list = e.getValue();
+            int show = list.size() <= 12 ? list.size() : 6;
+            if (!e.getKey().isEmpty()) {
+                sb.append("- ").append(e.getKey()).append("（").append(list.size()).append(" 个文件）：");
+                for (int i = 0; i < show; i++) {
+                    if (i > 0) sb.append("、");
+                    sb.append(list.get(i));
+                }
+                if (list.size() > show) sb.append(" 等共 ").append(list.size()).append(" 个");
+                sb.append('\n');
+            } else {
+                for (String item : list) sb.append("- ").append(item).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private void appendTree(Path dir, StringBuilder sb, int[] budget) {
         try (var walk = Files.walk(dir)) {
             for (Path f : walk.sorted().toList()) {
-                if (budget <= 0 || Files.isDirectory(f)) continue;
+                if (budget[0] <= 0 || Files.isDirectory(f)) continue;
                 String p = dir.relativize(f).toString().replace('\\', '/');
                 if (p.equals("SKILL.md") || !(p.startsWith("references/") || p.startsWith("scripts/") || p.endsWith(".md") || p.endsWith(".txt"))) continue;
                 byte[] data = Files.readAllBytes(f);
                 if (!isText(data)) continue;
-                String t = truncate(new String(data, StandardCharsets.UTF_8), budget);
+                String t = truncate(new String(data, StandardCharsets.UTF_8), budget[0]);
                 sb.append("\n--- ").append(p).append(" ---\n").append(t);
-                budget -= t.length();
+                budget[0] -= t.length();
             }
         } catch (Exception ignored) { }
     }
 
-    private void appendGit(String appId, StringBuilder sb, int budget) {
+    private void appendGit(String appId, StringBuilder sb, int[] budget) {
         try {
             AppRow app = apps.findById(appId).orElse(null);
             if (app == null || app.currentVersionId() == null) return;
             VersionRow v = versions.find(app.currentVersionId()).orElse(null);
             if (v == null) return;
             for (var f : git.listFiles(appId, v.gitCommit())) {
-                if (budget <= 0) break;
+                if (budget[0] <= 0) break;
                 String p = f.path();
                 if (p.equals("SKILL.md") || !(p.startsWith("references/") || p.startsWith("scripts/") || p.endsWith(".md") || p.endsWith(".txt"))) continue;
                 byte[] data = git.readFile(appId, v.gitCommit(), p).orElse(null);
                 if (data == null || !isText(data)) continue;
-                String t = truncate(new String(data, StandardCharsets.UTF_8), budget);
+                String t = truncate(new String(data, StandardCharsets.UTF_8), budget[0]);
                 sb.append("\n--- ").append(p).append(" ---\n").append(t);
-                budget -= t.length();
+                budget[0] -= t.length();
             }
         } catch (Exception ignored) { }
     }
@@ -415,13 +616,13 @@ public class SkillRefs {
     /** 指令里的技能说明 */
     public static String instruction(List<Placed> placed) {
         if (placed.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder("\n\n## 参考技能\n请遵循以下技能的规范完成任务：");
-        for (int i = 0; i < placed.size(); i++) {
-            Placed p = placed.get(i);
-            if (i > 0) sb.append("；");
-            sb.append(p.name()).append("（说明见 ").append(p.dir().resolve("SKILL.md").toString().replace('\\', '/')).append("）");
+        StringBuilder sb = new StringBuilder("\n\n## 参考技能\n以下用户选用的技能包已完整挂载到只读目录（包含全部 SKILL.md、scripts/、references/、assets/ 等文件），请遵循其中的规范完成任务：\n");
+        for (Placed p : placed) {
+            String root = p.dir().toString().replace('\\', '/');
+            sb.append("- ").append(p.name()).append("（技能根目录：").append(root)
+                    .append("，说明见 ").append(root).append("/SKILL.md）\n");
         }
-        sb.append("\n先读取这些 SKILL.md（以及其中引用的 references/、scripts/ 文件），再开始工作。这些文件只读，不要复制进项目，除非任务要求。\n");
+        sb.append("先读取这些 SKILL.md；若技能指引执行脚本（如 `node <技能根目录>/scripts/...`）或复用/拷贝 `<技能根目录>/assets/` 中的组件与模板到当前项目，请直接按技能流程执行。不要原地修改只读技能目录本身。\n");
         return sb.toString();
     }
 }

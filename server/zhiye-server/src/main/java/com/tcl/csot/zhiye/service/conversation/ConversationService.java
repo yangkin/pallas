@@ -116,6 +116,9 @@ public class ConversationService {
         m.put("content", msg.content());
         m.put("createdAt", Db.iso(msg.createdAt()));
         if (msg.thinking() != null && !msg.thinking().isBlank()) m.put("thinking", msg.thinking());
+        if (msg.skillAppIds() != null && msg.skillAppIds().isArray() && !msg.skillAppIds().isEmpty()) {
+            m.put("skillAppIds", msg.skillAppIds());
+        }
         // 消息附带的素材：id + 文件名 + 类型，历史里显示成附件标签 / 图片预览
         if (msg.assetIds() != null && msg.assetIds().isArray() && !msg.assetIds().isEmpty()) {
             List<Map<String, Object>> assets = new ArrayList<>();
@@ -271,7 +274,7 @@ public class ConversationService {
         String historicalAssetsCtx = attachments.historicalContext(ws, earlierAssetIds);
         List<AskAttachments.Attached> attached = attachments.load(ws, assetIds);
         boolean firstUser = repo.userMessageCount(id) == 0;
-        repo.insert(id, "user", content, null, assetIds);
+        repo.insert(id, "user", content, null, assetIds, skillAppIds);
         if (firstUser) repo.titleFromFirstUser(id, title(content));
         repo.touch(id);
         String type = body == null ? "" : body.path("type").asText("");
@@ -367,8 +370,27 @@ public class ConversationService {
                 if (keyMatch || nameMatch) selectedSources.add(src.id());
             }
         }
+        // 聊天过程里选过的技能也自动带给创建的应用（本轮点选优先，不足上限再按最新轮次补齐）
+        LinkedHashSet<String> skillIds = new LinkedHashSet<>();
+        if (req.skillAppIds() != null) {
+            for (String sid : req.skillAppIds()) {
+                if (sid != null && !sid.isBlank() && skillIds.size() < com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS) {
+                    skillIds.add(sid.trim());
+                }
+            }
+        }
+        for (int i = messages.size() - 1; i >= 0 && skillIds.size() < com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS; i--) {
+            JsonNode sids = messages.get(i).skillAppIds();
+            if (sids != null && sids.isArray()) {
+                for (JsonNode n : sids) {
+                    if (n.isTextual() && !n.asText().isBlank() && skillIds.size() < com.tcl.csot.zhiye.service.skillhub.SkillRefs.MAX_SKILLS) {
+                        skillIds.add(n.asText().trim());
+                    }
+                }
+            }
+        }
         AppService.CreateRequest create = new AppService.CreateRequest(directive.type(), prompt, req.mode(), req.model(),
-                List.copyOf(assetIds), null, req.skillAppIds(), List.copyOf(selectedSources), req.billingType(),
+                List.copyOf(assetIds), null, List.copyOf(skillIds), List.copyOf(selectedSources), req.billingType(),
                 directive.skipPlan(), directive.preferredShape(), req.assistantEnabled(), req.assistantPresetId());
         Map<String, Object> app = apps.create(ws, create, idemKey);
         Object appId = app.get("id");

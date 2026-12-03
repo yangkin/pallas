@@ -697,12 +697,21 @@ public class AskService {
                 || (sourceContext != null && sourceContext.contains("assetId="))
                 || (hasApp && !collectAppEarlierAssetIds(apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null).orElse(null), java.util.Set.of()).isEmpty())
         );
-        if (!hasApp && !builtins && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
-            run(route, body(route, ws, content, skillAppIds, appId, history, type, assets, sourceContext), done, sink);
+        List<String> effectiveSkillIds = hasApp ? effectiveWorkbenchSkillIds(appId, skillAppIds)
+                : (skillAppIds == null ? List.of() : skillAppIds);
+        List<String> loadedSkills = effectiveSkillIds.isEmpty() ? List.of() : skillRefs.resolvedNames(ws, effectiveSkillIds);
+        if (!loadedSkills.isEmpty()) {
+            try {
+                emit(sink, "status", Json.obj().put("label", "已加载技能 · " + String.join("、", loadedSkills)));
+            } catch (Exception ignored) { }
+        }
+        boolean hasSkillTool = builtins || !effectiveSkillIds.isEmpty();
+        if (!hasApp && !hasSkillTool && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
+            run(route, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext), done, sink);
             return;
         }
         String c = validate(content);
-        ArrayNode msgs = baseMessages(ws, c, skillAppIds, appId, history, type, assets, sourceContext);
+        ArrayNode msgs = baseMessages(ws, c, effectiveSkillIds, appId, history, type, assets, sourceContext);
         StringBuilder thinking = new StringBuilder();
         String commit = hasApp ? currentCommit(appId) : null;
         StringBuilder answer = new StringBuilder();
@@ -710,7 +719,7 @@ public class AskService {
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
-                boolean allowTools = (hasApp || commit != null || builtins || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
+                boolean allowTools = (hasApp || commit != null || hasSkillTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
                 req.put("stream", true);
@@ -718,7 +727,7 @@ public class AskService {
                 req.put("reasoning_effort", hasApp ? "low" : "medium");
                 req.putObject("stream_options").put("include_usage", true);
                 req.set("messages", msgs.deepCopy());
-                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, builtins, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, hasUploadedAssets, appId));
+                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, hasSkillTool, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, hasUploadedAssets, appId));
 
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
@@ -848,7 +857,7 @@ public class AskService {
                             if ("rename_app".equals(n) || "discard_stopped_task".equals(n)) {
                                 String a = call.path("function").path("arguments").asText("{}");
                                 emit(sink, "status", Json.obj().put("label", toolStatusLabel(n, a)));
-                                execTool(ws, appId, commit, n, a, thinking, sink);
+                                execTool(ws, appId, commit, effectiveSkillIds, n, a, thinking, sink);
                             }
                         }
                     }
@@ -868,7 +877,7 @@ public class AskService {
                                 if (appService != null) {
                                     try {
                                         Map<String, Object> taskView = appService.startAutonomousModify(
-                                                ws, appId, instruction, summary, c, assetIds, skillAppIds, modelRef, billingType);
+                                                ws, appId, instruction, summary, c, assetIds, effectiveSkillIds, modelRef, billingType);
                                         if (!summary.isEmpty()) {
                                             answer.append(summary);
                                             emit(sink, "delta", Json.obj().put("text", summary));
@@ -959,7 +968,7 @@ public class AskService {
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
                     emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
-                    String result = execTool(ws, appId, commit, name, args, thinking, sink);
+                    String result = execTool(ws, appId, commit, effectiveSkillIds, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
                 if (cancelled.getAsBoolean()) return;
@@ -1063,7 +1072,7 @@ public class AskService {
         }
     }
 
-    /** 把用户点选的技能包文件拼成上下文（每个最多 8KB，最多 MAX_SKILLS 个） */
+    /** 把用户点选的技能包文件拼成上下文（最多 12KB，最多 MAX_SKILLS 个） */
     String skillContext(String ws, List<String> skillAppIds) {
         try {
             return skillRefs.chatContext(ws, skillAppIds);
@@ -1071,6 +1080,34 @@ public class AskService {
             log.warn("读取技能包失败：{}", e.toString());
             return "";
         }
+    }
+
+    /** 工作台问答若本轮未显式点选技能，但紧邻上一轮纯问答挂载了技能讨论方案（中间无代码任务），自动沿用该技能 */
+    private List<String> effectiveWorkbenchSkillIds(String appId, List<String> currentSkillIds) {
+        if (currentSkillIds != null && !currentSkillIds.isEmpty()) return currentSkillIds;
+        if (appId == null || appId.isBlank() || messageRepo == null) return List.of();
+        try {
+            List<com.tcl.csot.zhiye.repository.MessageRepository.MessageRow> list = messageRepo.list(appId);
+            boolean skippedLatestEmptyUser = false;
+            for (int i = list.size() - 1; i >= 0; i--) {
+                var m = list.get(i);
+                if (m.taskId() != null && !m.taskId().isBlank()) break;
+                if (!"user".equals(m.role()) || m.steer()) continue;
+                List<String> ids = new ArrayList<>();
+                if (m.skillAppIds() != null && m.skillAppIds().isArray()) {
+                    for (JsonNode n : m.skillAppIds()) {
+                        if (n.isTextual() && !n.asText().isBlank()) ids.add(n.asText().trim());
+                    }
+                }
+                if (!ids.isEmpty()) return ids;
+                if (!skippedLatestEmptyUser) {
+                    skippedLatestEmptyUser = true;
+                    continue;
+                }
+                break;
+            }
+        } catch (Exception ignored) { }
+        return List.of();
     }
 
     /** 查找当前应用最近一条可继续/可重试且未被放弃的中断或失败写任务。 */
@@ -1241,9 +1278,9 @@ public class AskService {
         }
         if (skillTool) {
             ObjectNode p0 = Json.obj();
-            p0.putObject("name").put("type", "string").put("description", "内置技能名，例如 charts-dashboard");
-            p0.putObject("path").put("type", "string").put("description", "技能里的文件，默认 SKILL.md，也可以是 references/ 下的文件");
-            tools.add(tool("read_skill", "读取一个 Pallas 内置技能的说明文件", p0, "name"));
+            p0.putObject("name").put("type", "string").put("description", "技能名称或 ID（支持用户本轮选中的技能包、已安装的 SkillHub/个人技能，或内置技能名如 charts-dashboard）");
+            p0.putObject("path").put("type", "string").put("description", "技能内相对路径：默认 SKILL.md，支持读取 scripts/*、references/*、assets/* 中任意文本源码；传 list 或目录前缀（如 assets/core）可列出文件清单");
+            tools.add(tool("read_skill", "读取用户选中的技能包或内置技能里的任意说明、脚本与组件源码文件（SKILL.md / scripts / references / assets）", p0, "name"));
         }
         if (mcpTools) {
             tools.add(tool("mcp_list", "列出当前工作空间可用的企业知识库与受控 MCP 服务清单（含 serverKey、工具名与参数说明）", Json.obj(), null));
@@ -1391,7 +1428,10 @@ public class AskService {
             case "discard_stopped_task" -> "正在清理未完成的任务进度…";
             case "cloud_data" -> "正在查看云服务数据…";
             case "service_logs" -> "正在查看服务运行日志…";
-            case "read_skill" -> "正在读取技能规范…";
+            case "read_skill" -> {
+                String p = args.path("path").asText("").trim();
+                yield p.isEmpty() || "SKILL.md".equals(p) ? "正在读取技能规范…" : "正在读取技能文件 " + cap(p, 40) + "…";
+            }
             case "source_list" -> "正在查看可用企业数据源…";
             case "source_query" -> {
                 String k = args.path("sourceKey").asText(args.path("key").asText("")).trim();
@@ -1419,7 +1459,7 @@ public class AskService {
         };
     }
 
-    private String execTool(String ws, String appId, String commit, String name, String argsJson,
+    private String execTool(String ws, String appId, String commit, List<String> selectedSkillIds, String name, String argsJson,
                             StringBuilder thinking, Sink sink) {
         try {
             JsonNode args = argsJson == null || argsJson.isBlank() ? Json.obj() : Json.M.readTree(argsJson);
@@ -1432,8 +1472,11 @@ public class AskService {
                 case "read_file" -> readTool(appId, commit, args.path("path").asText(""),
                         args.path("offset").asInt(0), args.path("limit").asInt(0));
                 case "read_skill" -> {
-                    String text = skillRefs.readBuiltin(args.path("name").asText(""), args.path("path").asText("SKILL.md"));
-                    yield text == null ? "没有这个内置技能或文件" : text.length() > 12000 ? text.substring(0, 12000) + "\n…（已截断）" : text;
+                    String sName = args.path("name").asText("");
+                    String sPath = args.path("path").asText("SKILL.md");
+                    String text = skillRefs.readSkillFile(ws, selectedSkillIds, sName, sPath);
+                    yield text == null ? "没有找到该技能或文件：" + sName + (sPath.isBlank() ? "" : "/" + sPath)
+                            : text.length() > 16000 ? text.substring(0, 16000) + "\n…（已截断）" : text;
                 }
                 case "read_uploaded_asset" -> {
                     if (askAttachments == null) yield "当前环境未启用附件读取服务。";
@@ -1986,7 +2029,15 @@ public class AskService {
             if (ds != null && !ds.isBlank()) ctx.append(ds).append('\n');
         }
         String sk = skillContext(ws, skillAppIds);
-        if (!sk.isBlank()) ctx.append(sk).append('\n');
+        if (!sk.isBlank()) {
+            ctx.append(sk).append('\n');
+            List<String> loadedPlanSkills = skillRefs.resolvedNames(ws, skillAppIds);
+            if (!loadedPlanSkills.isEmpty()) {
+                try {
+                    emit(sink, "status", Json.obj().put("label", "已加载技能 · " + String.join("、", loadedPlanSkills)));
+                } catch (Exception ignored) { }
+            }
+        }
         String mcpCtx = mcpContext(ws);
         if (!mcpCtx.isBlank()) ctx.append(mcpCtx).append('\n');
         String srcCtx = sourceCatalogContext(ws);
@@ -2028,9 +2079,10 @@ public class AskService {
             if (stopped.getAsBoolean()) return;
             StringBuilder thinking = new StringBuilder();
             StringBuilder raw = new StringBuilder();
+            boolean hasPlanSkillTool = skillAppIds != null && !skillAppIds.isEmpty();
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (stopped.getAsBoolean()) return;
-                boolean allowEco = (hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
+                boolean allowEco = (hasPlanSkillTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
                 ObjectNode body = Json.obj();
                 body.put("model", route.model());
                 body.put("stream", true);
@@ -2038,7 +2090,7 @@ public class AskService {
                 body.put("reasoning_effort", "medium");
                 body.putObject("stream_options").put("include_usage", true);
                 body.set("messages", msgs.deepCopy());
-                if (allowEco) body.set("tools", toolDefs(false, false, false, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, hasUploadedAssets, null));
+                if (allowEco) body.set("tools", toolDefs(false, false, hasPlanSkillTool, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, hasUploadedAssets, null));
 
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(body).getBytes(StandardCharsets.UTF_8));
                 ArrayNode toolCalls = Json.M.createArrayNode();
@@ -2170,7 +2222,7 @@ public class AskService {
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
                     emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
-                    String result = execTool(ws, app.id(), null, name, args, thinking, sink);
+                    String result = execTool(ws, app.id(), null, skillAppIds, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
                 emit(sink, "status", Json.obj().put("label", "正在整理回复…"));

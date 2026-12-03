@@ -10,11 +10,12 @@ import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
 import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
+import { buildSkillNameMap, resolveSkillBadges } from '../lib/skillBadges';
 import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
-import { MAX_SKILLS, ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, useMySkills } from '../components/ComposerPopovers';
+import { MAX_SKILLS, ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, useMySkills, type SkillRef } from '../components/ComposerPopovers';
 import { ComposerCapabilityTray, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { AppAssistantModal } from './AppAssistantModal';
 import { styleFor } from '../components/Thumbnail';
@@ -293,7 +294,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       toast(errorMessage(err), 'error');
     }
   };
-  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时思考过程、附件与工具步骤反馈）
+  // 直接回答的问题 / 计划阶段讨论（不创建任务）：流式显示的那一条（带实时思考过程、附件、技能与工具步骤反馈）
   const [asking, setAsking] = useState<null | {
     q: string;
     a: string;
@@ -302,6 +303,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     startedAt: number;
     status: string;
     steps: string[];
+    skills: SkillRef[];
     assets: ChatAsset[];
     createdAt: string;
     planUpdating: boolean;
@@ -313,9 +315,19 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   }, [asking?.q, asking?.a, asking?.thinking, asking?.planUpdating]);
   const skillBtn = useRef<HTMLButtonElement>(null);
   const draftNotes = useChat((s) => s.draftNotes);
-  const mySkills = useMySkills((messages ?? []).some((m) => m.skillAppIds?.length));
-  const skillNames = new Map((mySkills.data ?? []).map((k) => [k.id, k.name]));
   const chatSkills = useChat((s) => s.skills);
+  const rememberedSkillsRef = useRef<Map<string, string>>(new Map());
+  for (const s of chatSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
+  if (asking?.skills?.length) {
+    for (const s of asking.skills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
+  }
+  const hasAnySkillRefs =
+    (messages ?? []).some((m) => m.skillAppIds?.length) ||
+    convMessages.some((m) => m.skillAppIds?.length) ||
+    chatSkills.length > 0 ||
+    (asking?.skills.length ?? 0) > 0;
+  const mySkills = useMySkills(hasAnySkillRefs);
+  const skillNames = buildSkillNameMap(meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
   // 数据源绑定在应用上：选中即绑定，之后的修改、预览和发布站点都能调用
   const appSources = useQuery({ queryKey: qk.appSources(app.id), queryFn: () => api.appSources(app.id), enabled: !skill });
   const boundSources = appSources.data ?? [];
@@ -628,6 +640,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setEcosystems([]);
       useChat.getState().setSkills([]);
       useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+      for (const s of sentSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
       setAsking({
         q: planContent,
         a: '',
@@ -635,6 +648,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         startedAt: stamp,
         status: '',
         steps: [],
+        skills: sentSkills,
         assets: sentAssets.map((a) => ({ id: a.id, name: a.name, mime: a.mime })),
         createdAt: new Date(stamp).toISOString(),
         planUpdating: false,
@@ -739,6 +753,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       setEcosystems([]);
       useChat.getState().setSkills([]);
       useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+      for (const s of sentSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
       setAsking({
         q: askContent,
         a: '',
@@ -746,6 +761,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         startedAt: stamp,
         status: '',
         steps: [],
+        skills: sentSkills,
         assets: sentAssets.map((a) => ({ id: a.id, name: a.name, mime: a.mime })),
         createdAt: new Date(stamp).toISOString(),
         planUpdating: false,
@@ -898,6 +914,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     setCtx(null);
     useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
     useChat.getState().setSkills([]);
+    for (const s of sentSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
     try {
       const res = await api.sendMessage(
         app.id,
@@ -1134,7 +1151,14 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         {convMessages.length ? (
           convMessages.map((m) =>
             m.role === 'user' ? (
-              <UserBubble key={m.id} content={m.content} createdAt={m.createdAt} canEdit={false} assets={m.assets ?? []} />
+              <UserBubble
+                key={m.id}
+                content={m.content}
+                createdAt={m.createdAt}
+                canEdit={false}
+                skills={resolveSkillBadges(m.skillAppIds, skillNames, { loading: mySkills.isLoading })}
+                assets={m.assets ?? []}
+              />
             ) : (
               <div className="assistant-message msg-row" key={m.id}>
                 <span className="assistant-avatar">
@@ -1208,6 +1232,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   canEdit={phase === 'ready' || phase === 'plan'}
                   draftNote={draftNotes[m.id]}
                   skillNames={skillNames}
+                  skillsLoading={mySkills.isLoading}
                   version={version}
                   versionNumber={versionNumber}
                   currentVersionId={currentVersion?.id ?? app.currentVersion?.id ?? null}
@@ -1264,7 +1289,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           return (
             <>
               {!userAlreadyInList ? (
-                <UserBubble content={asking.q} createdAt={asking.createdAt} canEdit={false} assets={asking.assets} />
+                <UserBubble
+                  content={asking.q}
+                  createdAt={asking.createdAt}
+                  canEdit={false}
+                  skills={asking.skills}
+                  assets={asking.assets}
+                />
               ) : null}
               {!replyAlreadyInList ? (
                 <div className="assistant-message msg-row" aria-live="polite">
@@ -1707,9 +1738,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           </>
         ) : phase === 'plan' ? (
           <>
-            {chatAssets.length || composer.pending.length || ecosystems.length || boundSources.length || appAssistant?.enabled ? (
+            {chatAssets.length || composer.pending.length || chatSkills.length || ecosystems.length || boundSources.length || appAssistant?.enabled ? (
               <div className="attachments chat-attachments">
                 <ComposerCapabilityTray
+                  skills={chatSkills}
+                  onRemoveSkill={(skillId) => useChat.getState().setSkills(chatSkills.filter((k) => k.id !== skillId))}
+                  onClearSkills={() => useChat.getState().setSkills([])}
                   assistant={
                     appAssistant?.enabled
                       ? {
@@ -1740,12 +1774,15 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               id="plan-feedback"
               rows={2}
               maxLength={MAX_PROMPT_CHARS}
-              placeholder="继续讨论、修改计划，或直接说「开始做」立即生成…"
+              placeholder="继续讨论、修改计划，支持 @ 使用技能，或直接说「开始做」立即生成…"
               aria-label="讨论、优化或开始执行计划"
               value={draft}
               onChange={(e) => {
                 setDraft(e.target.value);
                 if (error) setError('');
+                const m = mentionAt(e.target.value, e.target.selectionStart ?? e.target.value.length);
+                if (m) setPicker({ via: 'mention', ...m });
+                else if (picker?.via === 'mention') setPicker(null);
               }}
               onPaste={composer.handlePaste}
               onKeyDown={(e) => {
@@ -1776,6 +1813,19 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onModel={(m) => void patchModel({ model: m })}
                   onMode={(m) => void patchModel({ mode: m })}
                 />
+                <button
+                  ref={skillBtn}
+                  type="button"
+                  className="skill-button"
+                  aria-label="选择技能"
+                  title="技能"
+                  data-tip="技能"
+                  aria-expanded={picker !== null}
+                  onClick={() => setPicker(picker ? null : { via: 'button' })}
+                >
+                  <Icon name="book" />
+                  <span className="chip-label">技能</span>
+                </button>
                 {!skill ? (
                   <button
                     ref={ecoBtn}
@@ -1810,6 +1860,27 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   assistantPresetId={appAssistant?.presetId}
                   onToggleAssistant={canHaveAssistant ? (on, preset) => void toggleAppAssistant(on, preset) : undefined}
                   onConfigureAssistant={canHaveAssistant ? () => setAssistantModalOpen(true) : undefined}
+                />
+                <SkillPicker
+                  open={picker !== null}
+                  anchor={picker?.via === 'mention' ? input : skillBtn}
+                  picked={chatSkills}
+                  mentionQuery={picker?.via === 'mention' ? picker.query : null}
+                  onClose={() => setPicker(null)}
+                  onPick={(sk) => {
+                    const chat = useChat.getState();
+                    if (picker?.via === 'mention') {
+                      const end = picker.start + 1 + picker.query.length;
+                      chat.setDraft(chat.draft.slice(0, picker.start) + chat.draft.slice(end));
+                      const at = picker.start;
+                      setTimeout(() => {
+                        input.current?.focus();
+                        input.current?.setSelectionRange(at, at);
+                      }, 0);
+                    }
+                    chat.setSkills([...chat.skills, sk]);
+                    setPicker(null);
+                  }}
                 />
                 {!skill && planOffscreen ? (
                   <button type="button" className="plan-jump-btn" onClick={scrollToPlan}>
@@ -2118,7 +2189,7 @@ function UserBubble({
                 const chat = useChat.getState();
                 chat.setDraft(parsed.text);
                 chat.setElementContext(elementContext && elementContext.appId === chat.appId ? elementContext : null);
-                if (skills.length) chat.setSkills(skills.filter((k) => k.name !== '已删除的技能').slice(0, MAX_SKILLS));
+                if (skills.length) chat.setSkills(skills.filter((k) => k.name !== '已删除的技能' && k.name !== '已选技能').slice(0, MAX_SKILLS));
                 if (parsed.items.length) onRestoreEcosystems?.(parsed.items);
                 chat.requestFocus();
               }}
@@ -2138,6 +2209,7 @@ function MessageItem({
   canEdit,
   draftNote,
   skillNames,
+  skillsLoading = false,
   currentVersionId,
   busy,
   version,
@@ -2157,6 +2229,7 @@ function MessageItem({
   canEdit: boolean;
   draftNote?: number;
   skillNames: Map<string, string>;
+  skillsLoading?: boolean;
   currentVersionId?: string | null;
   busy?: boolean;
   /** 这条回答产出的版本对象（有才显示与版本相关的操作） */
@@ -2192,7 +2265,7 @@ function MessageItem({
           failed={m.status === 'failed'}
           steer={m.steer}
           canEdit={canEdit}
-          skills={(m.skillAppIds ?? []).map((sid) => ({ id: sid, name: skillNames.get(sid) ?? '已删除的技能' }))}
+          skills={resolveSkillBadges(m.skillAppIds, skillNames, { loading: skillsLoading })}
           assets={m.assets ?? []}
           onRestoreEcosystems={onRestoreEcosystems}
         />

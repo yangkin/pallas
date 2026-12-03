@@ -357,6 +357,7 @@ export const api = {
         content: string;
         createdAt: string;
         thinking?: string;
+        skillAppIds?: string[];
         assets?: { id: string; name: string; mime?: string }[];
       }[];
     } | null>(

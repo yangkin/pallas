@@ -11,7 +11,8 @@ import { AssetChips } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
 import { MAX_ATTACHMENTS, MAX_PROMPT_CHARS } from '../lib/clipboardPaste';
 import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
-import { ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, type SkillRef } from '../components/ComposerPopovers';
+import { buildSkillNameMap, resolveSkillBadges } from '../lib/skillBadges';
+import { MAX_SKILLS, ModelModeButton, SkillPicker, billingOf, mentionAt, useModelList, useMySkills, type SkillRef } from '../components/ComposerPopovers';
 import { ComposerCapabilityTray, EcosystemPickerModal, MessageEcosystemBadges, appendEcosystemContext, parseEcosystemContext, type EcosystemItem } from '../components/EcosystemPicker';
 import { ErrorState, LoadingState } from '../components/EmptyState';
 import { Icon } from '../lib/icons';
@@ -144,6 +145,12 @@ export function ChatPage() {
   promptRef.current = prompt;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const skillsRef = useRef(skills);
+  skillsRef.current = skills;
+  const rememberedSkillsRef = useRef<Map<string, string>>(new Map());
+  for (const s of skills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
+  const mySkills = useMySkills(messages.some((m) => m.skillAppIds?.length) || skills.length > 0);
+  const skillNames = buildSkillNameMap(meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
   const skillBtn = useRef<HTMLButtonElement>(null);
   const ecoBtn = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -214,7 +221,10 @@ export function ChatPage() {
     modelTouched.current = !!initial?.model;
     setMode(initial?.mode ?? '适中');
     setAttachments(initial?.attachments ?? []);
-    setSkills(initial?.skills ?? []);
+    const initSkills = initial?.skills ?? [];
+    skillsRef.current = initSkills;
+    for (const s of initSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
+    setSkills(initSkills);
     setSources(initial?.sources ?? []);
     setAssistantPick(initial?.assistant ?? null);
     setEcosystems([]);
@@ -378,7 +388,8 @@ export function ChatPage() {
     setStopArmed(false);
     window.setTimeout(() => { if (sentAt.current === stamp) setStopArmed(true); }, 1000);
     const assistantId = `local-a-${stamp}`;
-    const selectedSkills = again ? again.skills : skills;
+    const selectedSkills = again ? again.skills : [...skillsRef.current];
+    for (const s of selectedSkills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
     const userId = `local-u-${stamp}`;
     setMessages((list) => [
       ...list,
@@ -399,6 +410,8 @@ export function ChatPage() {
       const remaining = removeSentAssets(attachmentsRef.current, sentAssets);
       attachmentsRef.current = remaining;
       setAttachments(remaining);
+      skillsRef.current = [];
+      setSkills([]);
       if (override === undefined) setEcosystems([]);
     }
     const ctrl = new AbortController();
@@ -456,7 +469,6 @@ export function ChatPage() {
         setOpenFile({ name: last.name, body: last.body });
         setFilesOpen(true);
       }
-      if (!again) setSkills([]);
       if (wantsBuild) {
         action.current = null;
         setAsking(false);
@@ -464,6 +476,7 @@ export function ChatPage() {
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
+        if (!again && selectedSkills.length) setSkills((cur) => (cur.length ? cur : selectedSkills));
         const retry = { content, skills: selectedSkills, assets: sentAssets, userId };
         setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, pending: false, error: errorMessage(err), retry } : m)));
       }
@@ -478,7 +491,16 @@ export function ChatPage() {
   useEffect(() => {
     if (!initial || !data || initialStarted.current) return;
     initialStarted.current = true;
-    if (!data.messages.length) void send(initial.initialMessage);
+    // 清掉路由 history.state，避免用户刷新页面时把首轮已发送的技能和附件重新带回输入框
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (!data.messages.length) {
+      void send(initial.initialMessage);
+    } else {
+      skillsRef.current = [];
+      setSkills([]);
+      attachmentsRef.current = [];
+      setAttachments([]);
+    }
   }, [data, initial]);
 
   const remove = async () => {
@@ -567,7 +589,19 @@ export function ChatPage() {
                   <b>{userName}</b>
                 </div>
                 <div className="chat-bubble">
-                  {message.skillAppIds?.length ? <span className="chat-skill-note">使用 {message.skillAppIds.length} 个技能</span> : null}
+                  {(() => {
+                    const msgSkills = resolveSkillBadges(message.skillAppIds, skillNames, { loading: mySkills.isLoading });
+                    return msgSkills.length ? (
+                      <span className="msg-skills">
+                        {msgSkills.map((k) => (
+                          <span key={k.id} className="skill-chip">
+                            <Icon name="book" />
+                            技能 · {k.name}
+                          </span>
+                        ))}
+                      </span>
+                    ) : null;
+                  })()}
                   <MessageEcosystemBadges items={parsed.items} />
                   <AssetChips assets={message.assets ?? []} />
                   {parsed.text}
@@ -586,6 +620,11 @@ export function ChatPage() {
                       disabled={busy}
                       onClick={() => {
                         setPrompt(parsed.text);
+                        const restored = resolveSkillBadges(message.skillAppIds, skillNames)
+                          .filter((k) => k.resolved)
+                          .map((k) => ({ id: k.id, name: k.name }))
+                          .slice(0, MAX_SKILLS);
+                        if (restored.length) setSkills(restored);
                         if (parsed.items.length) setEcosystems(parsed.items);
                         requestAnimationFrame(() => textarea.current?.focus());
                       }}

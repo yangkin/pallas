@@ -48,6 +48,9 @@ public class AppConversationController {
             x.put("content", content);
             x.put("createdAt", msg.createdAt() == null ? null : msg.createdAt().toString());
             if (msg.thinking() != null && !msg.thinking().isBlank()) x.put("thinking", msg.thinking());
+            if (msg.skillAppIds() != null && msg.skillAppIds().isArray() && !msg.skillAppIds().isEmpty()) {
+                x.put("skillAppIds", msg.skillAppIds());
+            }
             if (msg.assetIds() != null && msg.assetIds().isArray() && !msg.assetIds().isEmpty()) {
                 java.util.List<Map<String, Object>> assets = new java.util.ArrayList<>();
                 for (com.fasterxml.jackson.databind.JsonNode n : msg.assetIds()) {

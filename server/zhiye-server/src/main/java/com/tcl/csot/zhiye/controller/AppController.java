@@ -127,7 +127,7 @@ public class AppController {
         if (prev != null) prev.abort();
 
         java.time.Instant startedAt = clearRemotePlanStop(app.id());
-        String userMsgId = apps.recordPlanUserMessage(workspaceId, app.id(), c, assetIds);
+        String userMsgId = apps.recordPlanUserMessage(workspaceId, app.id(), c, assetIds, skillIds);
         final java.util.List<JsonNode> hist = java.util.List.copyOf(history);
         final StringBuilder shown = new StringBuilder();
         final long[] lastStopPollAt = { 0L };
