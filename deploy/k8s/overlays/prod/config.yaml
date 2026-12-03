@@ -34,6 +34,7 @@ data:
   ZHIYE_AGW_PUBLIC_URL: http://metis.csot.tcl.com
   ZHIYE_AGW_CLIENT_TOKEN_URL: http://metis.csot.tcl.com/oauth/oauth/token
   ZHIYE_AGW_CLIENT_BASE_URL: https://api.csot.tcl.com/api/agw-admin
+  ZHIYE_FEISHU_OAUTH_ACCOUNTS_BASE: https://passport.feishu.cn
   ZHIYE_S3_ENDPOINT: http://clouds3.csot.tcl.com:8082
   ZHIYE_S3_REGION: default
   ZHIYE_S3_BUCKET: zhiye

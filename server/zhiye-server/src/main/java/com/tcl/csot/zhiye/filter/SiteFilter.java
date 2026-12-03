@@ -54,6 +54,7 @@ public class SiteFilter extends OncePerRequestFilter {
     private final String previewHost;
     private final PageViewRecorder pageViews;
     private final CloudService cloud;
+    private final com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
     private final org.springframework.jdbc.core.simple.JdbcClient jdbc;
     private final com.tcl.csot.zhiye.service.source.DataSourceService sources;
     private final AccessService access;
@@ -85,12 +86,14 @@ public class SiteFilter extends OncePerRequestFilter {
     }
 
     public SiteFilter(ObjectStore store, VersionRepository versions, AppRepository apps, ZhiyeProperties props, PageViewRecorder pageViews,
-                      CloudService cloud, org.springframework.jdbc.core.simple.JdbcClient jdbc, com.tcl.csot.zhiye.service.source.DataSourceService sources,
+                      CloudService cloud, com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage,
+                      org.springframework.jdbc.core.simple.JdbcClient jdbc, com.tcl.csot.zhiye.service.source.DataSourceService sources,
                       AccessService access, com.tcl.csot.zhiye.service.cloud.AppAiService ai) {
         this.access = access;
         this.ai = ai;
         this.sources = sources;
         this.cloud = cloud;
+        this.appStorage = appStorage;
         this.jdbc = jdbc;
         this.pageViews = pageViews;
         this.store = store;
@@ -192,8 +195,9 @@ public class SiteFilter extends OncePerRequestFilter {
         if (acc.needsLogin()) res.setHeader("Cache-Control", "private, no-cache");
         // 发布站点不放令牌：云数据库、存储、数据源、飞书卡片、应用 AI 助手都走同源 /__zhiye/*，身份来自站点会话
         boolean cloudOn = cloud.isOn(appId);
+        boolean storageOn = appStorage.isOn(appId);
         Map<String, Object> astCfg = assistantClientCfg(appId, false);
-        boolean needSdk = cloudOn || user != null || acc.needsLogin() || sources.hasBindings(appId)
+        boolean needSdk = cloudOn || storageOn || user != null || acc.needsLogin() || sources.hasBindings(appId)
                 || astCfg != null
                 || ai.usesAi(build.get().publishPrefix())
                 || ai.buildUses(build.get().publishPrefix(), "zhiye.fn")
@@ -202,6 +206,7 @@ public class SiteFilter extends OncePerRequestFilter {
         String inject = null;
         if (needSdk) {
             Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+            cfg.put("storage", storageOn);
             if (astCfg != null) cfg.put("assistant", astCfg);
             inject = "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
                     + "<script src=\"/__zhiye/sdk.js\"></script>"
@@ -379,8 +384,9 @@ public class SiteFilter extends OncePerRequestFilter {
         if (appId == null) return body;
         boolean enabled = jdbc.sql("select count(*) from app_cloud where app_id = ? and status = 'on'")
                 .params(appId).query(Long.class).single() > 0;
+        boolean storageOn = appStorage.isOn(appId);
         Map<String, Object> astCfg = assistantClientCfg(appId, true);
-        if (!enabled && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu") && !ai.buildUses(prefix, "zhiye.bitable")) return body;
+        if (!enabled && !storageOn && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu") && !ai.buildUses(prefix, "zhiye.bitable")) return body;
         // publicBaseUrl 结尾可能有斜杠，统一去掉；预览页在站点域，/cloud/* 在 api 域，必须用绝对地址
         String base = props.publicBaseUrl().replaceAll("/+$", "");
         // /cloud/sdk.js 在加载时读取 window.__ZHIYE_CLOUD__，所以配置脚本必须排在它前面
@@ -389,6 +395,7 @@ public class SiteFilter extends OncePerRequestFilter {
         cfg.put("api", base + "/cloud/" + appId);
         cfg.put("token", cloud.mint(appId, 1800, role));
         cfg.put("cloud", enabled);
+        cfg.put("storage", storageOn);
         cfg.put("preview", role);
         var who = access.previewWho(appId, role);
         cfg.put("user", who.view());

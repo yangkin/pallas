@@ -84,6 +84,22 @@ class ConfirmCardTest extends IntegrationTest {
     }
 
     @Test
+    void acceptStorageDoesNotCreateCloudSchema() {
+        Client c = client();
+        String id = webApp(c);
+        String tid = send(c, id, "[storage] 请保存用户上传的附件");
+        JsonNode card = waitPending(tid);
+        assertThat(card.path("kind").asText()).isEqualTo("storage");
+        assertThat(card.path("title").asText()).isEqualTo("是否要开通独立文件存储？");
+        c.ok(c.post("/api/tasks/" + tid + "/confirm", Map.of("confirmId", card.path("id").asText(), "accept", true)));
+        assertThat(c.waitTask(tid).path("status").asText()).isEqualTo("SUCCEEDED");
+        JsonNode status = c.ok(c.get("/api/apps/" + id + "/cloud"));
+        assertThat(status.path("storageEnabled").asBoolean()).isTrue();
+        assertThat(status.path("cloudEnabled").asBoolean()).isFalse();
+        assertThat(jdbc.sql("select count(*) from app_cloud where app_id = ?").params(id).query(Long.class).single()).isZero();
+    }
+
+    @Test
     void cancelWhileWaitingStopsTheTask() {
         Client c = client();
         String id = webApp(c);

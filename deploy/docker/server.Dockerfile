@@ -87,6 +87,14 @@ COPY packages/builtin-skills /opt/zhiye/packages/builtin-skills
 COPY packages/fn-runtime /opt/zhiye/packages/fn-runtime
 COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=jar /zhiye-server.jar /opt/zhiye/server/zhiye-server.jar
+COPY deploy/docker/csot-root-ca.crt /usr/local/share/ca-certificates/csot-root-ca.crt
+COPY deploy/docker/tenant-restriction-ca.crt /usr/local/share/ca-certificates/tenant-restriction-ca.crt
+USER root
+RUN update-ca-certificates && keytool -importcert -trustcacerts -alias csot-root-ca \
+    -file /usr/local/share/ca-certificates/csot-root-ca.crt -cacerts -storepass changeit -noprompt \
+    && keytool -importcert -trustcacerts -alias tenant-restriction-ca \
+    -file /usr/local/share/ca-certificates/tenant-restriction-ca.crt -cacerts -storepass changeit -noprompt
+USER 10001:10001
 
 ENV ZHIYE_ROOT=/opt/zhiye \
     ZHIYE_RUNTIME_DIR=/var/lib/zhiye/runtime \

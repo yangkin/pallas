@@ -10,7 +10,7 @@ resources:
 images:
   - name: zhiye-server
     newName: 10.110.27.113/zhiye/zhiye-server
-    newTag: "v0.3.89"
+    newTag: "v0.3.102"
 patches:
   # 现有 zhiye/zhiye-runtime 由集群手工创建，api 与沙箱直接复用。
   - patch: |-

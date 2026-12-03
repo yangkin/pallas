@@ -119,7 +119,14 @@ zhiye:
     internal-token-env: ZHIYE_OPENCLAW_INTERNAL_TOKEN
     public-key-env: ZHIYE_FIVESTAR_PUBLIC_KEY
   storage:
-    type: local
+    type: ${ZHIYE_STORAGE_TYPE:local}
+    s3:
+      endpoint: ${ZHIYE_S3_ENDPOINT:}
+      region: ${ZHIYE_S3_REGION:cn-shenzhen}
+      bucket: ${ZHIYE_S3_BUCKET:zhiye}
+      access-key: ${ZHIYE_S3_ACCESS_KEY:}
+      secret-key: ${ZHIYE_S3_SECRET_KEY:}
+      path-style: ${ZHIYE_S3_PATH_STYLE:false}
   dev:
     faults-enabled: ${ZHIYE_DEV_FAULTS:false}
   # 数据源代理：本地开发允许访问 127.0.0.1；生产在 k8s 配置里关闭，并用 allowed-hosts 限定公司网关
@@ -153,6 +160,6 @@ zhiye:
   feishu:
     oauth:
       api-base: ${ZHIYE_FEISHU_OAUTH_API_BASE:https://open.feishu.cn}
-      accounts-base: ${ZHIYE_FEISHU_OAUTH_ACCOUNTS_BASE:https://accounts.feishu.cn}
+      accounts-base: ${ZHIYE_FEISHU_OAUTH_ACCOUNTS_BASE:https://passport.feishu.cn}
       starclaw-url: ${ZHIYE_STARCLAW_URL:http://metis.csot.tcl.com/fivestar-front/x-claw}
       allow-loopback-for-test: ${ZHIYE_FEISHU_OAUTH_ALLOW_LOOPBACK_FOR_TEST:false}

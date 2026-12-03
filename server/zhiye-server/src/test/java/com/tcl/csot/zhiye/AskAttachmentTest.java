@@ -156,6 +156,15 @@ class AskAttachmentTest extends IntegrationTest {
             assertThat(java.nio.file.Files.isRegularFile(tmpWs.resolve("public/assets/参考资料包-parsed.md"))).isTrue();
             assertThat(java.nio.file.Files.exists(tmpWs.resolve("public/assets/evil-escape.txt"))).isFalse();
             assertThat(java.nio.file.Files.exists(tmpWs.resolve("public/assets/参考资料包-unpacked/__MACOSX"))).isFalse();
+
+            // 2c. TSD 加密文件进入构建阶段时明确写出 *-parsed.md 提示，而不是静默吞掉解包异常
+            byte[] tsdBytes = "%TSD-Header-###%cipher-payload".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            com.tcl.csot.zhiye.service.task.TaskExecutor.unpackDocumentAsset(
+                    tmpWs, "public/assets/", "机密规范.docx", "机密规范.docx",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", tsdBytes, false);
+            java.nio.file.Path tsdParsed = tmpWs.resolve("public/assets/机密规范-parsed.md");
+            assertThat(java.nio.file.Files.isRegularFile(tsdParsed)).isTrue();
+            assertThat(java.nio.file.Files.readString(tsdParsed)).contains("TSD").contains("机密规范.docx");
         } finally {
             try (var s = java.nio.file.Files.walk(tmpWs)) {
                 s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {

@@ -89,6 +89,8 @@ public class LiveWorkspaceService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService enterpriseConnectors;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.util.ServerPort serverPort;
 
     private final ConcurrentHashMap<String, Object> appLocks = new ConcurrentHashMap<>();
@@ -591,6 +593,11 @@ public class LiveWorkspaceService {
             if (!defaultBotId.isBlank()) {
                 env.put("ZHIYE_FEISHU_BOT_ID", defaultBotId);
             }
+        }
+        if (appStorage != null && appStorage.isOn(app.id())) {
+            String apiBase = serverPort != null ? serverPort.selfBase() : "http://127.0.0.1:8080";
+            env.put("ZHIYE_STORAGE_API", apiBase + "/cloud/" + app.id());
+            env.put("ZHIYE_STORAGE_TOKEN", appStorage.serviceToken(app.id()));
         }
         Process proc = pb.start();
         Threads.start(() -> {

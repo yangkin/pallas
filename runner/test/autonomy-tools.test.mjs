@@ -137,6 +137,13 @@ test('request_confirm supports kind=choice (accept/decline/validation) and block
   const res2 = await p2
   assert.match(res2.content[0].text, /按创建时间倒序/)
 
+  // service 项目也允许单独启用对象存储
+  const storagePromise = registered.execute('t5', { kind: 'storage', reason: '需要长期保存附件' })
+  const storageId = emitted[emitted.length - 1].id
+  assert.equal(emitted[emitted.length - 1].kind, 'storage')
+  waiters.get(storageId)({ accept: true, note: '已启用对象存储' })
+  assert.match((await storagePromise).content[0].text, /已启用对象存储/)
+
   // toolSummary covers new tools
   assert.match(toolSummary('/tmp', 'find_files', { pattern: '*.tsx' }), /查找文件/)
   assert.match(toolSummary('/tmp', 'grep_files', { query: 'useState' }), /搜索代码/)

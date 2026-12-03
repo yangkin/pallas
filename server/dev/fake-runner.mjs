@@ -109,21 +109,29 @@ async function prompt(text) {
       while (seen < steers.length) { event({ type: 'agent_text', delta: `收到补充：${steers[seen++]}。` }); end = Math.min(end, t + 500) }
       await sleep(100)
     }
+    if (text.includes('导入体检发现项目包含需要持久化保存的上传逻辑')) {
+      const marker = text.includes('这是后端/全栈服务') ? 'ZHIYE_STORAGE_API' : 'window.zhiye.storage'
+      fs.writeFileSync(path.join(cwd, 'storage-adapter.ts'), `export const platformStorage = '${marker}'\n`)
+      event({ type: 'agent_text', delta: '已将上传逻辑接入平台对象存储。' })
+    }
     // 测试用：像真 agent 一样做到一半撞上步数上限
     if (text.includes('[turnlimit]') && !text.startsWith('上次的工作被中断了')) return { text: '', turns: 61, aborted: false, error: { code: 'TURN_LIMIT', message: '超过最大轮数 60，已停止' } }
-    if (text.includes('[confirm]')) { // 测试用：像真 agent 一样调用 request_confirm 并等用户选择
+    if (text.includes('[confirm]') || text.includes('[storage]')) { // 测试用：像真 agent 一样调用 request_confirm 并等用户选择
       const id = 'cf_t' + turn
-      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 Pallas 云服务', state: 'start' })
-      event({ type: 'confirm', id, kind: 'cloud', reason: '工单数据要多人共用', state: 'pending' })
+      const kind = text.includes('[storage]') ? 'storage' : 'cloud'
+      const summary = kind === 'storage' ? '开通独立文件存储' : '启用 Pallas 云服务'
+      const reason = kind === 'storage' ? '上传的附件需要长期保存' : '工单数据要多人共用'
+      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary, state: 'start' })
+      event({ type: 'confirm', id, kind, reason, state: 'pending' })
       const answer = await new Promise((resolve) => {
         const timer = setInterval(() => { if (aborted) { clearInterval(timer); confirmWaiters.delete(id); resolve(null) } }, 50)
         confirmWaiters.set(id, (cmd) => { clearInterval(timer); confirmWaiters.delete(id); resolve(cmd) })
       })
       const state = answer === null ? 'declined' : answer.accept ? 'accepted' : 'declined'
-      event({ type: 'confirm', id, kind: 'cloud', reason: '工单数据要多人共用', state })
-      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary: '启用 Pallas 云服务', state: 'end', ok: true })
+      event({ type: 'confirm', id, kind, reason, state })
+      event({ type: 'tool', id: 'tc' + turn, name: 'request_confirm', summary, state: 'end', ok: true })
       if (answer === null) return { text: '', turns: turn, aborted: true, error: null }
-      event({ type: 'agent_text', delta: state === 'accepted' ? `云服务已启用（${answer.note || ''}）。` : '用户暂不启用云服务，改用 localStorage。' })
+      event({ type: 'agent_text', delta: state === 'accepted' ? `${kind === 'storage' ? '文件存储' : '云服务'}已启用（${answer.note || ''}）。` : '用户暂不启用，改用本地临时预览。' })
     }
     event({ type: 'todo', items: [{ content: '编写页面', status: 'completed' }, { content: '自检', status: 'completed' }] })
     // 引用的技能：确认 SKILL.md 确实放在了 agent 目录里（测试用）

@@ -181,7 +181,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     enabled: app.phase === 'ready' && !skill && !isServiceApp(app) && !isScriptApp(app),
   });
   const queued = queuedQuery.data ?? [];
-  const cloudEnabled = skill ? null : (cloudQuery.data?.enabled ?? null);
+  const cloudEnabled = skill ? null : (cloudQuery.data?.cloudEnabled ?? cloudQuery.data?.enabled ?? null);
+  const storageEnabled = skill ? false : (cloudQuery.data?.storageEnabled ?? false);
   // 云服务已经排队等着启用（任务进行中确认的）：按钮显示「排队中」，不再弹确认卡
   const cloudQueued = !cloudEnabled && queued.some((q) => q.enableCloud);
 
@@ -1393,20 +1394,24 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 {skill || app.projectKind === 'service' ? null : (
                   <button
                     type="button"
-                    className={`skill-button cloud-chip${cloudEnabled ? ' on' : cloudQueued ? ' queued' : ''}`}
-                    aria-label={cloudEnabled ? '查看云服务' : cloudQueued ? '云服务排队启用中' : '共享云服务'}
+                    className={`skill-button cloud-chip${cloudEnabled || storageEnabled ? ' on' : cloudQueued ? ' queued' : ''}`}
+                    aria-label={cloudEnabled ? '查看云服务' : cloudQueued ? '云服务排队启用中' : storageEnabled ? '查看文件存储与云服务' : '共享云服务'}
                     title={
                       cloudEnabled
-                        ? '这个应用已启用云服务，点击查看数据表'
+                        ? '这个应用已启用云服务，点击查看数据表与文件存储'
                         : cloudQueued
                           ? '当前任务完成后启用；在「待发送消息」里撤回就不会启用'
-                          : '让 AI 设计表结构并启用云服务（会先请你确认）'
+                          : storageEnabled
+                            ? '已开通独立文件存储，点击管理文件或按需开通云数据库'
+                            : '让 AI 设计表结构并启用云服务（会先请你确认）'
                     }
-                    data-tip={cloudEnabled ? '云服务已启用' : cloudQueued ? '云服务排队中' : '共享云服务'}
-                    onClick={() => (cloudEnabled ? onOpenCloud?.() : cloudQueued ? setQueueOpen(true) : onEnableCloud?.())}
+                    data-tip={cloudEnabled ? '云服务已启用' : cloudQueued ? '云服务排队中' : storageEnabled ? '文件存储已开' : '共享云服务'}
+                    onClick={() => (cloudEnabled || storageEnabled ? onOpenCloud?.() : cloudQueued ? setQueueOpen(true) : onEnableCloud?.())}
                   >
-                    <Icon name="cloud" />
-                    <span className="chip-label">{cloudEnabled ? '云服务已启用' : cloudQueued ? '云服务排队中' : '共享云服务'}</span>
+                    <Icon name={!cloudEnabled && storageEnabled ? 'folder' : 'cloud'} />
+                    <span className="chip-label">
+                      {cloudEnabled ? '云服务已启用' : cloudQueued ? '云服务排队中' : storageEnabled ? '文件存储已开' : '共享云服务'}
+                    </span>
                   </button>
                 )}
               </div>

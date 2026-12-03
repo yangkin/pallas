@@ -6,6 +6,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
 
 const ITEM_ICONS: IconName[] = ['database', 'folder', 'code', 'lock'];
+const STORAGE_ITEM_ICONS: IconName[] = ['folder', 'lock', 'code', 'check'];
 
 /**
  * agent 中途请求确认（request_confirm）时贴在输入框上方的卡片，和 meoo 的「是否要启用 Meoo Cloud 云服务？」一致：
@@ -30,8 +31,9 @@ export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId:
       } else if (accept && confirm.kind === 'continue') toast('好的，AI 接着做。');
       else if (!accept && confirm.kind === 'continue') toast('先停在这里，已做的部分都保留着。');
       else if (accept) {
-        toast('云服务已启用，AI 会接着设计表结构。');
+        toast(confirm.kind === 'storage' ? '文件存储已开通，AI 正在继续适配上传功能。' : '云服务已启用，AI 会接着设计表结构。');
         void qc.invalidateQueries({ queryKey: ['cloud', appId] });
+        void qc.invalidateQueries({ queryKey: ['cloud-console', appId] });
       }
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -78,8 +80,8 @@ export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId:
       items={confirm.items}
       busy={busy === 'accept' || busy === 'decline' ? busy : null}
       onAnswer={(accept) => void answer(accept)}
-      {...(confirm.acceptLabel ? { acceptLabel: confirm.acceptLabel } : {})}
-      {...(confirm.declineLabel ? { declineLabel: confirm.declineLabel } : {})}
+      {...(confirm.acceptLabel ? { acceptLabel: confirm.acceptLabel } : confirm.kind === 'storage' ? { acceptLabel: '确认开通' } : {})}
+      {...(confirm.declineLabel ? { declineLabel: confirm.declineLabel } : confirm.kind === 'storage' ? { declineLabel: '暂不开通' } : {})}
     />
   );
 }
@@ -112,7 +114,7 @@ export function ConfirmView({
         <ul>
           {items.map((item, i) => (
             <li key={item}>
-              <Icon name={kind === 'continue' ? (i === 0 ? 'history' : 'check') : (ITEM_ICONS[i] ?? 'check')} />
+              <Icon name={kind === 'continue' ? (i === 0 ? 'history' : 'check') : kind === 'storage' ? (STORAGE_ITEM_ICONS[i] ?? 'check') : (ITEM_ICONS[i] ?? 'check')} />
               <span>{item}</span>
             </li>
           ))}

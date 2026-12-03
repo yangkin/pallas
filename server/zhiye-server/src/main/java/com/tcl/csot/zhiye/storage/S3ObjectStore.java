@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-/** S3 兼容对象存储（OSS / COS / MinIO）。本期只做了编译验证。 */
+/** S3 兼容对象存储（OSS / COS / MinIO / Ceph）；真实上传下载由 IndependentStorageTest 按环境凭证复验。 */
 public class S3ObjectStore implements ObjectStore {
     private final S3Client s3;
     private final String bucket;

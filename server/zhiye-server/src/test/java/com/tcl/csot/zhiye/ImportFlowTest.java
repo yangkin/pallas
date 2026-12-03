@@ -81,6 +81,21 @@ class ImportFlowTest extends IntegrationTest {
     }
 
     @Test
+    void persistentUploadImportEnablesIndependentStorageBeforeVerification() {
+        Client c = client();
+        String html = "<!doctype html><html><body><input type='file'><script>const form=new FormData();form.append('file',file);fetch('/api/upload',{method:'POST',body:form})</script></body></html>";
+        JsonNode manifest = c.ok(c.upload("/api/imports/upload", "upload.html", "text/html", html.getBytes(StandardCharsets.UTF_8), Map.of()));
+        JsonNode result = c.ok(c.post("/api/imports", Map.of("uploadId", manifest.path("uploadId").asText(), "name", "附件应用")));
+        JsonNode done = c.waitTask(result.path("task").path("id").asText());
+        assertThat(done.path("status").asText()).as(done.toString()).isEqualTo("SUCCEEDED");
+        JsonNode status = c.ok(c.get("/api/apps/" + result.path("app").path("id").asText() + "/cloud"));
+        assertThat(status.path("storageEnabled").asBoolean()).isTrue();
+        assertThat(status.path("cloudEnabled").asBoolean()).isFalse();
+        String events = c.events(done.path("id").asText(), 0, Map.of()).toString();
+        assertThat(events).contains("独立对象存储");
+    }
+
+    @Test
     void folderZipImport() throws Exception {
         Client c = client();
         byte[] data = zip(Map.of("HTML项目/index.html", GARDEN, "HTML项目/about.html", "<p>关于</p>"));

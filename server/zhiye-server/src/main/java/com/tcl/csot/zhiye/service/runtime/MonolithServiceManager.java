@@ -45,7 +45,8 @@ public class MonolithServiceManager {
     private static final Pattern ENV_KEY_RE = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
     private static final Set<String> RESERVED_ENV = Set.of(
             "PORT", "SERVER_PORT", "HOST", "DATA_DIR", "STATIC_DIR",
-            "ZHIYE_CONNECTOR_API", "ZHIYE_CONNECTOR_TOKEN", "ZHIYE_FEISHU_BOT_ID");
+            "ZHIYE_CONNECTOR_API", "ZHIYE_CONNECTOR_TOKEN", "ZHIYE_FEISHU_BOT_ID",
+            "ZHIYE_STORAGE_API", "ZHIYE_STORAGE_TOKEN");
 
     public record ServiceRow(
             String appId, String runtime, String framework, String frontendDir, String backendDir,
@@ -88,6 +89,8 @@ public class MonolithServiceManager {
     private DeployLogBroadcaster deployLogBroadcaster;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService enterpriseConnectors;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.util.ServerPort serverPort;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -496,10 +499,7 @@ public class MonolithServiceManager {
         if (targetVid != null && Objects.equals(targetVid, cur.previewVersionId())
                 && cur.previewEndpointUrl() != null && !cur.previewEndpointUrl().isBlank()
                 && provider.isRunning(prevAppId, prevSlug)) {
-            if (!"running".equals(cur.previewStatus())) {
-                jdbc.sql("update app_service set preview_status = 'running', last_access_at = now() where app_id = ?")
-                        .param(appId).update();
-            }
+            markPreviewRunningLocked(app, cur, cur.previewEndpointUrl());
             return cur.previewEndpointUrl();
         }
 
@@ -599,9 +599,24 @@ public class MonolithServiceManager {
 
     private void markPreviewRunningLocked(AppRow app, ServiceRow s, String endpoint) {
         boolean hasLive = hasActiveLiveSlot(app, s);
+        boolean liveActuallyReady = false;
         if (hasLive) {
-            jdbc.sql("update app_service set preview_status = 'running', preview_endpoint_url = ?, last_access_at = now(), updated_at = now() where app_id = ?")
-                    .params(endpoint, app.id()).update();
+            try {
+                liveActuallyReady = provider.workloadState(app.id(), app.slug()) == ServiceRuntimeProvider.WorkloadState.RUNNING;
+            } catch (Exception e) {
+                log.debug("校正预览状态时读取正式实例就绪状态失败 app={}: {}", app.id(), e.getMessage());
+            }
+        }
+        if (hasLive) {
+            if (liveActuallyReady) {
+                // 历史预览失败可能把全局 status / last_error 污染为 failed；线上实例实际健康时一并校正
+                jdbc.sql("update app_service set status = 'running', preview_status = 'running', preview_endpoint_url = ?, "
+                                + "endpoint_url = coalesce(endpoint_url, ?), last_error = null, last_access_at = now(), updated_at = now() where app_id = ?")
+                        .params(endpoint, resolveLiveEndpoint(s, app.slug()), app.id()).update();
+            } else {
+                jdbc.sql("update app_service set preview_status = 'running', preview_endpoint_url = ?, last_access_at = now(), updated_at = now() where app_id = ?")
+                        .params(endpoint, app.id()).update();
+            }
         } else {
             jdbc.sql("update app_service set status = 'running', preview_status = 'running', preview_endpoint_url = ?, "
                             + "last_started_at = now(), last_access_at = now(), last_error = null, updated_at = now() where app_id = ?")
@@ -1682,6 +1697,11 @@ public class MonolithServiceManager {
                 env.put("ZHIYE_FEISHU_BOT_ID", defaultBotId);
             }
         }
+        if (appStorage != null && appStorage.isOn(app.id())) {
+            String apiBase = resolveInternalConnectorApiBase().replaceFirst("/internal/app-connectors$", "");
+            env.put("ZHIYE_STORAGE_API", apiBase + "/cloud/" + app.id());
+            env.put("ZHIYE_STORAGE_TOKEN", appStorage.serviceToken(app.id()));
+        }
 
         Path customDf = sourceDir.resolve("Dockerfile");
         String dockerfile = Files.isRegularFile(customDf)
@@ -1720,6 +1740,10 @@ public class MonolithServiceManager {
             if (!botId.isBlank()) {
                 list.add(Map.of("key", "ZHIYE_FEISHU_BOT_ID", "desc", "默认飞书群机器人连接器 ID（已绑定目标群，免配群 ID）"));
             }
+        }
+        if (appStorage != null && appStorage.isOn(app.id())) {
+            list.add(Map.of("key", "ZHIYE_STORAGE_API", "desc", "当前应用专属对象存储回调接口"));
+            list.add(Map.of("key", "ZHIYE_STORAGE_TOKEN", "desc", "对象存储受控调用令牌（不暴露 S3 密钥）"));
         }
         return list;
     }

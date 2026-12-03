@@ -54,6 +54,16 @@ class ImportInspectorTest {
     }
 
     @Test
+    void persistentUploadWarningNamesFilesWithoutMisclassifyingLocalFileReads() throws Exception {
+        var r = ImportInspector.inspectZip(zip(m(
+                "app/index.html", "<input type=file><script>new FileReader().readAsArrayBuffer(file)</script>",
+                "app/server.ts", "import multer from 'multer'; const upload = multer({ dest: 'uploads/' })")), LIMITS);
+        assertThat(codes(r)).contains("persistent-upload");
+        assertThat(r.warnings().stream().filter(w -> w.code().equals("persistent-upload")).findFirst().orElseThrow().detail())
+                .contains("server.ts").doesNotContain("index.html");
+    }
+
+    @Test
     void singleHtmlInZip() throws Exception {
         assertThat(ImportInspector.inspectZip(zip(m("index.html", "<h1>x</h1>", "style.css", "h1{}")), LIMITS).framework()).isEqualTo("HTML");
     }

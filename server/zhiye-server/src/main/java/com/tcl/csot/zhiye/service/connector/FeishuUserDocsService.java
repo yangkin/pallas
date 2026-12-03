@@ -233,14 +233,18 @@ public class FeishuUserDocsService {
             throw ApiException.validation("该多维表格暂无可用数据表");
         }
 
+        boolean useBaseV3 = FeishuBaseV3Support.supportsRecordRead(tok.grantedScopes());
         ApiCallResult recRes = callWithRefresh(ws, tok, t -> getJson(
-                t.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + selectedTableId + "/records?page_size=30",
+                t.apiBase() + (useBaseV3
+                        ? FeishuBaseV3Support.recordListPath(appToken, selectedTableId, 30, 0)
+                        : "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + selectedTableId + "/records?page_size=30"),
                 t.accessToken()));
         if (!recRes.ok()) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "FEISHU_BITABLE_READ_FAILED",
-                    "读取多维表格记录失败：" + extractErr(recRes));
+                    "读取多维表格记录失败：" + extractErr(recRes)
+                            + "（请确认应用已开通 base:record:read、base:record:retrieve 或旧版 bitable:app:readonly，并已重新授权）");
         }
-        JsonNode data = recRes.parsed().path("data");
+        JsonNode data = useBaseV3 ? FeishuBaseV3Support.normalizeRecordData(recRes.parsed(), 0) : recRes.parsed().path("data");
         JsonNode items = data.path("items");
         int total = data.path("total").asInt(items.isArray() ? items.size() : 0);
         LinkedHashSet<String> fieldNames = new LinkedHashSet<>();

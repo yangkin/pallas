@@ -228,6 +228,42 @@ public final class Prompts {
         return sb.toString();
     }
 
+    public static String storageGuidance(boolean enabled, boolean service) {
+        StringBuilder sb = new StringBuilder("\n## 独立文件存储（与云数据库无关）\n");
+        if (!enabled) {
+            sb.append("- 如果需求需要长期保存用户上传的文件，请先调用 `request_confirm`（`kind: \"storage\"`）请用户开通；不要因此创建 `cloud/schema.sql` 或申请云数据库。用户拒绝后仍可做纯本地上传预览，但要明确文件不会持久保存。\n");
+            return sb.toString();
+        }
+        if (service) {
+            sb.append("- 当前应用已开通文件存储。后端需要持久化上传时使用平台注入的 `ZHIYE_STORAGE_API` / `ZHIYE_STORAGE_TOKEN`，通过 `/storage/upload`（multipart）和 `/storage` 上传下载；禁止把 S3 密钥写入源码。\n");
+        } else {
+            sb.append("- 当前应用已开通文件存储。需要持久化上传时使用 `window.zhiye.storage.uploadFile(file, path)`、`upload(path, blob)`、`download(path)`、`list()`、`remove(path)`；不需要启用云数据库。\n");
+        }
+        return sb.toString();
+    }
+
+    public static String adaptImportedUploads(List<String> paths, boolean service) {
+        StringBuilder sb = new StringBuilder("导入体检发现项目包含需要持久化保存的上传逻辑。平台已为这个应用单独启用对象存储，不创建云数据库。涉及文件：\n");
+        for (String path : paths) sb.append("- `").append(path).append("`\n");
+        sb.append("\n请保持现有业务交互不变，只把需要长期保存的上传、读取和下载接到平台对象存储。纯浏览器里的 FileReader、Excel 解析、本地图片预览不属于持久化上传，不要修改。\n");
+        if (service) {
+            sb.append("""
+                    - 这是后端/全栈服务：使用平台注入的 `ZHIYE_STORAGE_API` 和 `ZHIYE_STORAGE_TOKEN`，不要写死地址或令牌。
+                    - 上传：向 `${ZHIYE_STORAGE_API}/storage/upload?path=<编码后的路径>` 发 multipart POST，字段名 `file`，请求头 `Authorization: Bearer ${ZHIYE_STORAGE_TOKEN}`。
+                    - 下载/列举/删除：同地址下 `/storage?path=...`（GET/DELETE）和 `/storage`（GET）。返回值中的 `path`、`url`、`size` 可交给原接口调用方。
+                    - 严禁把 S3 AccessKey/Secret 写进代码或注入前端；不要再把业务上传文件写到本地磁盘或 `/data`。
+                    """);
+        } else {
+            sb.append("""
+                    - 页面使用平台已注入的 `window.zhiye.storage`：上传 `uploadFile(file, path)` 或 `upload(path, blob)`；列举 `list()`；下载 `download(path)` 返回可用于 img/a 的 Blob URL；删除 `remove(path)`。
+                    - 上传结果包含 `path`、`url`、`size`、`contentType`。请保留原页面的成功/失败反馈和文件格式校验。
+                    - 旧写法 `window.zhiye.cloud.storage` 也可使用，但不需要启用云数据库。
+                    """);
+        }
+        sb.append("完成后调用 `verify_app` 验证；能实测上传接口时必须实测，不得只做语法检查或声称已经适配。\n");
+        return sb.toString();
+    }
+
     /** 到了步数检查点、用户选择继续：同一个 agent 会话接着做 */
     static String keepGoing(String extra) {
         String e = extra == null ? "" : extra.trim();

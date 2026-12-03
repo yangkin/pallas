@@ -66,9 +66,10 @@ function footerText(m: ImportManifest, selectedKey: string) {
           : c?.kind === 'vite'
             ? '安装依赖、构建并部署'
             : '保存文件并部署';
+  const hasPersistentUpload = selectedKey === primaryKey(m) && (m.warnings ?? []).some((w) => w.code === 'persistent-upload');
   return c?.kind === 'skill'
     ? `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}，完成后进入技能工作台，可在「技能」菜单复用或发布到 SkillHub。`
-    : `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}，完成后进入应用工作台。${risks ? `体检发现 ${risks} 项风险，部署后部分功能可能不可用。` : ''}`;
+    : `确认后会${what}${c && c.dir ? ` ${dirLabel(c.dir)}` : ''}${hasPersistentUpload ? '，并自动开通独立文件存储（不建云数据库）适配上传逻辑' : ''}，完成后进入应用工作台。${risks ? `体检发现 ${risks} 项风险，部署后部分功能可能不可用。` : ''}`;
 }
 
 function ImportReport({
@@ -513,7 +514,9 @@ function Dialog() {
                       ? '正在提交…'
                       : chosen(manifest, selectedKey)?.kind === 'skill'
                         ? '导入技能包'
-                        : '导入并部署'}{' '}
+                        : manifest.warnings?.some((warning) => warning.code === 'persistent-upload')
+                          ? '导入并适配上传'
+                          : '导入并部署'}{' '}
                     <span>↗</span>
                   </button>
                 </div>

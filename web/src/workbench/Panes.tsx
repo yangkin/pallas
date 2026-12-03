@@ -399,29 +399,68 @@ export function CloudPane({ appId }: { appId: string }) {
   const status = useQuery({ queryKey: ['cloud', appId], queryFn: () => api.cloudStatus(appId), enabled: !!appId });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const enabled = status.data?.enabled ?? false;
+  const cloudEnabled = status.data?.cloudEnabled ?? status.data?.enabled ?? false;
+  const storageEnabled = status.data?.storageEnabled ?? status.data?.enabled ?? false;
+  const enabled = cloudEnabled || storageEnabled;
 
-  const act = async (enable: boolean) => {
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: ['cloud', appId] });
+    await qc.invalidateQueries({ queryKey: ['cloud-console', appId], exact: true });
+    void qc.invalidateQueries({ queryKey: ['apps'] });
+  };
+
+  const disableCloud = async () => {
     setBusy(true);
     setErr('');
     try {
-      if (enable) {
-        await api.cloudEnable(appId);
-        toast('云服务已启用，预览页里就能读写数据了。');
-        await qc.invalidateQueries({ queryKey: ['cloud', appId] });
-        void qc.invalidateQueries({ queryKey: ['apps'] });
-      } else {
-        await api.cloudDisable(appId);
-        toast('已关闭，数据仍保留，重新启用就能继续用。');
-        await qc.invalidateQueries({ queryKey: ['cloud', appId] });
-        void qc.invalidateQueries({ queryKey: ['apps'] });
-      }
+      await api.cloudDisable(appId);
+      toast('云数据库已关闭，数据仍保留。');
+      await refresh();
     } catch (e) {
       setErr(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
+
+  const enableStorage = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      await api.storageEnable(appId);
+      toast('独立文件存储已开通，现在可以直接上传管理文件。');
+      await refresh();
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disableStorage = async () => {
+    const ok = await confirmDialog({
+      title: '关闭文件存储？',
+      message: '关闭后，应用上传与下载文件将暂停；已保存的文件会完整保留，重新开启即可继续使用。',
+      confirmLabel: '关闭文件存储',
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await qc.cancelQueries({ queryKey: ['cloud-console', appId, 'files'] });
+      await api.storageDisable(appId);
+      qc.removeQueries({ queryKey: ['cloud-console', appId, 'files'] });
+      toast('文件存储已关闭，已有文件仍保留。');
+      await refresh();
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const enableCloud = () => useChat.getState().setCloudAsk(true);
 
   if (status.isLoading && !status.data)
     return (
@@ -452,24 +491,29 @@ export function CloudPane({ appId }: { appId: string }) {
         <div className="studio-pane-title">
           <Icon name="cloud" />
           <span>云服务</span>
-          <small>已启用 · 数据控制台</small>
+          <small>
+            {cloudEnabled && storageEnabled
+              ? '数据库 · 文件存储已启用'
+              : storageEnabled
+                ? '仅文件存储已启用'
+                : '仅云数据库已启用'}
+          </small>
         </div>
-        {err ? (
-          <p className="inline-error" role="alert">
-            {err}
-          </p>
-        ) : null}
+        {err ? <p className="inline-error" role="alert">{err}</p> : null}
         <CloudConsole
           appId={appId}
           disabling={busy}
+          onEnableCloud={enableCloud}
+          onEnableStorage={() => void enableStorage()}
+          onDisableStorage={() => void disableStorage()}
           onDisable={async () => {
             const ok = await confirmDialog({
-              title: '关闭云服务？',
-              message: '关闭后，应用里读写数据的功能会报错，员工登录等云服务能力也会停用。\n数据表和数据都会保留，之后重新启用就能接着用。',
-              confirmLabel: '关闭云服务',
+              title: '关闭云数据库？',
+              message: '关闭后，应用里的数据库读写会停用；数据表和数据都会保留。独立文件存储不受影响。',
+              confirmLabel: '关闭云数据库',
               danger: true,
             });
-            if (ok) void act(false);
+            if (ok) void disableCloud();
           }}
         />
       </>
@@ -480,49 +524,48 @@ export function CloudPane({ appId }: { appId: string }) {
       <div className="studio-pane-title">
         <Icon name="cloud" />
         <span>云服务</span>
-        <small>未启用</small>
+        <small>按需单独开通</small>
       </div>
       <div className="studio-cloud">
         <div className="studio-cloud-orb">
           <Icon name="cloud" />
         </div>
-        <h2>让这个应用真正存数据</h2>
-        <p>
-          点下面的按钮，对话框上方会弹出确认卡；确认后立即启用，AI 接着按这个应用的数据设计表结构和数据权限。预览和发布后的站点都能直接读写自己独立的一份数据，不需要自己部署服务端。
-        </p>
-        <div className="studio-cloud-grid">
-          <article>
-            <Icon name="grid" />
-            <h3>数据库</h3>
-            <p>每个应用一份独立的表空间，支持增删改查、筛选、统计，带数据控制台和 Excel 导入导出。</p>
+        <h2>按需开通云能力</h2>
+        <p>只开通这个应用实际需要的能力，互不绑定：仅上传保存文件时可单独开通对象存储，无需创建云数据库。</p>
+        <div className="studio-cloud-grid is-two">
+          <article className="studio-cloud-card">
+            <div className="studio-cloud-card-top">
+              <span className="studio-cloud-card-ico is-storage">
+                <Icon name="folder" />
+              </span>
+              <span className="studio-cloud-tag is-rec">轻量即开</span>
+            </div>
+            <h3>独立文件存储</h3>
+            <p>按应用隔离保存图片、文档和附件到对象存储，支持上传、下载、列举与删除；页面自动注入 <code>window.zhiye.storage</code>。</p>
+            <div className="studio-cloud-card-foot">
+              <button type="button" className="primary-button" disabled={busy} onClick={() => void enableStorage()}>
+                <Icon name="folder" /> {busy ? '正在开通…' : '立即开通文件存储'}
+              </button>
+            </div>
           </article>
-          <article>
-            <Icon name="folder" />
-            <h3>文件存储</h3>
-            <p>上传的图片、附件和导出文件集中存放，可以读取或下载。</p>
-          </article>
-          <article>
-            <Icon name="lock" />
-            <h3>员工登录与权限</h3>
-            <p>可选用公司账号登录；每张表可设「只看自己的」「管理员审批」等权限，由平台执行。</p>
+          <article className="studio-cloud-card">
+            <div className="studio-cloud-card-top">
+              <span className="studio-cloud-card-ico is-db">
+                <Icon name="database" />
+              </span>
+              <span className="studio-cloud-tag">数据表 · 权限</span>
+            </div>
+            <h3>共享云数据库</h3>
+            <p>为应用分配独立 PostgreSQL 表空间与行级权限，支持员工登录与 Deno 云函数；由 AI 按功能自动设计表结构。</p>
+            <div className="studio-cloud-card-foot">
+              <button type="button" className="subtle-button" disabled={busy} onClick={enableCloud}>
+                <Icon name="cloud" /> 让 AI 设计表结构并开通
+              </button>
+            </div>
           </article>
         </div>
-        {err ? (
-          <p className="inline-error" role="alert">
-            {err}
-          </p>
-        ) : null}
-        <button
-          className="primary-button"
-          disabled={status.isLoading}
-          onClick={() => {
-            // 先在对话框上方确认，确认后启用并让 AI 按当前应用设计表结构
-            useChat.getState().setCloudAsk(true);
-          }}
-        >
-          <Icon name="cloud" />
-          让 AI 设计表结构并启用
-        </button>
+        {err ? <p className="inline-error" role="alert">{err}</p> : null}
+        <small>已配置的数据源与飞书多维表格可独立使用，无需开通以上任意能力。</small>
       </div>
     </>
   );

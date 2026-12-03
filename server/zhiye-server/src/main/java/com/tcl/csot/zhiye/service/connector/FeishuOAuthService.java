@@ -63,7 +63,6 @@ public class FeishuOAuthService {
     private final HttpClient http;
 
     private final ConcurrentHashMap<String, Object> wsLocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, DeviceFlowSession> pendingFlows = new ConcurrentHashMap<>();
 
     public FeishuOAuthService(JdbcTemplate jdbc, ServiceCrypto secrets, FeishuOAuthProperties props) {
         this.jdbc = jdbc;
@@ -156,12 +155,18 @@ public class FeishuOAuthService {
         if (!blank(row.feishuOpenId)) out.put("openId", row.feishuOpenId);
         if (!blank(row.feishuAvatar)) out.put("avatar", row.feishuAvatar);
         if (!blank(scopes)) out.put("grantedScopes", scopes);
-        out.put("canWriteBitable", hasScope(scopes, "bitable:app"));
-        out.put("canReadBitable", hasScope(scopes, "bitable:app") || hasScope(scopes, "bitable:app:readonly"));
-        out.put("canReadWiki", hasScope(scopes, "wiki:wiki:readonly") || hasScope(scopes, "wiki:wiki"));
-        out.put("canReadDocx", hasScope(scopes, "docx:document") || hasScope(scopes, "docx:document:readonly") || hasScope(scopes, "docs:doc:readonly") || hasScope(scopes, "docs:doc"));
-        out.put("canReadSheets", hasScope(scopes, "sheets:spreadsheet:readonly") || hasScope(scopes, "sheets:spreadsheet"));
-        out.put("canSearchDrive", hasScope(scopes, "drive:drive.search:readonly") || hasScope(scopes, "drive:drive:readonly") || hasScope(scopes, "drive:drive"));
+        out.put("canWriteBitable", hasAnyScope(scopes,
+                "bitable:app", "base:record:create", "base:record:update", "base:record:delete"));
+        out.put("canReadBitable", hasAnyScope(scopes,
+                "bitable:app", "bitable:app:readonly", "base:record:read", "base:record:retrieve"));
+        out.put("canReadWiki", hasAnyScope(scopes,
+                "wiki:wiki", "wiki:wiki:readonly", "wiki:node:read", "wiki:node:retrieve"));
+        out.put("canReadDocx", hasAnyScope(scopes,
+                "docx:document", "docx:document:readonly", "docs:doc", "docs:doc:readonly", "docs:document.content:read"));
+        out.put("canReadSheets", hasAnyScope(scopes,
+                "sheets:spreadsheet", "sheets:spreadsheet:readonly", "sheets:spreadsheet:read"));
+        out.put("canSearchDrive", hasAnyScope(scopes,
+                "drive:drive", "drive:drive:readonly", "drive:drive.search:readonly", "search:docs:read"));
         if (row.accessExpiresAt != null) out.put("accessExpiresAt", row.accessExpiresAt.toString());
         if (row.refreshExpiresAt != null) out.put("refreshExpiresAt", row.refreshExpiresAt.toString());
         if (!blank(row.lastError)) out.put("lastError", row.lastError);
@@ -181,7 +186,8 @@ public class FeishuOAuthService {
         if (ws == null || ws.isBlank()) return false;
         OAuthRow row = loadRow(ws);
         if (row == null || !isWorkspaceAuthorized(ws)) return false;
-        return hasScope(row.grantedScopes, "bitable:app");
+        return hasAnyScope(row.grantedScopes,
+                "bitable:app", "base:record:create", "base:record:update", "base:record:delete");
     }
 
     /** 供「应用身份」复用工作区已保存的星Claw/自建飞书应用凭证（仅服务端解密，永不暴露给前端）。 */
@@ -266,7 +272,7 @@ public class FeishuOAuthService {
                 flowId, ws, brand, appId, appSecret, apiBase, accountsBase,
                 authResp.deviceCode, authResp.userCode, authResp.verificationUrl,
                 chosen.scopes, authResp.interval, expiresAt);
-        pendingFlows.put(flowId, session);
+        saveFlow(session);
 
         List<String> requestedScopeList = Arrays.stream(chosen.scopes.split("\\s+"))
                 .filter(s -> !s.isBlank() && !"offline_access".equals(s))
@@ -296,12 +302,12 @@ public class FeishuOAuthService {
         if (flowId == null || flowId.isBlank()) throw badReq("FLOW_ID_REQUIRED", "缺少授权会话 ID");
         pruneExpiredFlows();
 
-        DeviceFlowSession session = pendingFlows.get(flowId);
+        DeviceFlowSession session = loadFlow(flowId, ws);
         if (session == null || !ws.equals(session.workspaceId)) {
             return Map.of("status", "expired", "message", "授权会话不存在或已过期，请重新获取授权链接");
         }
         if (Instant.now().isAfter(session.expiresAt)) {
-            pendingFlows.remove(flowId);
+            deleteFlow(flowId);
             return Map.of("status", "expired", "message", "授权链接已过期，请重新获取授权链接");
         }
 
@@ -346,7 +352,7 @@ public class FeishuOAuthService {
             long refreshExpiresIn = tok.has("refresh_token_expires_in")
                     ? tok.path("refresh_token_expires_in").asLong(604800L)
                     : tok.path("refresh_expires_in").asLong(604800L);
-            String grantedScopes = firstNonBlank(tok.path("scope").asText(""), session.requestedScope);
+            String grantedScopes = tok.path("scope").asText("").trim();
 
             UserInfo user = fetchUserInfo(session.apiBase, accessToken);
             Instant now = Instant.now();
@@ -354,7 +360,7 @@ public class FeishuOAuthService {
             Instant refreshExp = refreshToken.isBlank() ? null : now.plusSeconds(Math.max(300, refreshExpiresIn));
 
             saveAuthorizedTokens(session, user, grantedScopes, accessToken, refreshToken, accessExp, refreshExp);
-            pendingFlows.remove(flowId);
+            deleteFlow(flowId);
 
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("status", "authorized");
@@ -379,6 +385,7 @@ public class FeishuOAuthService {
             }
             case "slow_down" -> {
                 session.intervalSeconds = Math.min(30, session.intervalSeconds + 5);
+                jdbc.update("UPDATE workspace_feishu_oauth_flow SET interval_seconds = ? WHERE flow_id = ?", session.intervalSeconds, session.flowId);
                 return Map.of(
                         "status", "pending",
                         "slowDown", true,
@@ -386,15 +393,15 @@ public class FeishuOAuthService {
                         "message", "等待你在飞书页面点击「同意授权」");
             }
             case "access_denied" -> {
-                pendingFlows.remove(session.flowId);
+                deleteFlow(session.flowId);
                 return Map.of("status", "denied", "message", "你已取消飞书授权，如需使用可重新发起");
             }
             case "expired_token", "invalid_grant" -> {
-                pendingFlows.remove(session.flowId);
+                deleteFlow(session.flowId);
                 return Map.of("status", "expired", "message", "授权链接已过期，请重新获取授权链接");
             }
             default -> {
-                pendingFlows.remove(session.flowId);
+                deleteFlow(session.flowId);
                 String detail = desc.isBlank() ? oauthErr : (oauthErr + "：" + desc);
                 return Map.of("status", "error", "message", "飞书授权未完成：" + detail);
             }
@@ -405,7 +412,7 @@ public class FeishuOAuthService {
 
     public void disconnect(String ws, boolean clearApp) {
         if (ws == null || ws.isBlank()) return;
-        pendingFlows.values().removeIf(s -> ws.equals(s.workspaceId));
+        jdbc.update("DELETE FROM workspace_feishu_oauth_flow WHERE workspace_id = ?", ws);
         if (clearApp) {
             jdbc.update("DELETE FROM workspace_feishu_oauth WHERE workspace_id = ?", ws);
             return;
@@ -942,14 +949,55 @@ public class FeishuOAuthService {
         return false;
     }
 
+    private static boolean hasAnyScope(String granted, String... targets) {
+        for (String target : targets) {
+            if (hasScope(granted, target)) return true;
+        }
+        return false;
+    }
+
     private String decryptOrNull(String enc) {
         if (blank(enc)) return null;
         try { return secrets.decrypt(enc); } catch (Exception e) { return null; }
     }
 
+    private void saveFlow(DeviceFlowSession s) {
+        jdbc.update("""
+                INSERT INTO workspace_feishu_oauth_flow
+                  (flow_id, workspace_id, brand, app_id, device_code, user_code, verification_url,
+                   requested_scope, api_base, accounts_base, interval_seconds, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (flow_id) DO UPDATE SET
+                  interval_seconds = EXCLUDED.interval_seconds, expires_at = EXCLUDED.expires_at
+                """, s.flowId, s.workspaceId, s.brand, s.appId, s.deviceCode, s.userCode, s.verificationUrl,
+                s.requestedScope, s.apiBase, s.accountsBase, s.intervalSeconds, Timestamp.from(s.expiresAt));
+    }
+
+    private DeviceFlowSession loadFlow(String flowId, String ws) {
+        OAuthRow app = loadRow(ws);
+        if (app == null) return null;
+        String appSecret = decryptOrNull(app.appSecretEnc);
+        if (blank(appSecret)) return null;
+        List<DeviceFlowSession> rows = jdbc.query("""
+                SELECT * FROM workspace_feishu_oauth_flow WHERE flow_id = ? AND workspace_id = ?
+                """, (rs, i) -> {
+            String appId = rs.getString("app_id");
+            if (!appId.equals(app.appId)) return null;
+            return new DeviceFlowSession(
+                    rs.getString("flow_id"), rs.getString("workspace_id"), rs.getString("brand"), appId, appSecret,
+                    rs.getString("api_base"), rs.getString("accounts_base"), rs.getString("device_code"),
+                    rs.getString("user_code"), rs.getString("verification_url"), rs.getString("requested_scope"),
+                    rs.getInt("interval_seconds"), rs.getTimestamp("expires_at").toInstant());
+        }, flowId, ws);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private void deleteFlow(String flowId) {
+        jdbc.update("DELETE FROM workspace_feishu_oauth_flow WHERE flow_id = ?", flowId);
+    }
+
     private void pruneExpiredFlows() {
-        Instant now = Instant.now();
-        pendingFlows.values().removeIf(s -> now.isAfter(s.expiresAt.plusSeconds(60)));
+        jdbc.update("DELETE FROM workspace_feishu_oauth_flow WHERE expires_at < NOW() - INTERVAL '60 seconds'");
     }
 
     private static String randomFlowId() {

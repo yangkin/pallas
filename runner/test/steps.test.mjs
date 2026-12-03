@@ -49,6 +49,7 @@ test('request_confirm 工具：等待用户选择、接受/拒绝/超时/停止'
   createConfirmExtension({ emit: (e) => events.push(e), waiters, onAccepted: () => '用法：db.insert', timeoutMs: 80 })({ registerTool: (t) => { tool = t } })
   assert.equal(tool.name, 'request_confirm')
   assert.equal(toolSummary(ws, 'request_confirm', { kind: 'cloud' }), '启用 Pallas 云服务')
+  assert.equal(toolSummary(ws, 'request_confirm', { kind: 'storage' }), '开通独立文件存储')
   assert.equal(checkToolCall('request_confirm', { kind: 'cloud' }, { cwd: ws }), null)
 
   const p1 = tool.execute('call-1', { kind: 'cloud', reason: '工单要多人共用' })

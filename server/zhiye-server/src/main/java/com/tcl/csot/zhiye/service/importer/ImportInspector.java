@@ -55,8 +55,12 @@ public final class ImportInspector {
         if (s.isEmpty()) throw invalid("文件是空的，请选择一个有内容的 HTML 文件");
         if (!s.toLowerCase().matches("(?s).*<(html|body|head|div|h1|p|main|script|!doctype)[\\s>].*"))
             throw invalid("这不是有效的 HTML 文件，请检查文件内容");
+        List<ProjectAnalyzer.Warning> warnings = UploadStorageInspector.matches("index.html", s)
+                ? List.of(new ProjectAnalyzer.Warning("info", "persistent-upload", "检测到持久化上传功能",
+                        "导入时将启用独立对象存储并适配上传/下载逻辑，不创建云数据库。涉及：index.html"))
+                : List.of();
         return new Result("HTML", true, null, "static", 1, data.length, List.of(new FileInfo("index.html", data.length)), "",
-                List.of(new ProjectAnalyzer.Candidate("", "static", "HTML", "根目录 · HTML", false)), List.of());
+                List.of(new ProjectAnalyzer.Candidate("", "static", "HTML", "根目录 · HTML", false)), warnings);
     }
 
     /** 单文件 Python / Node.js 脚本导入预检（支持无页面脚本在线运行；若包含 HTTP 监听代码则同时提供服务托管候选）。 */
@@ -123,8 +127,22 @@ public final class ImportInspector {
             if (e == null || e.usize() > (2 << 20)) return null;
             try { return new String(readEntry(all, e, 2 << 20), StandardCharsets.UTF_8); } catch (Exception ex) { return null; }
         });
+        List<ProjectAnalyzer.Warning> warnings = new ArrayList<>(rep.warnings());
+        List<String> uploadFiles = new ArrayList<>();
+        for (var entry : byPath.entrySet()) {
+            if (entry.getValue().usize() > (1 << 20)) continue;
+            try {
+                if (UploadStorageInspector.matches(entry.getKey(), new String(readEntry(all, entry.getValue(), 1 << 20), StandardCharsets.UTF_8))) {
+                    uploadFiles.add(entry.getKey());
+                }
+            } catch (Exception ignored) {}
+        }
+        if (!uploadFiles.isEmpty()) {
+            warnings.add(new ProjectAnalyzer.Warning("info", "persistent-upload", "检测到持久化上传功能",
+                    "导入时将启用独立对象存储并适配上传/下载逻辑，不创建云数据库。涉及：" + String.join("、", uploadFiles.stream().limit(5).toList())));
+        }
         return new Result(rep.framework(), rep.deployable(), rep.unsupportedReason(), rep.projectKind(), infos.size(), total, infos,
-                rep.rootDir(), rep.candidates(), rep.warnings());
+                rep.rootDir(), rep.candidates(), warnings);
     }
 
     /** 安全解压 ZIP 到目标目录（去掉统一顶层目录、支持 rootDir 子目录、跳过 .git / node_modules / __MACOSX / .DS_Store）。 */

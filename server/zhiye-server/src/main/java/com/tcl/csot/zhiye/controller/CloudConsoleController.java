@@ -1,6 +1,7 @@
 package com.tcl.csot.zhiye.controller;
 
 import com.tcl.csot.zhiye.service.cloud.AccessService;
+import com.tcl.csot.zhiye.service.cloud.AppStorageService;
 import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.cloud.FunctionService;
@@ -36,6 +37,7 @@ public class CloudConsoleController {
     }
 
     private final CloudService cloud;
+    private final AppStorageService storage;
     private final AccessService access;
     private final AppRepository apps;
     private final CurrentPrincipal principal;
@@ -44,8 +46,9 @@ public class CloudConsoleController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.DatabaseQuotaService dbQuota;
 
-    public CloudConsoleController(CloudService cloud, AccessService access, AppRepository apps, CurrentPrincipal principal) {
+    public CloudConsoleController(CloudService cloud, AppStorageService storage, AccessService access, AppRepository apps, CurrentPrincipal principal) {
         this.cloud = cloud;
+        this.storage = storage;
         this.access = access;
         this.apps = apps;
         this.principal = principal;
@@ -57,6 +60,7 @@ public class CloudConsoleController {
     }
 
     private CloudService.Cloud c(String appId) { return cloud.forOwner(principal.workspaceId(), appId); }
+    private CloudService.Cloud sc(String appId) { return storage.forOwner(principal.workspaceId(), appId); }
 
     private CloudPolicy.Who admin(String appId) { return access.previewWho(appId, "admin"); }
 
@@ -76,13 +80,17 @@ public class CloudConsoleController {
     // ---------- 数据控制台 ----------
     @GetMapping("/cloud/console")
     public Map<String, Object> overview(@PathVariable String appId) {
-        var cl = c(appId);
+        app(appId);
+        boolean cloudOn = cloud.isOn(appId);
+        var cl = cloudOn ? c(appId) : null;
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("tables", cloud.tables(appId));
-        m.put("counts", cloud.rowCounts(cl));
+        m.put("tables", cloudOn ? cloud.tables(appId) : List.of());
+        m.put("counts", cloudOn ? cloud.rowCounts(cl) : Map.of());
         m.put("presets", CloudPolicy.presetViews());
         m.put("access", access.get(appId).level());
-        if (dbQuota != null) m.put("dbQuota", dbQuota.cloudAppQuotaView(appId, cl.schema()));
+        m.put("cloudEnabled", cloudOn);
+        m.put("storageEnabled", storage.isOn(appId));
+        if (cloudOn && dbQuota != null) m.put("dbQuota", dbQuota.cloudAppQuotaView(appId, cl.schema()));
         return m;
     }
 
@@ -141,20 +149,27 @@ public class CloudConsoleController {
         return fns.overview(appId);
     }
 
+    @PostMapping(value = "/cloud/console/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> uploadFile(@PathVariable String appId, @RequestPart("file") org.springframework.web.multipart.MultipartFile file) throws Exception {
+        String name = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank() ? "file" : file.getOriginalFilename();
+        String path = "uploads/" + System.currentTimeMillis() + "-" + name;
+        return cloud.putFile(sc(appId), path, file.getBytes(), "/api/apps/" + appId + "/cloud/console/files");
+    }
+
     @GetMapping("/cloud/console/files")
     public Map<String, Object> files(@PathVariable String appId) throws Exception {
-        return Map.of("files", cloud.listFiles(c(appId)));
+        return Map.of("files", cloud.listFiles(sc(appId)));
     }
 
     @DeleteMapping("/cloud/console/files")
     public ResponseEntity<Void> deleteFile(@PathVariable String appId, @RequestParam String path) throws Exception {
-        cloud.deleteFile(c(appId), path);
+        cloud.deleteFile(sc(appId), path);
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/cloud/console/files/download")
     public ResponseEntity<byte[]> download(@PathVariable String appId, @RequestParam String path) throws Exception {
-        var bytes = cloud.readFile(c(appId), path);
+        var bytes = cloud.readFile(sc(appId), path);
         if (bytes.isEmpty()) return ResponseEntity.notFound().build();
         String name = path.substring(path.lastIndexOf('/') + 1);
         return ResponseEntity.ok()

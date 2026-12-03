@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage, type AccessLevel, type CloudRow, type CloudTableInfo, type SiteAccess } from '../api/client';
+import { copyText } from '../lib/format';
 import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
 import { excelDate, parseCsv, parseXlsx, type Sheet } from '../lib/sheet';
@@ -220,28 +221,68 @@ function fmtDbBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 1 : 2)} MB`;
 }
 
-/** 数据控制台（云服务已启用时，对照 WorkBuddy）：左侧分区导航；数据库下分「数据 / 权限」 */
-export function CloudConsole({ appId, onDisable, disabling }: { appId: string; onDisable: () => void; disabling: boolean }) {
+/** 数据控制台（云服务已启用时，对照 WorkBuddy）：左侧分区导航；各能力在各自视图内独立开关 */
+export function CloudConsole({
+  appId,
+  onDisable,
+  disabling,
+  onEnableCloud,
+  onEnableStorage,
+  onDisableStorage,
+}: {
+  appId: string;
+  onDisable: () => void;
+  disabling: boolean;
+  onEnableCloud: () => void;
+  onEnableStorage: () => void;
+  onDisableStorage: () => void;
+}) {
   const [section, setSection] = useState<Section>('db');
   const [dbTab, setDbTab] = useState<'data' | 'policy'>('data');
   const ov = useQuery({ queryKey: consoleKey(appId), queryFn: () => api.consoleOverview(appId) });
   const [table, setTable] = useState<string | null>(null);
   const tables = ov.data?.tables ?? [];
+  const cloudOn = ov.data?.cloudEnabled ?? false;
+  const storageOn = ov.data?.storageEnabled ?? false;
   const dbQuota = ov.data?.dbQuota;
   const current = tables.find((t) => t.name === table) ?? tables[0] ?? null;
+  const initForApp = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ov.data || initForApp.current === appId) return;
+    initForApp.current = appId;
+    setSection(ov.data.cloudEnabled ? 'db' : 'files');
+  }, [appId, ov.data]);
   return (
     <div className="cc cc-layout">
       <nav className="cc-nav" aria-label="云服务">
-        {NAV.map(([v, label, icon]) => (
-          <button key={v} type="button" aria-current={section === v ? 'page' : undefined} className={section === v ? 'active' : ''} onClick={() => setSection(v)}>
-            <Icon name={icon} />
-            {label}
-          </button>
-        ))}
+        {NAV.map(([v, label, icon]) => {
+          const isOn = v === 'db' ? cloudOn : v === 'files' ? storageOn : v === 'functions' ? cloudOn : null;
+          return (
+            <button
+              key={v}
+              type="button"
+              aria-current={section === v ? 'page' : undefined}
+              className={section === v ? 'active' : ''}
+              onClick={() => setSection(v)}
+            >
+              <Icon name={icon} />
+              <span className="cc-nav-label">{label}</span>
+              {isOn !== null ? (
+                <i
+                  className={`cc-nav-dot ${isOn ? 'is-on' : ''}`}
+                  title={isOn ? '已启用' : '未开通'}
+                  aria-label={isOn ? '已启用' : '未开通'}
+                />
+              ) : null}
+            </button>
+          );
+        })}
         <span className="cc-spacer" />
-        <button type="button" className="cc-link" disabled={disabling} onClick={onDisable}>
-          {disabling ? '正在关闭…' : '关闭云服务'}
-        </button>
+        {cloudOn ? (
+          <button type="button" className="cc-link" disabled={disabling} onClick={onDisable}>
+            {disabling ? '正在关闭…' : '关闭云数据库'}
+          </button>
+        ) : null}
       </nav>
       <section className="cc-main">
         {ov.isLoading ? (
@@ -249,73 +290,106 @@ export function CloudConsole({ appId, onDisable, disabling }: { appId: string; o
         ) : ov.error ? (
           <ErrorState message={errorMessage(ov.error)} onRetry={() => ov.refetch()} />
         ) : section === 'db' ? (
-          <>
-            <div className="cc-subtabs" role="tablist" aria-label="数据库">
-              {([['data', '数据'], ['policy', '权限']] as const).map(([v, label]) => (
-                <button key={v} type="button" role="tab" aria-selected={dbTab === v} className={dbTab === v ? 'active' : ''} onClick={() => setDbTab(v)}>
-                  {label}
-                </button>
-              ))}
-              {dbQuota ? (
-                <div className={`cc-db-quota is-${dbQuota.status}`} title={`单表上限 ${dbQuota.maxRowsPerTable.toLocaleString()} 行，单条记录上限 ${Math.round(dbQuota.maxRowBytes / 1024)} KB`}>
-                  <span className="cc-db-quota-text">
-                    容量 {fmtDbBytes(dbQuota.usedBytes)} / {dbQuota.quotaMb} MB
-                  </span>
-                  <span className="cc-db-quota-track" aria-hidden="true">
-                    <i style={{ width: `${Math.min(100, Math.max(dbQuota.usedBytes > 0 ? 2 : 0, dbQuota.usagePercent))}%` }} />
-                  </span>
-                  <span className="cc-db-quota-meta">
-                    单表上限 {dbQuota.maxRowsPerTable.toLocaleString()} 行 · 单行 ≤ {Math.round(dbQuota.maxRowBytes / 1024)} KB
-                  </span>
-                </div>
-              ) : null}
+          !cloudOn ? (
+            <div className="cc-capability-off">
+              <div className="cc-capability-ico">
+                <Icon name="database" />
+              </div>
+              <h3>尚未开通云数据库</h3>
+              <p>当前应用仅开通了独立文件存储，不创建数据库 Schema。需要结构化数据表、多端读写或行级权限时，可随时按需开通。</p>
+              <button type="button" className="primary-button" disabled={disabling} onClick={onEnableCloud}>
+                <Icon name="cloud" /> 让 AI 设计表结构并开通
+              </button>
             </div>
-            {dbQuota?.writeBlocked ? (
-              <div className="cc-db-quota-alert is-blocked" role="alert">
-                <Icon name="alert" />
-                <div>
-                  <b>{dbQuota.blockedByAdmin ? '数据库写入已被管理员限制' : '数据库容量已达上限，写入已自动暂停'}</b>
-                  <p>
-                    {dbQuota.blockedReason || '当前应用暂不允许新增或修改记录。'}
-                    {dbQuota.blockedByAdmin ? ' 如需恢复请联系平台管理员。' : ' 删除无用记录或点击「清空数据」降至 90% 以下后将自动恢复写入，也可联系管理员扩容。'}
-                  </p>
-                </div>
+          ) : (
+            <>
+              <div className="cc-subtabs" role="tablist" aria-label="数据库">
+                {([['data', '数据'], ['policy', '权限']] as const).map(([v, label]) => (
+                  <button key={v} type="button" role="tab" aria-selected={dbTab === v} className={dbTab === v ? 'active' : ''} onClick={() => setDbTab(v)}>
+                    {label}
+                  </button>
+                ))}
+                {dbQuota ? (
+                  <div className={`cc-db-quota is-${dbQuota.status}`} title={`单表上限 ${dbQuota.maxRowsPerTable.toLocaleString()} 行，单条记录上限 ${Math.round(dbQuota.maxRowBytes / 1024)} KB`}>
+                    <span className="cc-db-quota-text">
+                      容量 {fmtDbBytes(dbQuota.usedBytes)} / {dbQuota.quotaMb} MB
+                    </span>
+                    <span className="cc-db-quota-track" aria-hidden="true">
+                      <i style={{ width: `${Math.min(100, Math.max(dbQuota.usedBytes > 0 ? 2 : 0, dbQuota.usagePercent))}%` }} />
+                    </span>
+                    <span className="cc-db-quota-meta">
+                      单表上限 {dbQuota.maxRowsPerTable.toLocaleString()} 行 · 单行 ≤ {Math.round(dbQuota.maxRowBytes / 1024)} KB
+                    </span>
+                  </div>
+                ) : null}
               </div>
-            ) : dbQuota?.status === 'warning' ? (
-              <div className="cc-db-quota-alert is-warn" role="status">
-                <Icon name="alert" />
-                <span>
-                  当前数据库占用已达 {dbQuota.usagePercent}%（{fmtDbBytes(dbQuota.usedBytes)} / {dbQuota.quotaMb} MB），建议及时清理历史测试数据或联系管理员扩容。
-                </span>
-              </div>
-            ) : null}
-            {!tables.length ? (
-              <EmptyState icon="database" title="还没有数据表" desc="让 AI 按应用设计表结构，任务成功后会自动建表。" />
-            ) : dbTab === 'data' && current ? (
-              <TableView key={current.name} appId={appId} table={current} tables={tables} counts={ov.data!.counts} onPick={setTable} presets={ov.data!.presets} />
-            ) : (
-              <div className="cc-section">
-                <div className="cc-presets">
-                  {tables.map((t) => (
-                    <PresetRow key={t.name} table={t} presets={ov.data!.presets} />
-                  ))}
-                </div>
-                <div className="cc-policy-note">
-                  <Icon name="lock" />
+              {dbQuota?.writeBlocked ? (
+                <div className="cc-db-quota-alert is-blocked" role="alert">
+                  <Icon name="alert" />
                   <div>
-                    <b>平台接口层强制执行（页面代码绕不过去）</b>
+                    <b>{dbQuota.blockedByAdmin ? '数据库写入已被管理员限制' : '数据库容量已达上限，写入已自动暂停'}</b>
                     <p>
-                      为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由 Pallas 按业务需求自动维护。如需调整（例如改为「员工仅看自己提交的数据，管理员可看全部」），直接在左侧对话告诉 Pallas 即可；整站访问门禁与管理员名单请在左侧「访问与登录」中配置。
+                      {dbQuota.blockedReason || '当前应用暂不允许新增或修改记录。'}
+                      {dbQuota.blockedByAdmin ? ' 如需恢复请联系平台管理员。' : ' 删除无用记录或点击「清空数据」降至 90% 以下后将自动恢复写入，也可联系管理员扩容。'}
                     </p>
                   </div>
                 </div>
-              </div>
-            )}
-          </>
+              ) : dbQuota?.status === 'warning' ? (
+                <div className="cc-db-quota-alert is-warn" role="status">
+                  <Icon name="alert" />
+                  <span>
+                    当前数据库占用已达 {dbQuota.usagePercent}%（{fmtDbBytes(dbQuota.usedBytes)} / {dbQuota.quotaMb} MB），建议及时清理历史测试数据或联系管理员扩容。
+                  </span>
+                </div>
+              ) : null}
+              {!tables.length ? (
+                <EmptyState icon="database" title="还没有数据表" desc="让 AI 按应用设计表结构，任务成功后会自动建表。" />
+              ) : dbTab === 'data' && current ? (
+                <TableView key={current.name} appId={appId} table={current} tables={tables} counts={ov.data!.counts} onPick={setTable} presets={ov.data!.presets} />
+              ) : (
+                <div className="cc-section">
+                  <div className="cc-presets">
+                    {tables.map((t) => (
+                      <PresetRow key={t.name} table={t} presets={ov.data!.presets} />
+                    ))}
+                  </div>
+                  <div className="cc-policy-note">
+                    <Icon name="lock" />
+                    <div>
+                      <b>平台接口层强制执行（页面代码绕不过去）</b>
+                      <p>
+                        为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由 Pallas 按业务需求自动维护。如需调整（例如改为「员工仅看自己提交的数据，管理员可看全部」），直接在左侧对话告诉 Pallas 即可；整站访问门禁与管理员名单请在左侧「访问与登录」中配置。
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )
         ) : section === 'files' ? (
-          <FilesView appId={appId} />
+          <StorageManager
+            appId={appId}
+            mode="web"
+            enabled={storageOn}
+            busy={disabling}
+            onEnable={onEnableStorage}
+            onDisable={onDisableStorage}
+          />
         ) : section === 'functions' ? (
-          <FunctionsView appId={appId} />
+          !cloudOn ? (
+            <div className="cc-capability-off">
+              <div className="cc-capability-ico">
+                <Icon name="code" />
+              </div>
+              <h3>尚未开通云函数</h3>
+              <p>Deno 云函数随云数据库一起提供，用于审批流转、多表事务与定时触发器等服务端逻辑。</p>
+              <button type="button" className="primary-button" disabled={disabling} onClick={onEnableCloud}>
+                <Icon name="cloud" /> 让 AI 设计表结构并开通
+              </button>
+            </div>
+          ) : (
+            <FunctionsView appId={appId} />
+          )
         ) : (
           <div className="cc-section">
             <h3>谁能打开这个应用</h3>
@@ -770,38 +844,245 @@ function ImportDialog({
   );
 }
 
-function FilesView({ appId }: { appId: string }) {
-  const q = useQuery({ queryKey: [...consoleKey(appId), 'files'], queryFn: () => api.consoleFiles(appId) });
-  if (q.isLoading) return <LoadingState label="正在读取文件…" />;
-  if (q.error) return <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
+/** 独立对象文件存储管理面板（前端应用的「云服务 → 文件存储」与托管服务的「服务托管 → 文件存储」共用） */
+export function StorageManager({
+  appId,
+  mode,
+  enabled,
+  busy,
+  onEnable,
+  onDisable,
+}: {
+  appId: string;
+  mode: 'web' | 'service';
+  enabled: boolean;
+  busy: boolean;
+  onEnable: () => void;
+  onDisable: () => void;
+}) {
+  const q = useQuery({
+    queryKey: [...consoleKey(appId), 'files'],
+    queryFn: () => api.consoleFiles(appId),
+    enabled: !!appId && enabled,
+  });
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [tsdHint, setTsdHint] = useState<string | null>(null);
+
+  const uploadMany = async (fileList: FileList | File[]) => {
+    const list = Array.from(fileList);
+    if (!list.length || uploading) return;
+    setUploading(true);
+    let okCount = 0;
+    let encryptedCount = 0;
+    let lastPath = '';
+    try {
+      for (const file of list) {
+        try {
+          const result = await api.consoleUploadFile(appId, file);
+          okCount++;
+          lastPath = result.path;
+          if (result.encrypted) {
+            encryptedCount++;
+            const msg = result.encryptedHint || `「${file.name}」带有公司 TSD 加密头：已原样保存，内网下载无影响，但在线解析/预览需先解密。`;
+            setTsdHint(msg);
+            toast(msg, 'error');
+          }
+        } catch (e) {
+          toast(`${file.name}：${errorMessage(e)}`, 'error');
+        }
+      }
+      if (okCount > 0) {
+        if (encryptedCount === 0) toast(okCount === 1 ? `已上传 ${lastPath}` : `已上传 ${okCount} 个文件`);
+        await q.refetch();
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const files = q.data?.files ?? [];
-  if (!files.length) return <EmptyState icon="folder" title="还没有文件" desc="应用里通过 zhiye.cloud.storage.upload 上传的文件会出现在这里。" />;
+
   return (
-    <div className="cc-files">
-      {files.map((f) => (
-        <div key={f} className="cc-file-row">
-          <Icon name="file" />
-          <b title={f}>{f}</b>
-          <a className="icon-button" aria-label="下载" href={api.consoleFileUrl(appId, f)} download>
-            <Icon name="download" />
-          </a>
-          <button
-            className="icon-button"
-            aria-label="删除"
-            onClick={async () => {
-              if (!(await confirmDialog({ title: `删除文件 ${f}？`, confirmLabel: '删除', danger: true }))) return;
-              try {
-                await api.consoleDeleteFile(appId, f);
-                void q.refetch();
-              } catch (e) {
-                toast(errorMessage(e));
-              }
-            }}
-          >
-            <Icon name="trash" />
+    <div
+      className={`cc-storage-shell ${dragging ? 'is-dragging' : ''}`}
+      onDragOver={(e) => {
+        if (!enabled) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!enabled) return;
+        e.preventDefault();
+        setDragging(false);
+        if (e.dataTransfer.files?.length) void uploadMany(e.dataTransfer.files);
+      }}
+    >
+      <header className="cc-storage-head">
+        <div className="cc-storage-head-top">
+          <div className="cc-storage-head-left">
+            <span className={`cc-storage-ico ${enabled ? 'is-on' : ''}`}>
+              <Icon name="folder" />
+            </span>
+            <div className="cc-storage-title-row">
+              <h3>独立文件存储</h3>
+              <span className={`cc-storage-pill ${enabled ? 'is-on' : ''}`}>
+                {enabled ? '已开通' : '未开通'}
+              </span>
+              {enabled && files.length > 0 ? <span className="cc-storage-count">{files.length} 个文件</span> : null}
+            </div>
+          </div>
+          <div className="cc-storage-head-actions">
+            {enabled ? (
+              <>
+                <button
+                  type="button"
+                  className="primary-button cc-storage-upload-btn"
+                  disabled={uploading || busy}
+                  onClick={() => inputRef.current?.click()}
+                >
+                  <Icon name={uploading ? 'refresh' : 'plus'} className={uploading ? 'spinning' : ''} />
+                  {uploading ? '正在上传…' : '上传文件'}
+                </button>
+                <input
+                  ref={inputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label="选择要上传的文件"
+                  onChange={(e) => {
+                    if (e.target.files?.length) void uploadMany(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </>
+            ) : null}
+            <label className="cc-storage-switch-wrap" title={enabled ? '点击关闭文件存储' : '点击开通文件存储'}>
+              <span>{enabled ? '已开启' : '未开启'}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enabled}
+                aria-label={enabled ? '关闭文件存储' : '开通文件存储'}
+                disabled={busy}
+                className={`svc-switch ${enabled ? 'is-on' : ''}`}
+                onClick={() => (enabled ? onDisable() : onEnable())}
+              >
+                <span />
+              </button>
+            </label>
+          </div>
+        </div>
+        <p className="cc-storage-desc">
+          {mode === 'service'
+            ? '按应用隔离保存到对象存储，服务重启或休眠不丢失；运行时自动注入受控回调令牌，不暴露 S3 密钥。'
+            : '按应用隔离保存图片、文档和附件到对象存储，不创建数据库 Schema；页面可直接调用 window.zhiye.storage。'}
+        </p>
+      </header>
+
+      {mode === 'service' && enabled ? (
+        <div className="cc-storage-env-bar">
+          <span>运行时自动注入：</span>
+          <code>ZHIYE_STORAGE_API</code>
+          <code>ZHIYE_STORAGE_TOKEN</code>
+          <small>首次开启或关闭后，重新部署 / 重启服务即可更新容器环境变量</small>
+        </div>
+      ) : null}
+
+      {tsdHint ? (
+        <div className="cc-tsd-notice" role="status">
+          <Icon name="alert" />
+          <span>{tsdHint}</span>
+          <button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setTsdHint(null)}>
+            <Icon name="close" />
           </button>
         </div>
-      ))}
+      ) : null}
+
+      {!enabled ? (
+        <div className="cc-capability-off">
+          <div className="cc-capability-ico">
+            <Icon name="folder" />
+          </div>
+          <h3>尚未开通独立文件存储</h3>
+          <p>
+            {mode === 'service'
+              ? '开启后立即分配本应用专属的对象存储空间，上传附件不再依赖本地磁盘或 /data，重启和扩容均持久保留。'
+              : '开启后立即分配本应用专属的对象存储空间，无需创建数据库；已有文件在关闭后也会保留，随时可重新开启。'}
+          </p>
+          <button type="button" className="primary-button" disabled={busy} onClick={onEnable}>
+            <Icon name="folder" /> {busy ? '正在开通…' : '立即开通文件存储'}
+          </button>
+        </div>
+      ) : q.isLoading ? (
+        <LoadingState label="正在读取文件…" />
+      ) : q.error ? (
+        <ErrorState message={errorMessage(q.error)} onRetry={() => void q.refetch()} />
+      ) : !files.length ? (
+        <div
+          className="cc-storage-dropzone"
+          role="button"
+          tabIndex={0}
+          onClick={() => inputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              inputRef.current?.click();
+            }
+          }}
+        >
+          <Icon name="folder" />
+          <b>还没有文件</b>
+          <p>
+            {mode === 'service'
+              ? '拖拽文件到这里，或点击上方「上传文件」；后端服务通过 ZHIYE_STORAGE_API 上传的文件也会显示在这里。'
+              : '拖拽文件到这里，或点击上方「上传文件」；页面里通过 window.zhiye.storage 上传的文件也会显示在这里。'}
+          </p>
+        </div>
+      ) : (
+        <div className="cc-files">
+          {files.map((f) => (
+            <div key={f} className="cc-file-row">
+              <Icon name="file" />
+              <b title={f}>{f}</b>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="复制路径"
+                title="复制文件路径"
+                onClick={async () => toast((await copyText(f)) ? '已复制文件路径' : '请手动复制')}
+              >
+                <Icon name="copy" />
+              </button>
+              <a className="icon-button" aria-label="下载" title="下载文件" href={api.consoleFileUrl(appId, f)} download>
+                <Icon name="download" />
+              </a>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="删除"
+                title="删除文件"
+                onClick={async () => {
+                  if (!(await confirmDialog({ title: `删除文件 ${f}？`, confirmLabel: '删除', danger: true }))) return;
+                  try {
+                    await api.consoleDeleteFile(appId, f);
+                    toast('已删除文件');
+                    void q.refetch();
+                  } catch (e) {
+                    toast(errorMessage(e), 'error');
+                  }
+                }}
+              >
+                <Icon name="trash" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

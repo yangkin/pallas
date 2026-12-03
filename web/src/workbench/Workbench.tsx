@@ -203,8 +203,9 @@ function Workbench({ id }: { id: string }) {
   const taskId = activeId ?? trackedId;
   const isHistoricalTask = !!taskId && taskId === historicalId && !activeId;
 
-  const cloudQ = useQuery({ queryKey: ['cloud', id], queryFn: () => api.cloudStatus(id!), enabled: !!id && !!app && !isSkillApp(app) && !isServiceApp(app) });
+  const cloudQ = useQuery({ queryKey: ['cloud', id], queryFn: () => api.cloudStatus(id!), enabled: !!id && !!app && !isSkillApp(app) });
   const cloudOn = cloudQ.data?.enabled ?? false;
+  const storageOn = cloudQ.data?.storageEnabled ?? cloudOn;
   const serviceStatusQ = useQuery({
     queryKey: ['service-status', id],
     queryFn: () => api.serviceStatus(id!),
@@ -681,8 +682,22 @@ function Workbench({ id }: { id: string }) {
             >
               <Icon name={symbol} />
               <span>{label}</span>
-              {((value === 'cloud' && cloudOn) || (value === 'service' && app.service?.status === 'running')) && (
-                <i className="studio-tab-on" title={value === 'service' ? '运行中' : '已启用'} aria-label="已启用" />
+              {((value === 'cloud' && (cloudOn || storageOn)) || (value === 'service' && (app.service?.status === 'running' || storageOn))) && (
+                <i
+                  className="studio-tab-on"
+                  title={
+                    value === 'service'
+                      ? app.service?.status === 'running'
+                        ? storageOn ? '服务运行中 · 文件存储已开' : '运行中'
+                        : '文件存储已启用'
+                      : cloudOn && storageOn
+                        ? '云数据库与文件存储已启用'
+                        : storageOn
+                          ? '文件存储已启用'
+                          : '云数据库已启用'
+                  }
+                  aria-label="已启用"
+                />
               )}
             </button>
           ))}

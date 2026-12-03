@@ -245,9 +245,10 @@ interface Meta {
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/apps/{id}/cloud` | → `{ enabled, status, schema, tables: [{ name, columns, policy }], storagePrefix }`。按工作空间鉴权 |
-| POST | `/api/apps/{id}/cloud/enable` | 启用：建 schema、按当前版本的 `cloud/schema.sql` 建表（没有就建一张默认 `notes(title, content)` 表），→ 同上 + 一次性 `token` |
-| POST | `/api/apps/{id}/cloud/disable` | 关闭（数据保留）→ `{ status: "off" }` |
+| GET | `/api/apps/{id}/cloud` | → `{ enabled, status, schema, tables: [{ name, columns, policy }], storagePrefix, cloudEnabled, storageEnabled }`。按工作空间鉴权
+| POST | `/api/apps/{id}/cloud/enable` | 启用云数据库：建 schema、按当前版本的 `cloud/schema.sql` 建表（没有就建一张默认 `notes(title, content)` 表），→ 同上 + 一次性 `token`
+| POST | `/api/apps/{id}/cloud/disable` | 关闭云数据库（数据保留，文件存储可继续独立使用）→ `{ status: "off" }`
+| POST | `/api/apps/{id}/cloud/storage/enable`、`/storage/disable` | 独立开通/关闭文件存储，不创建 Schema、不删除文件 → `{ storageEnabled, storagePrefix, cloudEnabled }`
 | POST | `/api/apps/{id}/cloud/token` | 重新取一个 24 小时的令牌 → `{ token, expiresIn }` |
 
 数据面（应用运行时调用，只认 `Authorization: Bearer zt.{appId}.{exp}.{sig}`，HMAC 签名、过期失效）：
@@ -265,8 +266,7 @@ interface Meta {
 
 - `cloud/schema.sql` 只允许 `create table` / `alter table add column` / `create index`；字段类型白名单：`text/int/integer/bigint/real/double precision/boolean/date/timestamp/jsonb`；表名/列名只能小写字母、数字、下划线。系统自动加 `id`、`created_at`、`updated_at`。
 - 预览页（`/p/{buildId}/`）会自动注入 `window.__ZHIYE_CLOUD__` 和 `/cloud/sdk.js`（令牌 30 分钟有效）；**发布的站点不注入令牌**。
-- SDK：`window.zhiye.cloud.db.{list,insert,update,remove}`、`window.zhiye.cloud.storage.{upload,download,list}`。
-
+- SDK：`window.zhiye.cloud.db.{list,insert,update,remove}`；独立文件存储用 `window.zhiye.storage.{upload,uploadFile,download,list,remove}`，兼容旧的 `window.zhiye.cloud.storage`。托管服务用注入的 `ZHIYE_STORAGE_API` / `ZHIYE_STORAGE_TOKEN` 调同一受控接口，不接触 S3 密钥。
 ### 版本与历史
 | 方法 | 路径 | 说明 |
 |---|---|---|

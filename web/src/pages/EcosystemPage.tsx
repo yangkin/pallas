@@ -8,8 +8,10 @@ import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 import {
   bitableAuthBadge,
+  FEISHU_FLOW_STORAGE_KEY,
   formatBitableTestSummary,
   formatFeishuScopeBadges,
+  groupFeishuScopes,
   parseFeishuBitableUrl,
   replaceBitableUrlTableId,
   validateBitableDraft,
@@ -61,6 +63,22 @@ export function EcosystemPage() {
   const mcpQ = useQuery({ queryKey: ['workspace-mcp-servers'], queryFn: api.mcpServersList, staleTime: 30_000 });
   const appsQ = useQuery({ queryKey: ['apps'], queryFn: () => api.listApps(), staleTime: 15_000 });
   const appAstStatesQ = useQuery({ queryKey: ['workspace-assistant-apps'], queryFn: api.assistantAppStates, staleTime: 10_000 });
+
+  useEffect(() => {
+    // 从飞书授权页返回时，自动恢复授权弹窗并继续轮询当前流程；pageshow 覆盖浏览器后退缓存恢复
+    const resumePendingFlow = () => {
+      if (window.sessionStorage.getItem(FEISHU_FLOW_STORAGE_KEY)) {
+        setFeishuModal({ existing: null, initialTab: 'feishu_auth', initialAuthMode: 'user_oauth' });
+      }
+    };
+    resumePendingFlow();
+    window.addEventListener('pageshow', resumePendingFlow);
+    document.addEventListener('visibilitychange', resumePendingFlow);
+    return () => {
+      window.removeEventListener('pageshow', resumePendingFlow);
+      document.removeEventListener('visibilitychange', resumePendingFlow);
+    };
+  }, []);
 
   const kw = query.trim().toLowerCase();
   const connectors = useMemo(
@@ -1256,22 +1274,14 @@ function FeishuConnectorModal({
   return (
     <Modal
       overline={isPersonalDeviceFlow ? '飞书个人身份授权 · OAuth 2.0 Device Flow' : '飞书生态连接器'}
-      title={
-        isEdit
-          ? '编辑飞书连接器'
-          : isPersonalDeviceFlow && deviceAuth.flow
-            ? '第 2 步：在飞书授权卡片中勾选并同意'
-            : '添加飞书连接器'
-      }
+      title={isEdit ? '编辑飞书连接器' : '添加飞书连接器'}
       className="eco-modal"
       onClose={onClose}
       footer={
         isPersonalDeviceFlow ? (
-          deviceAuth.flow ? (
-            <>
-              <button type="button" className="subtle-button" onClick={deviceAuth.resetFlow}>
-                返回修改应用
-              </button>
+          <>
+            <button type="button" className="subtle-button" onClick={onClose}>取消</button>
+            {deviceAuth.flow ? (
               <button
                 type="button"
                 className="primary-button"
@@ -1280,10 +1290,7 @@ function FeishuConnectorModal({
               >
                 {deviceAuth.checkingNow ? '检查中…' : '我已同意，立即检查'}
               </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="subtle-button" onClick={onClose}>取消</button>
+            ) : (
               <button
                 type="button"
                 className="primary-button"
@@ -1292,8 +1299,8 @@ function FeishuConnectorModal({
               >
                 {deviceAuth.starting ? '正在获取授权链接…' : '获取飞书授权链接'}
               </button>
-            </>
-          )
+            )}
+          </>
         ) : (
           <>
             <button type="button" className="subtle-button" onClick={onClose}>取消</button>
@@ -1589,7 +1596,18 @@ function useFeishuDeviceAuth(
   const [appId, setAppId] = useState(oauthStatus?.appId ?? '');
   const [appSecret, setAppSecret] = useState('');
   const [starting, setStarting] = useState(false);
-  const [flow, setFlow] = useState<FeishuDeviceStartResponse | null>(null);
+  const [flow, setFlow] = useState<FeishuDeviceStartResponse | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(FEISHU_FLOW_STORAGE_KEY);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as FeishuDeviceStartResponse;
+      if (saved.flowId && new Date(saved.expiresAt).getTime() > Date.now()) return saved;
+      window.sessionStorage.removeItem(FEISHU_FLOW_STORAGE_KEY);
+    } catch {
+      window.sessionStorage.removeItem(FEISHU_FLOW_STORAGE_KEY);
+    }
+    return null;
+  });
   const [pollStatus, setPollStatus] = useState<'idle' | 'pending' | 'error' | 'expired' | 'denied'>('idle');
   const [pollMessage, setPollMessage] = useState('');
   const [checkingNow, setCheckingNow] = useState(false);
@@ -1621,7 +1639,12 @@ function useFeishuDeviceAuth(
     try {
       const res = await api.feishuOAuthDevicePoll(flowId);
       if (res.status === 'authorized') {
-        toast(`个人飞书授权成功！已连接「${res.oauth?.name || '飞书账号'}」`);
+        window.sessionStorage.removeItem(FEISHU_FLOW_STORAGE_KEY);
+        if (res.oauth?.canReadBitable) {
+          toast(`个人飞书授权成功！已连接「${res.oauth.name || '飞书账号'}」，多维表格读取权限已确认`);
+        } else {
+          toast('个人授权已完成，但未获得多维表格记录读取权限。请在飞书应用开通 base:record:retrieve，发布新版本后重新授权。', 'error');
+        }
         await onAuthorized();
         return 'done';
       }
@@ -1633,6 +1656,7 @@ function useFeishuDeviceAuth(
         setPollMessage(res.message || '等待你在飞书授权卡片中勾选并点击「同意授权」…');
         return 'pending';
       }
+      window.sessionStorage.removeItem(FEISHU_FLOW_STORAGE_KEY);
       setPollStatus(res.status === 'denied' ? 'denied' : res.status === 'expired' ? 'expired' : 'error');
       setPollMessage(res.message || '授权未完成，请重新获取授权链接');
       return 'stop';
@@ -1675,6 +1699,8 @@ function useFeishuDeviceAuth(
   const start = async () => {
     if (!appId.trim() && !hasSavedApp) return toast('请填写飞书应用的 App ID（如 cli_xxx）', 'error');
     if (!appSecret.trim() && !hasSavedApp) return toast('请填写飞书应用的 App Secret', 'error');
+    const authWindow = window.open('about:blank', '_blank');
+    if (authWindow) authWindow.opener = null;
     setStarting(true);
     try {
       const res = await api.feishuOAuthDeviceStart({
@@ -1683,14 +1709,36 @@ function useFeishuDeviceAuth(
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
         scopeMode: 'auto',
       });
+      window.sessionStorage.setItem(FEISHU_FLOW_STORAGE_KEY, JSON.stringify(res));
       setFlow(res);
       setPollStatus('pending');
-      setPollMessage('已生成授权链接，请打开飞书授权卡片按需勾选并同意…');
+      if (authWindow && !authWindow.closed) {
+        authWindow.location.replace(res.verificationUrl);
+        setPollMessage('已在新标签页打开飞书授权，请勾选所需权限并同意；此页面会自动完成连接。');
+      } else {
+        setPollMessage('授权链接已生成。浏览器拦截了自动打开，请点击下方「打开飞书授权页面」。');
+      }
     } catch (e) {
+      if (authWindow && !authWindow.closed) authWindow.close();
       toast(errorMessage(e), 'error');
     } finally {
       setStarting(false);
     }
+  };
+
+  const openVerificationPage = () => {
+    const usable = flow
+      && new Date(flow.expiresAt).getTime() > Date.now()
+      && pollStatus !== 'expired'
+      && pollStatus !== 'denied'
+      && pollStatus !== 'error';
+    if (!flow || !usable) {
+      void start();
+      return;
+    }
+    const authWindow = window.open(flow.verificationUrl, '_blank');
+    if (authWindow) authWindow.opener = null;
+    else toast('浏览器拦截了新标签页，请允许弹出窗口或复制授权链接打开', 'error');
   };
 
   const copyUrl = async () => {
@@ -1701,12 +1749,6 @@ function useFeishuDeviceAuth(
     } catch {
       toast('复制失败，请直接点击「打开飞书授权页面」', 'error');
     }
-  };
-
-  const resetFlow = () => {
-    setFlow(null);
-    setPollStatus('idle');
-    setPollMessage('');
   };
 
   const checkNow = async () => {
@@ -1728,8 +1770,8 @@ function useFeishuDeviceAuth(
     checkingNow,
     remainingSec,
     start,
+    openVerificationPage,
     copyUrl,
-    resetFlow,
     checkNow,
   };
 }
@@ -1737,115 +1779,137 @@ function useFeishuDeviceAuth(
 function FeishuDeviceAuthBody({ state }: { state: ReturnType<typeof useFeishuDeviceAuth> }) {
   const mm = Math.floor(state.remainingSec / 60);
   const ss = String(state.remainingSec % 60).padStart(2, '0');
-
-  if (!state.flow) {
-    return (
-      <>
-        <div className="eco-starclaw-box">
-          <div className="eco-starclaw-head">
-            <b>推荐：复用五星AI岛 · 星Claw 已有飞书应用（免建应用、免配回调）</b>
-            <a
-              href={state.starclawUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="eco-starclaw-link"
-            >
-              打开星Claw页面 ↗
-            </a>
-          </div>
-          <ol className="eco-starclaw-steps">
-            <li>点击右上角打开 <b>五星AI岛星Claw页面</b>，进入你的飞书通道配置；</li>
-            <li>复制已配置好的飞书应用 <code>App ID</code>（<code>cli_...</code>）和 <code>App Secret</code> 粘贴到下方；</li>
-            <li>点击「获取飞书授权链接」，在弹出的飞书授权卡片上勾选权限并同意——<b>不会顶掉星Claw登录态</b>！</li>
-          </ol>
-        </div>
-
-        <div className="eco-grid-2">
-          <div className="eco-field">
-            <div className="eco-label-row">
-              <label>飞书 App ID</label>
-            </div>
-            <input
-              type="text"
-              className="is-mono"
-              placeholder="cli_xxxxxxxx"
-              value={state.appId}
-              onChange={(e) => state.setAppId(e.target.value)}
-            />
-          </div>
-          <div className="eco-field">
-            <div className="eco-label-row">
-              <label>飞书 App Secret</label>
-              <span className="eco-label-badge">AES-256 加密托管</span>
-            </div>
-            <input
-              type="password"
-              className="is-mono"
-              placeholder={state.hasSavedApp ? '已加密保存，留空继续复用' : '粘贴星Claw/自建应用的 App Secret'}
-              value={state.appSecret}
-              onChange={(e) => state.setAppSecret(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="eco-lock-note">
-          权限范围与星Claw保持一致：系统会自动读取该应用已开通的全部用户级权限，打开飞书授权卡片后你可以按需自由勾选；令牌经 AES-256-GCM 加密保存在服务端并自动续期，绝不进入前端代码或社区作品。
-        </div>
-      </>
-    );
-  }
+  const scopeGroups = groupFeishuScopes(state.flow?.requestedScope);
+  const needsNewFlow = state.remainingSec === 0
+    || state.pollStatus === 'expired'
+    || state.pollStatus === 'denied'
+    || state.pollStatus === 'error';
 
   return (
-    <div className="eco-device-box">
-      {state.flow.scopeFallbackNote ? (
-        <div className="eco-ok-box">{state.flow.scopeFallbackNote}</div>
-      ) : null}
-      <div style={{ fontSize: 13, color: '#1e293b', lineHeight: 1.6 }}>
-        点击下方按钮打开飞书官方授权卡片，按需勾选你要授权的权限项并点击 <b>「同意授权」</b>，本页面会自动完成连接（无需复制回调码）。
+    <>
+      <div className="eco-starclaw-box">
+        <div className="eco-starclaw-head">
+          <b>推荐：复用五星AI岛 · 星Claw 已有飞书应用（免建应用、免配回调）</b>
+          <a
+            href={state.starclawUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="eco-starclaw-link"
+          >
+            打开星Claw页面 ↗
+          </a>
+        </div>
+        <ol className="eco-starclaw-steps">
+          <li>点击右上角打开 <b>五星AI岛星Claw页面</b>，进入你的飞书通道配置；</li>
+          <li>复制已配置好的飞书应用 <code>App ID</code>（<code>cli_...</code>）和 <code>App Secret</code> 粘贴到下方；</li>
+          <li>点击「获取飞书授权链接」，在新标签页的飞书授权卡片上勾选权限并同意——<b>不会顶掉星Claw登录态</b>！</li>
+        </ol>
       </div>
-      <div className="eco-device-actions">
-        <a
-          href={state.flow.verificationUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="primary-button"
-          style={{ textDecoration: 'none' }}
-        >
-          打开飞书授权页面 ↗
-        </a>
-        <button type="button" className="subtle-button" onClick={() => void state.copyUrl()}>
-          复制授权链接
-        </button>
+
+      <div className="eco-grid-2">
+        <div className="eco-field">
+          <div className="eco-label-row">
+            <label>飞书 App ID</label>
+          </div>
+          <input
+            type="text"
+            className="is-mono"
+            placeholder="cli_xxxxxxxx"
+            value={state.appId}
+            onChange={(e) => state.setAppId(e.target.value)}
+          />
+        </div>
+        <div className="eco-field">
+          <div className="eco-label-row">
+            <label>飞书 App Secret</label>
+            <span className="eco-label-badge">AES-256 加密托管</span>
+          </div>
+          <input
+            type="password"
+            className="is-mono"
+            placeholder={state.hasSavedApp ? '已加密保存，留空继续复用' : '粘贴星Claw/自建应用的 App Secret'}
+            value={state.appSecret}
+            onChange={(e) => state.setAppSecret(e.target.value)}
+          />
+        </div>
       </div>
-      {state.flow.userCode ? (
-        <div className="eco-device-code-row">
-          <span>授权确认码（核对用）</span>
-          <span className="eco-device-code">{state.flow.userCode}</span>
+
+      <div className="eco-lock-note">
+        权限范围与星Claw保持一致：系统会自动读取该应用已开通的全部用户级权限，打开飞书授权卡片后你可以按需自由勾选；令牌经 AES-256-GCM 加密保存在服务端并自动续期，绝不进入前端代码或社区作品。
+      </div>
+
+      {state.flow ? (
+        <div className="eco-device-box">
+          {state.flow.scopeFallbackNote ? (
+            <div className="eco-ok-box">{state.flow.scopeFallbackNote}</div>
+          ) : null}
+          {scopeGroups.length > 0 ? (
+            <div className="eco-lock-note" style={{ maxHeight: 180, overflowY: 'auto' }}>
+              <b>本次申请权限明细（{scopeGroups.reduce((sum, g) => sum + g.scopes.length, 0)} 项）</b>
+              {scopeGroups.map((group) => (
+                <div key={group.domain} style={{ marginTop: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#1e293b', marginBottom: 4 }}>{group.label}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {group.scopes.map((scope) => (
+                      <code key={scope} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 4, background: '#f1f5f9' }}>{scope}</code>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div style={{ fontSize: 13, color: '#1e293b', lineHeight: 1.6 }}>
+            飞书授权页已在新标签页打开。若默认只勾选「此前已授予的权限」，请展开并勾选本次需要的业务权限，再点击 <b>「同意授权」</b>；此页面会自动完成连接，未同意时可再次打开。
+          </div>
+          <div className="eco-device-actions">
+            <a
+              href={state.flow.verificationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="primary-button"
+              style={{ textDecoration: 'none' }}
+              onClick={(e) => {
+                e.preventDefault();
+                state.openVerificationPage();
+              }}
+            >
+              {state.starting ? '正在获取授权链接…' : needsNewFlow ? '重新获取并打开授权页面 ↗' : '再次打开飞书授权页面 ↗'}
+            </a>
+            <button type="button" className="subtle-button" onClick={() => void state.copyUrl()} disabled={state.starting}>
+              复制授权链接
+            </button>
+          </div>
+          {state.flow.userCode ? (
+            <div className="eco-device-code-row">
+              <span>授权确认码（核对用）</span>
+              <span className="eco-device-code">{state.flow.userCode}</span>
+            </div>
+          ) : null}
+          <div className="eco-device-poll">
+            <span className="eco-device-poll-left">
+              {state.pollStatus === 'pending' ? <span className="eco-pulse-dot" aria-hidden="true" /> : null}
+              <span
+                style={{
+                  color:
+                    state.pollStatus === 'error' || state.pollStatus === 'denied' || state.pollStatus === 'expired'
+                      ? '#b91c1c'
+                      : '#334155',
+                }}
+              >
+                {state.pollMessage || '正在等待你在飞书授权卡片中同意授权…'}
+              </span>
+            </span>
+            {state.remainingSec > 0 ? (
+              <span style={{ fontSize: 12, color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>
+                有效剩余 {mm}:{ss}
+              </span>
+            ) : (
+              <span style={{ fontSize: 12, color: '#b91c1c' }}>已过期，可重新获取链接</span>
+            )}
+          </div>
         </div>
       ) : null}
-      <div className="eco-device-poll">
-        <span className="eco-device-poll-left">
-          {state.pollStatus === 'pending' ? <span className="eco-pulse-dot" aria-hidden="true" /> : null}
-          <span
-            style={{
-              color:
-                state.pollStatus === 'error' || state.pollStatus === 'denied' || state.pollStatus === 'expired'
-                  ? '#b91c1c'
-                  : '#334155',
-            }}
-          >
-            {state.pollMessage || '正在等待你在飞书授权卡片中同意授权…'}
-          </span>
-        </span>
-        {state.remainingSec > 0 ? (
-          <span style={{ fontSize: 12, color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>
-            有效剩余 {mm}:{ss}
-          </span>
-        ) : (
-          <span style={{ fontSize: 12, color: '#b91c1c' }}>已过期，请返回重新获取</span>
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 

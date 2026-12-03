@@ -88,6 +88,7 @@
 - 设计与接口见 `docs/cloud-services.md`。发布站点走同源 `/__zhiye/*`，HTML 里不放令牌；预览用令牌 + 预览身份（admin/member/anon）。
 - 访问级别 `public/login/members` 在 `app_site_access`（V16），非 public 需要 `zhiye.auth.mode=sso`；表预设需要身份而访问级别是内网公开时拒绝发布。
 - 云函数用 Deno（`zhiye.functions.deno`，宿主 `packages/fn-runtime/host.ts`）；应用内 AI 走 `AppAiService`（复用上游客户端）。
+- **文件存储可独立开启**（V64 `app_storage` + `AppStorageService`）：不依赖云数据库、不创建 Schema；云数据库开启时也可单独关闭文件存储（`app_storage` 有记录时以它为准，无记录兼容历史云服务）。控制面 `POST /api/apps/{id}/cloud/storage/{enable|disable}`；SDK 同时支持 `zhiye.storage` 与旧的 `zhiye.cloud.storage`，`uploadFile` 走 multipart。托管服务只注入 `ZHIYE_STORAGE_API` / `ZHIYE_STORAGE_TOKEN`（应用级签名令牌，绝不暴露 S3 密钥）。导入时 `UploadStorageInspector` 只识别持久化上传，不误报本地 FileReader；命中后开通存储、AI 适配、检查源码落地再校验发布。测试 `IndependentStorageTest`、`UploadStorageInspectorTest`、`ImportFlowTest`、`web/tests/storageSdk.test.ts`、`e2e/tests/ui-independent-storage.spec.ts`。
 
 ## 截图自查与视觉质检门禁
 - runner 工具 `screenshot`（`runner/src/screenshot.mjs`，在 `steps.mjs` 注册，`agent.mjs` 的扩展和工具白名单都要有它）；需要 `ZHIYE_CHROME_PATH`，本地是系统 Chrome。模板项目优先通过内存级 Vite Dev Server 直接渲染截图，免去写盘构建产物（`.zhiye/dist-shot`）。

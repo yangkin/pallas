@@ -5,9 +5,11 @@ import type { AppDetail, MonolithEnvVar } from '../api/types';
 import { copyText, fmtTime } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
+import { confirmDialog } from '../components/ConfirmDialog';
+import { StorageManager } from './CloudConsole';
 import { ServiceDbTab } from './DeployEngineTabs';
 
-type SubTab = 'config' | 'env' | 'logs' | 'db' | 'dockerfile';
+type SubTab = 'config' | 'env' | 'logs' | 'db' | 'storage' | 'dockerfile';
 type LogView = 'runtime' | 'build' | 'sse' | 'releases';
 
 const STATUS_META: Record<string, { label: string; tone: string }> = {
@@ -173,6 +175,62 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
     queryFn: () => api.serviceStatus(app.id),
     refetchInterval: (q) => (q.state.data?.status === 'building' ? 2000 : 12000),
   });
+  const cloudQ = useQuery({
+    queryKey: ['cloud', app.id],
+    queryFn: () => api.cloudStatus(app.id),
+    enabled: !!app.id,
+  });
+  const storageEnabled = cloudQ.data?.storageEnabled ?? false;
+  const [storageBusy, setStorageBusy] = useState(false);
+
+  const refreshStorage = async () => {
+    await Promise.allSettled([
+      qc.invalidateQueries({ queryKey: ['cloud', app.id] }),
+      qc.invalidateQueries({ queryKey: ['cloud-console', app.id], exact: true }),
+      qc.invalidateQueries({ queryKey: ['service-status', app.id] }),
+    ]);
+  };
+
+  const enableStorage = async () => {
+    if (storageBusy) return;
+    setStorageBusy(true);
+    try {
+      await api.storageEnable(app.id);
+      toast(
+        statusQ.data?.status === 'running'
+          ? '独立文件存储已开通；重启或重新部署服务后即可注入 ZHIYE_STORAGE_API / ZHIYE_STORAGE_TOKEN。'
+          : '独立文件存储已开通，现在可以直接上传管理文件。',
+      );
+      await refreshStorage();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const disableStorage = async () => {
+    if (storageBusy) return;
+    const ok = await confirmDialog({
+      title: '关闭文件存储？',
+      message: '关闭后，服务将无法读写对象存储文件；已有文件会完整保留，重新开启后可继续使用。',
+      confirmLabel: '关闭文件存储',
+      danger: true,
+    });
+    if (!ok) return;
+    setStorageBusy(true);
+    try {
+      await qc.cancelQueries({ queryKey: ['cloud-console', app.id, 'files'] });
+      await api.storageDisable(app.id);
+      qc.removeQueries({ queryKey: ['cloud-console', app.id, 'files'] });
+      toast('文件存储已关闭，已有文件仍保留。');
+      await refreshStorage();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setStorageBusy(false);
+    }
+  };
   const logsQ = useQuery({
     queryKey: ['service-logs', app.id],
     queryFn: () => api.serviceLogs(app.id, 400),
@@ -508,6 +566,7 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
             ['env', `环境变量 (${svc?.envVars?.length ?? 0})`, 'lock'],
             ['logs', '日志与发布回滚', 'terminal'],
             ['db', 'PostgreSQL 控制台', 'database'],
+            ['storage', '文件存储', 'folder'],
             ['dockerfile', 'Dockerfile', 'code'],
           ] as const
         ).map(([k, label, icon]) => (
@@ -521,6 +580,7 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
           >
             <Icon name={icon} />
             <span>{label}</span>
+            {k === 'storage' && storageEnabled ? <i className="svc-tab-dot" title="已启用" aria-label="已启用" /> : null}
           </button>
         ))}
       </nav>
@@ -647,7 +707,7 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
               <div className="svc-section-head">
                 <div>
                   <h4>弹性休眠与持久化存储</h4>
-                  <p>按需开启闲置缩容到 0、每应用独立 PostgreSQL Schema 或 <code>/data</code> 持久化卷。</p>
+                  <p>按需开启闲置缩容、每应用独立 PostgreSQL Schema、S3 独立对象存储或 <code>/data</code> 持久化卷。</p>
                 </div>
               </div>
               <div className="svc-feature-grid">
@@ -718,7 +778,53 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                   </div>
                 </div>
 
-                {/* 卡片 3：/data 持久化卷 */}
+                {/* 卡片 3：独立对象文件存储 (S3) */}
+                <div className={`svc-feature-card ${storageEnabled ? 'is-active' : ''}`}>
+                  <div className="svc-feature-top">
+                    <div className="svc-feature-title">
+                      <span className="svc-feature-ico is-sky">
+                        <Icon name="folder" />
+                      </span>
+                      <div>
+                        <b>独立对象存储 (S3)</b>
+                        <small>推荐 · 业务上传文件</small>
+                      </div>
+                    </div>
+                    <Switch
+                      checked={storageEnabled}
+                      ariaLabel="开启独立对象文件存储"
+                      onChange={(on) => {
+                        if (on) void enableStorage();
+                        else void disableStorage();
+                      }}
+                    />
+                  </div>
+                  <p className="svc-feature-desc">
+                    按应用隔离保存上传附件，服务重启或扩缩容均不丢失，平台自动注入受控回调令牌（不暴露 S3 密钥）：
+                  </p>
+                  <div className="svc-code-pills">
+                    <code>ZHIYE_STORAGE_API</code>
+                    <code>ZHIYE_STORAGE_TOKEN</code>
+                    {storageEnabled ? (
+                      <button
+                        type="button"
+                        className="svc-link-btn"
+                        style={{ marginLeft: 'auto', fontSize: 12 }}
+                        onClick={() => {
+                          setSub('storage');
+                          requestAnimationFrame(() => {
+                            document.querySelector('.svc-body')?.scrollTo({ top: 0 });
+                            document.querySelector('.svc-pane')?.scrollTo({ top: 0 });
+                          });
+                        }}
+                      >
+                        管理文件 →
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {/* 卡片 4：/data 持久化卷 */}
                 <div className={`svc-feature-card ${pvcEnabled ? 'is-active' : ''}`}>
                   <div className="svc-feature-top">
                     <div className="svc-feature-title">
@@ -727,13 +833,13 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                       </span>
                       <div>
                         <b>挂载 /data 持久化卷</b>
-                        <small>SQLite 与本地文件</small>
+                        <small>SQLite 与本地状态文件</small>
                       </div>
                     </div>
                     <Switch checked={pvcEnabled} ariaLabel="开启 /data 持久化卷" onChange={setPvcEnabled} />
                   </div>
                   <p className="svc-feature-desc">
-                    自动注入环境变量 <code className="svc-inline-code">DATA_DIR=/data</code>，重启或休眠唤醒后数据持久保留。
+                    自动注入环境变量 <code className="svc-inline-code">DATA_DIR=/data</code>，适合本地 SQLite 或运行缓存，重启后数据保留。
                   </p>
                   <div className="svc-feature-control">
                     <span>持久化容量</span>
@@ -1177,6 +1283,15 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
           </div>
         ) : sub === 'db' ? (
           <ServiceDbTab appId={app.id} pgEnabled={!!svc?.pgEnabled} />
+        ) : sub === 'storage' ? (
+          <StorageManager
+            appId={app.id}
+            mode="service"
+            enabled={storageEnabled}
+            busy={storageBusy}
+            onEnable={() => void enableStorage()}
+            onDisable={() => void disableStorage()}
+          />
         ) : (
           <div className="svc-logs-shell">
             <div className="svc-code-window is-tall">

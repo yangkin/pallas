@@ -52,7 +52,7 @@ public class EnterpriseConnectorService {
             JsonNode config, String secretsEnc, int rateLimitPerMin, Instant createdAt, Instant updatedAt
     ) {}
 
-    private record BitableAuth(String mode, String apiBase, String bearerToken, boolean fallbackUsed) {}
+    private record BitableAuth(String mode, String apiBase, String bearerToken, boolean fallbackUsed, String grantedScopes) {}
     private record CachedToken(String token, Instant expiresAt) {}
     private record RateWindow(long minuteBucket, AtomicInteger count) {}
 
@@ -740,7 +740,7 @@ public class EnterpriseConnectorService {
             FeishuOAuthService.UserTokenResult tok = feishuOAuth.getValidAccessToken(effectiveWs, forceRefresh);
             String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), tok.apiBase(), "https://open.feishu.cn")
                     .replaceAll("/+$", "");
-            return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), false);
+            return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), false, tok.grantedScopes());
         }
 
         // tenant_app：若开启无权限自动回退个人授权，且近期刚回退成功，优先直接走个人授权减少一次 403 往返
@@ -754,7 +754,7 @@ public class EnterpriseConnectorService {
                     FeishuOAuthService.UserTokenResult tok = feishuOAuth.getValidAccessToken(effectiveWs, false);
                     String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), tok.apiBase(), "https://open.feishu.cn")
                             .replaceAll("/+$", "");
-                    return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), true);
+                    return new BitableAuth(AUTH_USER_OAUTH, apiBase, tok.accessToken(), true, tok.grantedScopes());
                 } catch (Exception ignored) {
                     fallbackIdentityCache.remove(conn.id());
                 }
@@ -773,7 +773,7 @@ public class EnterpriseConnectorService {
                 tokenCache.remove(conn.id() + "|" + wac.appId());
             }
             String tenantTok = getTenantAccessTokenForApp(conn, apiBase, wac.appId(), wac.appSecret());
-            return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false);
+            return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false, "");
         }
 
         JsonNode secrets = decryptSecrets(conn);
@@ -783,7 +783,7 @@ public class EnterpriseConnectorService {
             tokenCache.keySet().removeIf(k -> k.equals(conn.id()) || k.startsWith(prefix));
         }
         String tenantTok = getTenantAccessToken(conn, apiBase, secrets);
-        return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false);
+        return new BitableAuth(AUTH_TENANT_APP, apiBase, tenantTok, false, "");
     }
 
     private FeishuHttpResult executeBitableHttp(ConnectorRow conn, String effectiveWs, BitableAuth initialAuth,
@@ -800,7 +800,8 @@ public class EnterpriseConnectorService {
                         AUTH_USER_OAUTH,
                         firstNonBlank(conn.config().path("apiBase").asText(""), refreshed.apiBase(), cur.apiBase()).replaceAll("/+$", ""),
                         refreshed.accessToken(),
-                        cur.fallbackUsed());
+                        cur.fallbackUsed(),
+                        refreshed.grantedScopes());
                 res = parseFeishuResp(reqFn.execute(next), next);
                 if (res.ok()) return res;
                 cur = next;
@@ -822,11 +823,11 @@ public class EnterpriseConnectorService {
             FeishuOAuthService.UserTokenResult userTok = feishuOAuth.getValidAccessToken(effectiveWs, false);
             String apiBase = firstNonBlank(conn.config().path("apiBase").asText(""), userTok.apiBase(), cur.apiBase())
                     .replaceAll("/+$", "");
-            BitableAuth fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, userTok.accessToken(), true);
+            BitableAuth fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, userTok.accessToken(), true, userTok.grantedScopes());
             FeishuHttpResult fbRes = parseFeishuResp(reqFn.execute(fbAuth), fbAuth);
             if (!fbRes.ok() && (fbRes.status() == 401 || FEISHU_TOKEN_RETRY_CODES.contains(fbRes.feishuCode()))) {
                 FeishuOAuthService.UserTokenResult refreshed = feishuOAuth.getValidAccessToken(effectiveWs, true);
-                fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, refreshed.accessToken(), true);
+                fbAuth = new BitableAuth(AUTH_USER_OAUTH, apiBase, refreshed.accessToken(), true, refreshed.grantedScopes());
                 fbRes = parseFeishuResp(reqFn.execute(fbAuth), fbAuth);
             }
             if (fbRes.ok() && conn.id() != null && !conn.id().isBlank()) {
@@ -1130,13 +1131,20 @@ public class EnterpriseConnectorService {
             final int finalPageSize = Math.max(1, Math.min(100, pageSize));
             final String finalPageToken = pageToken;
             final String finalTableId = tableId;
+            int offset = 0;
+            try { offset = pageToken.isBlank() ? 0 : Math.max(0, Integer.parseInt(pageToken)); } catch (NumberFormatException ignored) { }
+            final int finalOffset = offset;
 
             FeishuHttpResult res = executeBitableHttp(conn, effectiveWs, auth, a -> {
-                String url = a.apiBase() + "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + finalTableId
-                        + "/records?page_size=" + finalPageSize;
-                if (!finalPageToken.isEmpty()) {
-                    url += "&page_token=" + java.net.URLEncoder.encode(finalPageToken, StandardCharsets.UTF_8);
+                boolean useBaseV3 = FeishuBaseV3Support.supportsRecordRead(a.grantedScopes());
+                String path = useBaseV3
+                        ? FeishuBaseV3Support.recordListPath(appToken, finalTableId, finalPageSize, finalOffset)
+                        : "/open-apis/bitable/v1/apps/" + appToken + "/tables/" + finalTableId
+                                + "/records?page_size=" + finalPageSize;
+                if (!useBaseV3 && !finalPageToken.isEmpty()) {
+                    path += "&page_token=" + java.net.URLEncoder.encode(finalPageToken, StandardCharsets.UTF_8);
                 }
+                String url = a.apiBase() + path;
                 validateOutboundUrl(url, conn.config(), allowLoopbackForTest);
                 HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12))
                         .header("Authorization", "Bearer " + a.bearerToken()).GET().build();
@@ -1145,7 +1153,7 @@ public class EnterpriseConnectorService {
             if (!res.ok()) {
                 throw new IllegalStateException(formatBitableError(res, conn, false, "查询多维表格记录"));
             }
-            JsonNode dataNode = res.parsed().path("data");
+            JsonNode dataNode = FeishuBaseV3Support.normalizeRecordData(res.parsed(), finalOffset);
             JsonNode itemsNode = dataNode.path("items");
             int total = dataNode.path("total").asInt(itemsNode.isArray() ? itemsNode.size() : 0);
             LinkedHashSet<String> fieldNames = new LinkedHashSet<>();

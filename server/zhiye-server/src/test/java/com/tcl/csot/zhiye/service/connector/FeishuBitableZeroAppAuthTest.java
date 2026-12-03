@@ -1,5 +1,6 @@
 package com.tcl.csot.zhiye.service.connector;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.tcl.csot.zhiye.exception.ApiException;
@@ -15,7 +16,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import com.tcl.csot.zhiye.config.FeishuOAuthProperties;
+import com.tcl.csot.zhiye.service.runtime.ServiceCrypto;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -27,6 +31,7 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -53,6 +58,9 @@ class FeishuBitableZeroAppAuthTest {
     @Autowired CloudService cloud;
     @Autowired JdbcClient jdbc;
     @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbcTemplate;
+    @Autowired ServiceCrypto serviceCrypto;
+    @Autowired FeishuOAuthProperties oauthProps;
 
     private HttpServer mockFeishu;
     private String baseUrl;
@@ -66,6 +74,7 @@ class FeishuBitableZeroAppAuthTest {
     private final AtomicInteger refreshCalls = new AtomicInteger(0);
     private final AtomicInteger tenantFallbackTableHits = new AtomicInteger(0);
     private final AtomicBoolean forceNextUserTokenExpired = new AtomicBoolean(false);
+    private final AtomicReference<String> deviceGrantedScopes = new AtomicReference<>();
     private volatile String activeUserToken = "uat_initial_1";
     private volatile String activeRefreshToken = "rt_single_use_1";
 
@@ -77,6 +86,7 @@ class FeishuBitableZeroAppAuthTest {
         refreshCalls.set(0);
         tenantFallbackTableHits.set(0);
         forceNextUserTokenExpired.set(false);
+        deviceGrantedScopes.set("bitable:app:readonly wiki:wiki:readonly docx:document docs:doc:readonly sheets:spreadsheet:readonly drive:drive:readonly drive:drive.search:readonly offline_access");
         activeUserToken = "uat_initial_1";
         activeRefreshToken = "rt_single_use_1";
 
@@ -134,9 +144,9 @@ class FeishuBitableZeroAppAuthTest {
                           "refresh_token": "%s",
                           "expires_in": 7200,
                           "refresh_token_expires_in": 604800,
-                          "scope": "bitable:app:readonly wiki:wiki:readonly docx:document docs:doc:readonly sheets:spreadsheet:readonly drive:drive:readonly drive:drive.search:readonly offline_access"
+                          "scope": "%s"
                         }
-                        """.formatted(activeUserToken, activeRefreshToken));
+                        """.formatted(activeUserToken, activeRefreshToken, deviceGrantedScopes.get()));
                 return;
             }
             if ("refresh_token".equals(grant)) {
@@ -263,6 +273,15 @@ class FeishuBitableZeroAppAuthTest {
         });
 
         // 8. Bitable tables / fields / records
+        mockFeishu.createContext("/open-apis/base/v3/bases/", ex -> {
+            requestedPaths.add(ex.getRequestURI().getPath());
+            if (!checkUserBearer(ex)) return;
+            writeJson(ex, 200, """
+                    {"code":0,"data":{"fields":["工单号","产线","良率"],"field_id_list":["fld1","fld2","fld3"],
+                    "field_type_list":["text","text","number"],"record_id_list":["recV31","recV32"],
+                    "data":[["WO-V3-1","T11-L1",98.6],["WO-V3-2","T11-L2",97.2]],"has_more":false,"timezone":"Asia/Shanghai"}}
+                    """);
+        });
         mockFeishu.createContext("/open-apis/bitable/v1/apps/", ex -> {
             String path = ex.getRequestURI().getPath();
             requestedPaths.add(path);
@@ -362,17 +381,71 @@ class FeishuBitableZeroAppAuthTest {
         assertFalse(deviceScopesTried.get(0).contains("im:message.group_msg"));
         assertNotNull(start.get("scopeFallbackNote"));
 
-        // Poll 1: authorization_pending
-        Map<String, Object> p1 = feishuOAuth.pollDeviceFlow(wsA, flowId);
+        // 用另一个 FeishuOAuthService 实例模拟第二个 API Pod，验证流程已从进程内存迁移到共享 DB
+        FeishuOAuthService otherInstance = new FeishuOAuthService(jdbcTemplate, serviceCrypto, oauthProps);
+        // Poll 1（另一实例）: authorization_pending
+        Map<String, Object> p1 = otherInstance.pollDeviceFlow(wsA, flowId);
         assertEquals("pending", p1.get("status"));
-        // Poll 2: slow_down -> interval backs off
+        // Poll 2（原实例）: slow_down -> interval backs off 并持久化
         Map<String, Object> p2 = feishuOAuth.pollDeviceFlow(wsA, flowId);
         assertEquals("pending", p2.get("status"));
         assertEquals(Boolean.TRUE, p2.get("slowDown"));
         assertTrue(((Number) p2.get("interval")).intValue() >= 5);
-        // Poll 3: authorized
-        Map<String, Object> p3 = feishuOAuth.pollDeviceFlow(wsA, flowId);
+        // Poll 3（另一实例）: authorized
+        Map<String, Object> p3 = otherInstance.pollDeviceFlow(wsA, flowId);
         assertEquals("authorized", p3.get("status"));
+    }
+
+    @Test
+    void deviceFlowRecognizesActualModernFeishuScopes() {
+        deviceGrantedScopes.set("base:record:retrieve base:record:create wiki:node:read "
+                + "docx:document:readonly docs:document.content:read sheets:spreadsheet:read search:docs:read offline_access");
+        authorizeWorkspaceA();
+
+        Map<String, Object> st = feishuOAuth.statusView(wsA);
+        assertEquals(Boolean.TRUE, st.get("canReadBitable"));
+        assertEquals(Boolean.TRUE, st.get("canWriteBitable"));
+        assertEquals(Boolean.TRUE, feishuOAuth.canWorkspaceWriteBitable(wsA));
+        assertEquals(Boolean.TRUE, st.get("canReadWiki"));
+        assertEquals(Boolean.TRUE, st.get("canReadDocx"));
+        assertEquals(Boolean.TRUE, st.get("canReadSheets"));
+        assertEquals(Boolean.TRUE, st.get("canSearchDrive"));
+    }
+
+    @Test
+    void deviceFlowUsesBaseV3RecordReadForDirectAndRuntimeList() {
+        deviceGrantedScopes.set("base:record:read docx:document:readonly offline_access");
+        authorizeWorkspaceA();
+
+        Map<String, Object> st = feishuOAuth.statusView(wsA);
+        assertEquals(Boolean.TRUE, st.get("canReadBitable"));
+        assertEquals(Boolean.TRUE, st.get("canReadDocx"));
+
+        Map<String, Object> direct = userDocs.readDocByUrl(wsA, "https://tcl-csot.feishu.cn/wiki/WikiBitable1", "");
+        assertEquals(2, direct.get("total"));
+        assertEquals("WO-V3-1", ((JsonNode) direct.get("items")).get(0).path("fields").path("工单号").asText());
+        assertEquals(List.of("工单号", "产线", "良率"), direct.get("fieldNames"));
+
+        Map<String, Object> bound = userDocs.bindBitableForApp(wsA, "https://tcl-csot.feishu.cn/wiki/WikiBitable1", "新版权限表", "");
+        Map<String, Object> runtime = connectors.bitableListForWorkspace(wsA, String.valueOf(bound.get("connectorId")), null, Map.of("pageSize", 2));
+        assertEquals(2, runtime.get("total"));
+        assertEquals("WO-V3-2", ((JsonNode) runtime.get("items")).get(1).path("fields").path("工单号").asText());
+        assertTrue(requestedPaths.contains("/open-apis/base/v3/bases/bascnAllowed1/tables/tblMain/records"));
+    }
+
+    @Test
+    void deviceFlowDoesNotTreatRequestedScopesAsGrantedWhenTokenOmitsScope() {
+        deviceGrantedScopes.set("");
+        authorizeWorkspaceA();
+
+        Map<String, Object> st = feishuOAuth.statusView(wsA);
+        assertEquals(Boolean.TRUE, st.get("connected"));
+        assertFalse(st.containsKey("grantedScopes"));
+        assertEquals(Boolean.FALSE, st.get("canReadBitable"));
+        assertEquals(Boolean.FALSE, st.get("canReadWiki"));
+        assertEquals(Boolean.FALSE, st.get("canReadDocx"));
+        assertEquals(Boolean.FALSE, st.get("canReadSheets"));
+        assertEquals(Boolean.FALSE, st.get("canSearchDrive"));
     }
 
     @Test

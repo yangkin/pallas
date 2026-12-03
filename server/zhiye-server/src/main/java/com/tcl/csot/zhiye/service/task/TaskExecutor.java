@@ -99,6 +99,9 @@ public class TaskExecutor {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService enterpriseConnectors;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
+
     public TaskExecutor(TaskRepository tasks, TaskEvents events, TaskSignals signals, TaskService taskService,
                         AppRepository apps, MessageRepository messages, DraftRepository drafts, VersionRepository versions,
                         VersionService versionService, GitService git, SandboxProvider sandbox, TaskTokenService tokens,
@@ -182,6 +185,7 @@ public class TaskExecutor {
     }
 
     static final List<String> CLOUD_CONFIRM_ITEMS = List.of("PostgreSQL 数据库（这个应用独立的一份表）", "文件存储（图片、附件、导出文件）", "预览页自动注入 SDK，不需要自己部署服务端");
+    static final List<String> STORAGE_CONFIRM_ITEMS = List.of("对象存储（图片、文档、附件）", "按应用隔离，不创建云数据库", "预览和发布页面自动注入文件存储 SDK");
 
     /** runner 的 request_confirm：cloud 已启用就直接放行；cloud/choice 发确认卡等用户选 */
     private void onConfirmEvent(TaskContext ctx, JsonNode ev) {
@@ -203,16 +207,21 @@ public class TaskExecutor {
             events.emit(ctx.id(), "confirm", p);
             return;
         }
-        if (!"cloud".equals(kind)) { r.sendAsync("confirm", Json.obj().put("confirmId", id).put("accept", false)); return; }
-        if (cloud != null && cloud.isOn(ctx.task.appId())) {
+        if (!"cloud".equals(kind) && !"storage".equals(kind)) { r.sendAsync("confirm", Json.obj().put("confirmId", id).put("accept", false)); return; }
+        if ("cloud".equals(kind) && cloud != null && cloud.isOn(ctx.task.appId())) {
             r.sendAsync("confirm", Json.obj().put("confirmId", id).put("accept", true).put("note", "这个应用之前已经启用了云服务。"));
+            return;
+        }
+        if ("storage".equals(kind) && appStorage != null && appStorage.isOn(ctx.task.appId())) {
+            r.sendAsync("confirm", Json.obj().put("confirmId", id).put("accept", true).put("note", "这个应用之前已经启用了独立文件存储。"));
             return;
         }
         ctx.pendingConfirmId = id;
         ctx.pendingConfirmKind = kind;
-        p.put("title", "是否要启用 Pallas 云服务？");
+        p.put("title", "storage".equals(kind) ? "是否要开通独立文件存储？" : "是否要启用 Pallas 云服务？");
         com.fasterxml.jackson.databind.node.ArrayNode items = p.putArray("items");
-        CLOUD_CONFIRM_ITEMS.forEach(items::add);
+        List<String> labels = "storage".equals(kind) ? STORAGE_CONFIRM_ITEMS : CLOUD_CONFIRM_ITEMS;
+        labels.forEach(items::add);
         events.emit(ctx.id(), "confirm", p);
     }
 
@@ -244,6 +253,10 @@ public class TaskExecutor {
             if (on.get("tables") instanceof List<?> ts) for (Object t : ts)
                 if (t instanceof Map<?, ?> m) { if (names.length() > 0) names.append("、"); names.append(m.get("name")); }
             note = "当前已有的表：" + names + "。在 cloud/schema.sql 里声明这个应用需要的表，任务成功后平台会自动建表。";
+        } else if (accept && "storage".equals(kind)) {
+            AppRow app = apps.findById(ctx.task.appId()).orElseThrow();
+            appStorage.enable(app.workspaceId(), app.id());
+            note = "独立文件存储已启用，没有创建云数据库。页面可使用 zhiye.storage 上传、下载、列举和删除文件。";
         }
         r.sendAsync("confirm", Json.obj().put("confirmId", id).put("accept", accept).put("note", note));
         return true;
@@ -603,6 +616,7 @@ public class TaskExecutor {
         // 启用了云服务的应用：告诉 agent 怎么用（预览页已经注入了 SDK 和令牌）
         boolean cloudOn = jdbc.sql("select count(*) from app_cloud where app_id = ? and status = 'on'").params(app.id()).query(Long.class).single() > 0;
         init.put("cloudEnabled", cloudOn);
+        init.put("storageEnabled", appStorage != null && appStorage.isOn(app.id()));
         init.put("maxTurns", props.task().maxAgentTurns());
         JsonNode ir = call(ctx, "init", init);
         if (ir.hasNonNull("sessionFile")) ctx.sessionFile = ir.get("sessionFile").asText();
@@ -627,6 +641,9 @@ public class TaskExecutor {
         phase(ctx, "RUNNING", "正在编写代码", 20);
         String instruction = modify ? Prompts.modify(input.path("content").asText(), elementContext, app.projectKind())
                 : Prompts.generate(app, assetPaths(ctx, app, app.assetIds()));
+        if (!app.isSkill() && !app.isScript() && appStorage != null) {
+            instruction += Prompts.storageGuidance(appStorage.isOn(app.id()), app.isService());
+        }
         // 纯静态 HTML 页面不注入无关的企业连接器说明，避免分散模型注意力
         if (!app.isSkill() && !"static".equals(app.projectKind()) && enterpriseConnectors != null) {
             String connGuide = enterpriseConnectors.promptGuideForAgent(app.workspaceId(), app.isService(), cloudOn);
@@ -1144,6 +1161,26 @@ public class TaskExecutor {
     }
 
     // ================= import =================
+    private boolean adaptImportedUploads(TaskContext ctx, AppRow app) throws Exception {
+        List<String> paths = com.tcl.csot.zhiye.service.importer.UploadStorageInspector.inspect(ctx.workspace);
+        if (paths.isEmpty()) return false;
+        if (appStorage == null) throw new TaskContext.Fail("STORAGE_UNAVAILABLE", "当前环境未启用独立对象存储，无法适配上传功能");
+        appStorage.enable(app.workspaceId(), app.id());
+        if (ctx.runner == null) {
+            startRunner(ctx, false);
+            ctx.prepared = true;
+        }
+        phase(ctx, "RUNNING", "正在把上传功能接入对象存储", 45);
+        events.emit(ctx.id(), "tool", Map.of("id", "storage-adapt", "name", "storage",
+                "summary", "启用独立对象存储并适配上传 · " + String.join("、", paths.stream().limit(3).toList()),
+                "state", "end", "ok", true));
+        prompt(ctx, Prompts.adaptImportedUploads(paths, app.isService()));
+        if (!com.tcl.csot.zhiye.service.importer.UploadStorageInspector.hasPlatformStorageIntegration(ctx.workspace, app.isService())) {
+            throw new TaskContext.Fail("STORAGE_ADAPTATION_INCOMPLETE", "上传适配没有落到源码，已停止导入和发布。请重试，或在导入后让 AI 继续完成对象存储适配。");
+        }
+        return true;
+    }
+
     private void runImport(TaskContext ctx) throws Exception {
         TaskRow t = ctx.task;
         AppRow app = apps.findById(t.appId()).orElseThrow(() -> new TaskContext.Fail("NOT_FOUND", "应用不存在"));
@@ -1199,6 +1236,7 @@ public class TaskExecutor {
             if (ins.has("ok") && !ins.path("ok").asBoolean())
                 throw new TaskContext.Fail("INSTALL_FAILED", "安装依赖失败：" + ins.path("log").asText(ins.path("detail").asText("")) + prebuiltHint);
         }
+        adaptImportedUploads(ctx, app);
         phase(ctx, "VERIFYING", "正在构建与校验", 60);
         JsonNode v = verify(ctx, kind);
         v.path("notes").forEach(notes::add);
@@ -1290,6 +1328,7 @@ public class TaskExecutor {
 
         jdbc.sql("update app set project_kind = 'service' where id = ?").param(app.id()).update();
         app = apps.findById(app.id()).orElseThrow();
+        adaptImportedUploads(ctx, app);
         VersionRow ver = commit(ctx, app, "导入单体项目并部署", "import", false);
 
         phase(ctx, "VERIFYING", "正在构建并启动单体服务", 55);
@@ -1524,6 +1563,11 @@ public class TaskExecutor {
         String lower = safeName.toLowerCase(Locale.ROOT);
         String stem = assetStem(safeName);
         try {
+            if (com.tcl.csot.zhiye.util.EncryptedDocs.isEncryptedContainer(data)) {
+                String md = "# " + origName + "\n\n> " + com.tcl.csot.zhiye.util.EncryptedDocs.encryptedHint(origName) + "\n";
+                Files.writeString(workspace.resolve(dir + stem + "-parsed.md"), md, java.nio.charset.StandardCharsets.UTF_8);
+                return;
+            }
             if (lower.endsWith(".docx") || (mime != null && mime.toLowerCase(Locale.ROOT).contains("wordprocessingml.document"))) {
                 String mediaRelDir = dir + stem + "-media/";
                 String linkPrefix = skill ? ("./" + stem + "-media/") : ("./" + mediaRelDir.replaceFirst("^public/", ""));

@@ -278,7 +278,7 @@ export function toolSummary(cwd, name, args = {}, { created } = {}) {
       return `执行命令：${c.length > 60 ? c.slice(0, 60) + '…' : c}`
     }
     case 'todo_write': return '更新待办清单'
-    case 'request_confirm': return args.kind === 'cloud' ? '启用 Pallas 云服务' : args.kind === 'choice' ? `向你确认 · ${String(args.title || args.reason || '方案选择').slice(0, 28)}` : '请求确认'
+    case 'request_confirm': return args.kind === 'cloud' ? '启用 Pallas 云服务' : args.kind === 'storage' ? '开通独立文件存储' : args.kind === 'choice' ? `向你确认 · ${String(args.title || args.reason || '方案选择').slice(0, 28)}` : '请求确认'
     case 'screenshot': return `截图自查 · ${args.device === 'wide' ? '宽屏 1920' : '桌面'}${args.route ? ' ' + String(args.route).slice(0, 40) : ''}`
     case 'find_files': return `查找文件${args.pattern ? ' · ' + String(args.pattern).slice(0, 32) : args.dir ? ' · ' + String(args.dir).slice(0, 32) : ''}`
     case 'grep_files': return `搜索代码 · ${String(args.query || '').slice(0, 32)}`
@@ -364,7 +364,7 @@ export function createTodoExtension({ cwd, onTodo }) {
 
 // ---------------- 需要用户确认的操作 ----------------
 
-export const CONFIRM_KINDS = ['cloud', 'choice']
+export const CONFIRM_KINDS = ['cloud', 'storage', 'choice']
 export const CONFIRM_TIMEOUT_MS = 10 * 60 * 1000
 
 /**
@@ -379,9 +379,9 @@ export function createConfirmExtension({ emit, waiters, projectKind = 'template'
     pi.registerTool({
       name: 'request_confirm',
       label: '请求确认',
-      description: '需要用户拍板时调用：1) kind=cloud 为纯前端应用启用共享云服务（数据库与文件存储，全栈 service 项目不要调 cloud）；2) kind=choice 遇到影响实现方向或业务规则的关键歧义时，给用户 2～4 个清晰选项快速选择（第一项放你的推荐方案）。普通细节请自行合理决策，不要频繁打断用户。',
+      description: '需要用户拍板时调用：1) kind=cloud 为纯前端应用启用云数据库及配套云服务（全栈 service 项目不要调 cloud）；2) kind=storage 为任意网页/全栈应用单独启用对象存储，不创建数据库；3) kind=choice 遇到影响实现方向或业务规则的关键歧义时，给用户 2～4 个清晰选项快速选择（第一项放推荐方案）。普通细节请自行合理决策，不要频繁打断用户。',
       parameters: Type.Object({
-        kind: Type.Union(CONFIRM_KINDS.map((k) => Type.Literal(k)), { description: '操作类型：cloud = 启用云服务；choice = 向用户确认关键方案/规则选择' }),
+        kind: Type.Union(CONFIRM_KINDS.map((k) => Type.Literal(k)), { description: '操作类型：cloud = 云数据库；storage = 独立文件存储；choice = 方案选择' }),
         title: Type.Optional(Type.String({ description: '仅 choice 时填写：确认卡标题（例如「审批驳回后如何流转？」），不超过 60 字' })),
         reason: Type.String({ description: '简要说明为什么需要确认（显示给用户），不超过 220 字' }),
         options: Type.Optional(Type.Array(Type.String({ description: '单个选项文字，不超过 100 字' }), { description: '仅 choice 时必填：2～4 个清晰完整选项，第一项为推荐方案' })),

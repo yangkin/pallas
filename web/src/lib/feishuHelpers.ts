@@ -217,3 +217,35 @@ export function formatBitableTestSummary(res: Record<string, unknown> | null | u
   }
   return parts.join(' · ');
 }
+
+export const FEISHU_FLOW_STORAGE_KEY = 'pallas.feishu.oauth.flow';
+
+const FEISHU_SCOPE_DOMAIN_LABELS: Record<string, string> = {
+  bitable: '多维表格',
+  wiki: '知识库 Wiki',
+  docx: '云文档 Docx',
+  docs: '云文档',
+  sheets: '电子表格',
+  drive: '云空间',
+  contact: '通讯录',
+  im: '消息与群组',
+  calendar: '日历',
+  task: '任务',
+  minutes: '妙记',
+  search: '搜索',
+};
+
+/** 把 Device Flow 返回的真实 scope 字符串按业务域分组展示，避免只显示数量不显示权限内容。 */
+export function groupFeishuScopes(rawScope: string | null | undefined): Array<{ domain: string; label: string; scopes: string[] }> {
+  const scopes = [...new Set((rawScope ?? '').trim().split(/[\s,]+/).filter(Boolean))].sort();
+  const groups = new Map<string, { domain: string; label: string; scopes: string[] }>();
+  for (const scope of scopes) {
+    const domain = scope.includes(':') ? scope.split(':', 1)[0] : scope;
+    const key = domain || 'other';
+    if (!groups.has(key)) {
+      groups.set(key, { domain: key, label: FEISHU_SCOPE_DOMAIN_LABELS[key] ?? key, scopes: [] });
+    }
+    groups.get(key)!.scopes.push(scope);
+  }
+  return [...groups.values()];
+}

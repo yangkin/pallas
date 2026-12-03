@@ -1061,7 +1061,16 @@ public class CloudService {
         store.put(key, bytes);
         String encoded = java.net.URLEncoder.encode(p, StandardCharsets.UTF_8).replace("+", "%20");
         String url = (basePrefix == null ? "/cloud/" + c.appId() : basePrefix) + "/storage?path=" + encoded;
-        return Map.of("path", p, "size", bytes.length, "url", url, "contentType", guessContentType(p));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("path", p);
+        out.put("size", bytes.length);
+        out.put("url", url);
+        out.put("contentType", guessContentType(p));
+        if (com.tcl.csot.zhiye.util.EncryptedDocs.isEncryptedContainer(bytes)) {
+            out.put("encrypted", true);
+            out.put("encryptedHint", com.tcl.csot.zhiye.util.EncryptedDocs.storageEncryptedHint(p));
+        }
+        return out;
     }
 
     public Optional<byte[]> readFile(Cloud c, String path) throws java.io.IOException {

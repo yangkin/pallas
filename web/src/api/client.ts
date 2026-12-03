@@ -198,6 +198,8 @@ export interface ConsoleOverview {
   counts: Record<string, number>;
   presets: CloudPreset[];
   access: AccessLevel;
+  cloudEnabled: boolean;
+  storageEnabled: boolean;
   dbQuota?: import('./types').CloudDbQuotaInfo;
 }
 export type CloudRow = Record<string, unknown> & { id: number };
@@ -301,9 +303,11 @@ async function askStream(
 export const api = {
   // 工作空间与元信息
   meta: () => request<Meta>('/api/meta'),
-  cloudStatus: (appId: string) => request<{ enabled: boolean; status: string; schema: string | null; tables: { name: string; columns: Record<string, string>; policy: unknown }[]; storagePrefix: string | null }>(`/api/apps/${enc(appId)}/cloud`),
+  cloudStatus: (appId: string) => request<{ enabled: boolean; status: string; schema: string | null; tables: { name: string; columns: Record<string, string>; policy: unknown }[]; storagePrefix: string | null; storageEnabled: boolean; cloudEnabled: boolean }>(`/api/apps/${enc(appId)}/cloud`),
   cloudEnable: (appId: string) => request<{ enabled: boolean; token: string; tables: { name: string; columns: Record<string, string> }[] }>(`/api/apps/${enc(appId)}/cloud/enable`, { method: 'POST' }),
   cloudDisable: (appId: string) => request<{ status: string }>(`/api/apps/${enc(appId)}/cloud/disable`, { method: 'POST' }),
+  storageEnable: (appId: string) => request<{ storageEnabled: boolean; storagePrefix: string; cloudEnabled: boolean }>(`/api/apps/${enc(appId)}/cloud/storage/enable`, { method: 'POST' }),
+  storageDisable: (appId: string) => request<{ storageEnabled: boolean; storagePrefix: string; cloudEnabled: boolean }>(`/api/apps/${enc(appId)}/cloud/storage/disable`, { method: 'POST' }),
   cloudToken: (appId: string) => request<{ token: string; expiresIn: number }>(`/api/apps/${enc(appId)}/cloud/token`, { method: 'POST' }),
   // 发布访问设置与数据控制台
   access: (appId: string) => request<SiteAccess>(`/api/apps/${enc(appId)}/access`),
@@ -332,6 +336,14 @@ export const api = {
       logs: { name: string; ok: boolean; durationMs: number; error: string | null; logs: string | null; caller: string | null; at: string }[];
     }>(`/api/apps/${enc(appId)}/cloud/console/functions`),
   consoleFiles: (appId: string) => request<{ files: string[] }>(`/api/apps/${enc(appId)}/cloud/console/files`),
+  consoleUploadFile: (appId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return request<{ path: string; size: number; url: string; contentType?: string; encrypted?: boolean; encryptedHint?: string }>(
+      `/api/apps/${enc(appId)}/cloud/console/files`,
+      { method: 'POST', form },
+    );
+  },
   consoleFileUrl: (appId: string, path: string) => `/api/apps/${enc(appId)}/cloud/console/files/download${qs({ path })}`,
   consoleDeleteFile: (appId: string, path: string) =>
     request<void>(`/api/apps/${enc(appId)}/cloud/console/files${qs({ path })}`, { method: 'DELETE' }),

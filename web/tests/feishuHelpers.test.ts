@@ -4,6 +4,7 @@ import {
   bitableAuthBadge,
   formatBitableTestSummary,
   formatFeishuScopeBadges,
+  groupFeishuScopes,
   parseFeishuBitableUrl,
   replaceBitableUrlTableId,
   validateBitableDraft,
@@ -132,4 +133,12 @@ test('formats test summary including fields and identity label', () => {
   assert.ok(text.includes('共 18 条记录'));
   assert.ok(text.includes('表头：工单号、产线、良率、状态 等 5 列'));
   assert.ok(text.includes('应用身份授权'));
+});
+
+
+test('groups actual requested scopes by business domain for visible authorization details', () => {
+  const groups = groupFeishuScopes('bitable:app:readonly wiki:wiki:readonly docx:document sheets:spreadsheet:readonly offline_access');
+  assert.deepEqual(groups.map((g) => g.domain), ['bitable', 'docx', 'offline_access', 'sheets', 'wiki']);
+  assert.deepEqual(groups.find((g) => g.domain === 'bitable')?.scopes, ['bitable:app:readonly']);
+  assert.equal(groups.find((g) => g.domain === 'wiki')?.label, '知识库 Wiki');
 });

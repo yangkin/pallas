@@ -8,7 +8,7 @@
 | 能力 | 前端用法（`window.zhiye`） | 说明 |
 | --- | --- | --- |
 | 数据库 | `cloud.db.list/insert/update/remove/increment/aggregate` | 每个应用一个 schema `app_{appId}`；表在 `cloud/schema.sql` 声明 |
-| 文件存储 | `cloud.storage.upload/download` | 按应用隔离的对象存储前缀 |
+| 文件存储 | `storage.upload/uploadFile/download/list/remove`（兼容 `cloud.storage`） | 按应用隔离的对象存储前缀；可独立开启，不创建数据库 Schema |
 | 当前用户 | `user`（`{id, loginName, name, email, admin}`，未登录为 null）、`auth.login()/logout()` | 发布后按访问设置走公司统一登录 |
 | 数据源 | `source.query(name, params)` | 公司内部只读接口，见 `docs/data-sources.md` |
 | 云函数 | `fn.call(name, args)` | `functions/{name}.ts`，Deno 沙箱执行 |
@@ -77,6 +77,7 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 | 位置 | 内容 |
 | --- | --- |
 | `server/.../cloud/CloudService.java` | 控制面（启用、表结构应用）+ 数据面（CRUD、聚合、存储） |
+| `server/.../cloud/AppStorageService.java` | V64 独立存储开关、工作空间鉴权、兼容历史前缀、托管服务令牌 |
 | `server/.../cloud/CloudPolicy.java` | `policies.json` 解析、预设、字段规则、状态流转 |
 | `server/.../cloud/AccessService.java` | 访问级别、管理员、预览身份、站点会话、一次性登录码 |
 | `server/.../site/SiteFilter.java` | 预览 / 发布站点、SDK 注入、同源 `/__zhiye/*`、登录拦截 |

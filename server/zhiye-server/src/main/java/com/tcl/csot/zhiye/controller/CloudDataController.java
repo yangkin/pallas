@@ -1,6 +1,7 @@
 package com.tcl.csot.zhiye.controller;
 
 import com.tcl.csot.zhiye.service.cloud.AccessService;
+import com.tcl.csot.zhiye.service.cloud.AppStorageService;
 import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 
@@ -35,10 +36,12 @@ public class CloudDataController {
     public static final String ATTR_WHO = "zhiye.site.who";
 
     private final CloudService cloud;
+    private final AppStorageService storage;
     private final AccessService access;
 
-    public CloudDataController(CloudService cloud, AccessService access) {
+    public CloudDataController(CloudService cloud, AppStorageService storage, AccessService access) {
         this.cloud = cloud;
+        this.storage = storage;
         this.access = access;
     }
 
@@ -53,6 +56,19 @@ public class CloudDataController {
         CloudService.Bound b = cloud.authBound(token);
         if (!b.cloud().appId().equals(appId)) throw ApiException.notFound("应用");
         return new Ctx(b.cloud(), access.previewWho(appId, b.role()));
+    }
+
+    private Ctx storageCtx(String appId, HttpServletRequest req) {
+        if (req.getAttribute(ATTR_APP) instanceof String siteApp && appId == null)
+            return new Ctx(storage.requireOn(siteApp), (CloudPolicy.Who) req.getAttribute(ATTR_WHO));
+        if (appId == null) throw ApiException.notFound("应用");
+        String header = req.getHeader("Authorization");
+        String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : header;
+        boolean serviceToken = token != null && token.startsWith("zct1.");
+        String tokenAppId = serviceToken ? storage.verifyServiceToken(token) : cloud.verifyToken(token);
+        if (!tokenAppId.equals(appId)) throw ApiException.notFound("应用");
+        String role = serviceToken ? "admin" : cloud.tokenRole(token);
+        return new Ctx(storage.requireOn(appId), access.previewWho(appId, role));
     }
 
     /** 当前身份：未登录为 null */
@@ -116,7 +132,7 @@ public class CloudDataController {
     @PostMapping("/storage")
     public Map<String, Object> upload(@PathVariable(required = false) String appId, @RequestParam String path,
                                       @RequestBody(required = false) byte[] body, HttpServletRequest req) throws Exception {
-        Ctx c = ctx(appId, req);
+        Ctx c = storageCtx(appId, req);
         return cloud.putFile(c.cloud(), path, body == null ? new byte[0] : body, storageBase(appId, c.cloud()));
     }
 
@@ -124,7 +140,7 @@ public class CloudDataController {
     public Map<String, Object> uploadMultipart(@PathVariable(required = false) String appId,
                                                @RequestParam(required = false) String path,
                                                @RequestPart("file") MultipartFile file, HttpServletRequest req) throws Exception {
-        Ctx c = ctx(appId, req);
+        Ctx c = storageCtx(appId, req);
         String name = (path != null && !path.isBlank()) ? path
                 : (file.getOriginalFilename() == null || file.getOriginalFilename().isBlank() ? "file" : file.getOriginalFilename());
         return cloud.putFile(c.cloud(), name, file.getBytes(), storageBase(appId, c.cloud()));
@@ -133,14 +149,14 @@ public class CloudDataController {
     @GetMapping(value = "/storage", params = "path")
     public ResponseEntity<byte[]> download(@PathVariable(required = false) String appId, @RequestParam String path,
                                            HttpServletRequest req) throws Exception {
-        return serveStoredFile(ctx(appId, req).cloud(), path);
+        return serveStoredFile(storageCtx(appId, req).cloud(), path);
     }
 
     @GetMapping("/storage/{*subpath}")
     public ResponseEntity<byte[]> downloadByPath(@PathVariable(required = false) String appId, @PathVariable String subpath,
                                                  HttpServletRequest req) throws Exception {
         String p = subpath != null && subpath.startsWith("/") ? subpath.substring(1) : subpath;
-        return serveStoredFile(ctx(appId, req).cloud(), p);
+        return serveStoredFile(storageCtx(appId, req).cloud(), p);
     }
 
     private ResponseEntity<byte[]> serveStoredFile(CloudService.Cloud c, String path) throws Exception {
@@ -160,13 +176,13 @@ public class CloudDataController {
 
     @GetMapping("/storage")
     public List<String> files(@PathVariable(required = false) String appId, HttpServletRequest req) throws Exception {
-        return cloud.listFiles(ctx(appId, req).cloud());
+        return cloud.listFiles(storageCtx(appId, req).cloud());
     }
 
     @DeleteMapping("/storage")
     public ResponseEntity<Void> deleteFile(@PathVariable(required = false) String appId, @RequestParam String path,
                                            HttpServletRequest req) throws Exception {
-        cloud.deleteFile(ctx(appId, req).cloud(), path);
+        cloud.deleteFile(storageCtx(appId, req).cloud(), path);
         return ResponseEntity.noContent().build();
     }
 }
