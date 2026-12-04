@@ -225,3 +225,26 @@ test('bounded bash 强制默认超时并杀死整个子进程树', async () => {
     }
   }
 })
+
+test('读路径与 bash 读取守卫拦截符号链接逃逸到工作区外或敏感文件', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const outsideFile = path.join(os.tmpdir(), `zhiye-guard-outside-${Date.now()}.txt`)
+  fs.writeFileSync(outsideFile, 'secret')
+  const envFile = path.join(ws, '.env')
+  fs.writeFileSync(envFile, 'API_KEY=123')
+  const escapeLink = path.join(ws, 'src', 'escape-link.txt')
+  const envLink = path.join(ws, 'src', 'env-link.txt')
+  try {
+    fs.symlinkSync(outsideFile, escapeLink)
+    fs.symlinkSync(envFile, envLink)
+    assert.ok(checkReadPath(ws, 'src/escape-link.txt'), '应拦截指向工作区外的符号链接读取')
+    assert.ok(checkReadPath(ws, 'src/env-link.txt'), '应拦截指向 .env 的符号链接读取')
+    assert.ok(checkBash(ws, 'cat src/escape-link.txt', { projectKind: 'template' }), 'bash cat 应拦截工作区外符号链接')
+  } finally {
+    try { fs.unlinkSync(escapeLink) } catch {}
+    try { fs.unlinkSync(envLink) } catch {}
+    try { fs.unlinkSync(envFile) } catch {}
+    try { fs.unlinkSync(outsideFile) } catch {}
+  }
+})

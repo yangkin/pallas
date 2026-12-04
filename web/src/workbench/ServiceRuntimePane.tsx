@@ -251,8 +251,9 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
   // 实时 SSE 部署流水日志
   const [sseLines, setSseLines] = useState<{ type: string; stage: string; line: string; ts: string }[]>([]);
   useEffect(() => {
+    setSseLines([]);
     if (sub !== 'logs' || logView !== 'sse') return;
-    const es = new EventSource(api.serviceDeployLogStreamUrl(app.id));
+    const es = new EventSource(api.serviceDeployLogStreamUrl(app.id), { withCredentials: true });
     const push = (e: Event) => {
       const me = e as MessageEvent;
       if (typeof me.data !== 'string' || !me.data.trim()) return;

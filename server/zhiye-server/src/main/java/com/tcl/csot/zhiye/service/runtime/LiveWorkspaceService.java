@@ -125,7 +125,12 @@ public class LiveWorkspaceService {
         LiveProc lp = running.get(appId);
         boolean alive = lp != null && lp.process.isAlive();
         boolean processExpected = row != null && row.devPid() != null;
-        String effStatus = alive ? "running" : (row == null ? "idle" : ("running".equals(row.status()) && processExpected ? "sleeping" : row.status()));
+        boolean freshRemoteRunning = !alive && row != null && "running".equals(row.status())
+                && row.lastActiveAt() != null
+                && row.lastActiveAt().plusSeconds(Math.max(5, row.idleSleepMin()) * 60L).isAfter(Instant.now());
+        String effStatus = alive ? "running"
+                : (freshRemoteRunning ? "running"
+                : (row == null ? "idle" : ("running".equals(row.status()) && processExpected ? "sleeping" : row.status())));
         Path dir = liveRoot(appId);
         boolean hasNodeModules = Files.isDirectory(dir.resolve("node_modules"));
         boolean hasDist = Files.isDirectory(dir.resolve("dist"));
@@ -133,7 +138,8 @@ public class LiveWorkspaceService {
         m.put("appId", appId);
         m.put("projectKind", app.projectKind());
         m.put("status", effStatus);
-        m.put("alive", alive);
+        m.put("alive", alive || freshRemoteRunning);
+        m.put("runningOnOtherNode", freshRemoteRunning);
         m.put("devPort", alive ? Integer.valueOf(lp.port) : (row != null ? row.devPort() : null));
         m.put("devMode", alive ? lp.mode : null);
         m.put("devUrl", alive && lp.port > 0 ? "http://127.0.0.1:" + lp.port : null);
@@ -262,23 +268,79 @@ public class LiveWorkspaceService {
         return out;
     }
 
-    /** 实时 SSE Dev 日志流订阅。 */
+    /** 实时 SSE Dev 日志流订阅（本节点直接内存推送；跨副本落到其他节点时自动追尾共享 NAS 日志文件）。 */
     public SseEmitter streamLogs(String ws, String appId) {
         requireApp(ws, appId);
         SseEmitter emitter = new SseEmitter(10 * 60 * 1000L);
-        var subs = logSubscribers.computeIfAbsent(appId, k -> new CopyOnWriteArrayList<>());
-        subs.add(emitter);
-        Runnable cleanup = () -> subs.remove(emitter);
-        emitter.onCompletion(cleanup);
-        emitter.onTimeout(cleanup);
-        emitter.onError(e -> cleanup.run());
-        try {
-            for (String line : recentLogs(appId)) {
-                emitter.send(SseEmitter.event().name("log").data(Map.of("line", line)));
+        boolean localRunning = running.containsKey(appId);
+        if (localRunning) {
+            var subs = logSubscribers.computeIfAbsent(appId, k -> new CopyOnWriteArrayList<>());
+            subs.add(emitter);
+            Runnable cleanup = () -> subs.remove(emitter);
+            emitter.onCompletion(cleanup);
+            emitter.onTimeout(cleanup);
+            emitter.onError(e -> cleanup.run());
+            try {
+                for (String line : recentLogs(appId)) {
+                    emitter.send(SseEmitter.event().name("log").data(Map.of("line", line)));
+                }
+            } catch (Exception e) {
+                cleanup.run();
             }
-        } catch (Exception e) {
-            cleanup.run();
+            return emitter;
         }
+        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Runnable stop = () -> closed.set(true);
+        emitter.onCompletion(stop);
+        emitter.onTimeout(stop);
+        emitter.onError(e -> stop.run());
+        Threads.start("live-log-tail-" + appId, () -> {
+            Path logFile = sharedLogFile(appId);
+            long offset = 0L;
+            long lastPing = System.currentTimeMillis();
+            try {
+                for (String line : recentLogs(appId)) {
+                    if (closed.get()) return;
+                    emitter.send(SseEmitter.event().name("log").data(Map.of("line", line)));
+                }
+                if (Files.isRegularFile(logFile)) offset = Files.size(logFile);
+                while (!closed.get()) {
+                    Thread.sleep(700L);
+                    if (closed.get()) return;
+                    if (Files.isRegularFile(logFile)) {
+                        long size = Files.size(logFile);
+                        if (size < offset) offset = 0L;
+                        if (size > offset) {
+                            try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
+                                raf.seek(offset);
+                                byte[] chunk = new byte[(int) Math.min(65536L, size - offset)];
+                                int n = raf.read(chunk);
+                                if (n > 0) {
+                                    offset += n;
+                                    String text = new String(chunk, 0, n, StandardCharsets.UTF_8);
+                                    for (String line : text.split("\\r?\\n")) {
+                                        if (!line.isEmpty() && !closed.get()) {
+                                            emitter.send(SseEmitter.event().name("log").data(Map.of("line", line)));
+                                            lastPing = System.currentTimeMillis();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    long now = System.currentTimeMillis();
+                    if (now - lastPing >= 15_000L) {
+                        emitter.send(SseEmitter.event().comment("keepalive"));
+                        lastPing = now;
+                    }
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+            } finally {
+                closed.set(true);
+            }
+        });
         return emitter;
     }
 
@@ -636,12 +698,24 @@ public class LiveWorkspaceService {
         throw new IllegalStateException("活体开发服务监听超时");
     }
 
+    private Path sharedLogFile(String appId) {
+        return liveRoot(appId).resolve(".zhiye-live.log");
+    }
+
     private void appendLog(String appId, String line) {
         if (line == null) return;
         String clean = line.length() > 1000 ? line.substring(0, 1000) : line;
         Deque<String> buf = logBuffers.computeIfAbsent(appId, k -> new ConcurrentLinkedDeque<>());
         buf.addLast(clean);
         while (buf.size() > MAX_LOG_LINES) buf.pollFirst();
+        try {
+            Path f = sharedLogFile(appId);
+            Files.createDirectories(f.getParent());
+            if (Files.isRegularFile(f) && Files.size(f) > 256 * 1024L) {
+                Files.writeString(f, "", StandardCharsets.UTF_8, StandardOpenOption.TRUNCATE_EXISTING);
+            }
+            Files.writeString(f, clean + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception ignored) { }
         var subs = logSubscribers.get(appId);
         if (subs != null) {
             for (SseEmitter em : subs) {
@@ -653,7 +727,18 @@ public class LiveWorkspaceService {
 
     public List<String> recentLogs(String appId) {
         Deque<String> buf = logBuffers.get(appId);
-        return buf == null ? List.of() : new ArrayList<>(buf);
+        if (buf != null && !buf.isEmpty()) return new ArrayList<>(buf);
+        Path f = sharedLogFile(appId);
+        if (Files.isRegularFile(f)) {
+            try {
+                List<String> lines = Files.readAllLines(f, StandardCharsets.UTF_8);
+                if (lines.size() > MAX_LOG_LINES) {
+                    return new ArrayList<>(lines.subList(lines.size() - MAX_LOG_LINES, lines.size()));
+                }
+                return lines;
+            } catch (Exception ignored) { }
+        }
+        return List.of();
     }
 
     private void touch(String appId) {

@@ -33,7 +33,13 @@
 
   function qs(params) {
     if (!params) return '';
-    var s = new URLSearchParams(params).toString();
+    var sp = new URLSearchParams();
+    Object.keys(params).forEach(function (k) {
+      var v = params[k];
+      if (v === undefined || v === null) return;
+      sp.append(k, String(v));
+    });
+    var s = sp.toString();
     return s ? '?' + s : '';
   }
 
@@ -159,7 +165,16 @@
         headers: cfg.token ? { Authorization: 'Bearer ' + cfg.token } : {},
         credentials: site ? 'same-origin' : 'omit',
       });
-      if (!res.ok) throw new Error('文件不存在');
+      if (!res.ok) {
+        var errMsg = res.status === 404 ? '文件不存在' : ('下载失败（' + res.status + '）');
+        try {
+          var errData = JSON.parse(await res.text());
+          if (errData && errData.message) errMsg = errData.message;
+        } catch (e) { /* 非 JSON 响应体 */ }
+        var err = new Error(errMsg);
+        err.status = res.status;
+        throw err;
+      }
       return URL.createObjectURL(await res.blob());
     },
     list: function () { return call('GET', '/storage'); },
@@ -174,17 +189,17 @@
     appId: cfg.appId,
     db: {
       /** 列表：{limit, offset, order: 'id'|'-col'|多列（逗号分隔、每列可加 '-' 前缀，如 '-report_date,line'）, after, 字段: 值, 字段__gte/__lte/__gt/__lt/__ne/__like/__in} → {rows, total, next} */
-      list: function (table, params) { return call('GET', '/db/' + table + qs(params)); },
-      insert: function (table, row) { return call('POST', '/db/' + table, row); },
-      update: function (table, id, row) { return call('PATCH', '/db/' + table + '/' + id, row); },
-      remove: function (table, id) { return call('DELETE', '/db/' + table + '/' + id); },
+      list: function (table, params) { return call('GET', '/db/' + encodeURIComponent(table) + qs(params)); },
+      insert: function (table, row) { return call('POST', '/db/' + encodeURIComponent(table), row); },
+      update: function (table, id, row) { return call('PATCH', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id), row); },
+      remove: function (table, id) { return call('DELETE', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id)); },
       /** 原子加减（库存、计数）：opts = {min, max}，越界时报错不改 */
       increment: function (table, id, column, delta, opts) {
-        return call('POST', '/db/' + table + '/' + id + '/increment', Object.assign({ column: column, delta: delta }, opts || {}));
+        return call('POST', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id) + '/increment', Object.assign({ column: column, delta: delta }, opts || {}));
       },
       /** 聚合：{groupBy:[列], count:true, sum:[列], avg:[列], min:[列], max:[列], where:{同 list 的过滤}} → 行数组 */
       aggregate: async function (table, spec) {
-        var out = await call('POST', '/db/' + table + '/aggregate', spec || {});
+        var out = await call('POST', '/db/' + encodeURIComponent(table) + '/aggregate', spec || {});
         return out ? out.rows : [];
       },
     },

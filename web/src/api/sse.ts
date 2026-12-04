@@ -31,6 +31,8 @@ export function useTaskStream(
     if (!taskId) return;
     let closed = false;
     let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let lastSeq = 0;
     let finishedFired = false;
 
     const finish = async () => {
@@ -80,8 +82,18 @@ export function useTaskStream(
       };
     }
 
+    const scheduleReconnect = (delayMs: number) => {
+      if (closed || finishedFired) return;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!closed && !finishedFired) open();
+      }, delayMs);
+    };
+
     const open = () => {
-      es = new EventSource(api.taskEventsUrl(taskId), { withCredentials: true });
+      es?.close();
+      es = new EventSource(api.taskEventsUrl(taskId, lastSeq > 0 ? lastSeq : undefined), { withCredentials: true });
       es.onopen = () => !closed && setState((s) => ({ ...s, connected: true }));
       es.addEventListener('task', (ev) => {
         if (closed) return;
@@ -91,6 +103,7 @@ export function useTaskStream(
         } catch {
           return;
         }
+        if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
         setState((s) => reduceEvent(s, event));
         if (event.type === 'finished') void finish();
       });
@@ -103,9 +116,9 @@ export function useTaskStream(
             .then((task) => {
               if (closed) return;
               if (isTerminal(task.status)) void finish();
-              else setTimeout(() => !closed && open(), 3000);
+              else scheduleReconnect(3000);
             })
-            .catch(() => setTimeout(() => !closed && open(), 5000));
+            .catch(() => scheduleReconnect(5000));
         }
       };
     };
@@ -128,6 +141,7 @@ export function useTaskStream(
     }, 3000);
     return () => {
       closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.clearInterval(reconcile);
       es?.close();
     };
@@ -136,38 +150,85 @@ export function useTaskStream(
   return state;
 }
 
-/** 等待任务结束（用于「先保存草稿再发布」这种串行流程）。 */
+/** 等待任务结束（用于「先保存草稿再发布」这种串行流程；带 3 秒轮询兜底，防止 SSE 静默断连导致永久挂死）。 */
 export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): Promise<Task> {
   return new Promise((resolve, reject) => {
     let done = false;
-    const es = new EventSource(api.taskEventsUrl(taskId), { withCredentials: true });
-    const settle = async () => {
+    let lastSeq = 0;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+
+    const cleanup = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      window.clearInterval(reconcile);
+      es?.close();
+    };
+
+    const settle = async (prefetched?: Task) => {
       if (done) return;
       done = true;
-      es.close();
+      cleanup();
       try {
-        resolve(await api.getTask(taskId));
+        resolve(prefetched ?? (await api.getTask(taskId)));
       } catch (error) {
         reject(error);
       }
     };
-    es.addEventListener('task', (ev) => {
-      try {
-        const event: TaskEvent = JSON.parse((ev as MessageEvent).data);
-        onEvent?.(event);
-        if (event.type === 'finished') void settle();
-      } catch {
-        /* ignore */
-      }
-    });
-    es.onerror = () => {
+
+    const open = () => {
+      if (done) return;
+      es?.close();
+      es = new EventSource(api.taskEventsUrl(taskId, lastSeq > 0 ? lastSeq : undefined), { withCredentials: true });
+      es.addEventListener('task', (ev) => {
+        if (done) return;
+        try {
+          const event: TaskEvent = JSON.parse((ev as MessageEvent).data);
+          if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
+          onEvent?.(event);
+          if (event.type === 'finished') void settle();
+        } catch {
+          /* ignore */
+        }
+      });
+      es.onerror = () => {
+        if (done) return;
+        const closedNow = es?.readyState === EventSource.CLOSED;
+        api
+          .getTask(taskId)
+          .then((t) => {
+            if (done) return;
+            if (isTerminal(t.status)) void settle(t);
+            else if (closedNow) {
+              reconnectTimer = window.setTimeout(() => {
+                reconnectTimer = null;
+                open();
+              }, 3000);
+            }
+          })
+          .catch(() => {
+            if (!done && closedNow) {
+              reconnectTimer = window.setTimeout(() => {
+                reconnectTimer = null;
+                open();
+              }, 5000);
+            }
+          });
+      };
+    };
+
+    const reconcile = window.setInterval(() => {
       if (done) return;
       api
         .getTask(taskId)
         .then((t) => {
-          if (isTerminal(t.status)) void settle();
+          if (!done && isTerminal(t.status)) void settle(t);
         })
         .catch(() => undefined);
-    };
+    }, 3000);
+
+    open();
   });
 }

@@ -48,6 +48,12 @@ public class CloudService {
     private com.tcl.csot.zhiye.service.connector.AutomationTriggerService automationTriggers;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DatabaseQuotaService dbQuota;
+    /** 按应用粒度的 Schema 操作锁，避免不同应用的启用/建表互相阻塞 */
+    private final java.util.concurrent.ConcurrentHashMap<String, Object> schemaLocks = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private Object schemaLock(String appId) {
+        return schemaLocks.computeIfAbsent(appId, k -> new Object());
+    }
 
     public CloudService(JdbcClient jdbc, ObjectStore store, AppRepository apps, VersionRepository versions, GitService git) {
         this.jdbc = jdbc;
@@ -101,7 +107,13 @@ public class CloudService {
     }
 
     /** 启用：建 schema、按 cloud/schema.sql 建表，返回一次性的应用令牌 */
-    public synchronized Map<String, Object> enable(String ws, String appId) {
+    public Map<String, Object> enable(String ws, String appId) {
+        synchronized (schemaLock(appId)) {
+            return enableLocked(ws, appId);
+        }
+    }
+
+    private Map<String, Object> enableLocked(String ws, String appId) {
         AppRow app = require(ws, appId);
         if (app.isService()) {
             throw ApiException.validation("单体后端应用请前往工作台「服务托管」开启独立 PostgreSQL Schema 或 /data 持久化卷，无需启用静态云服务");
@@ -140,7 +152,13 @@ public class CloudService {
     }
 
     /** 任务成功后：已启用云服务的应用按新版本的 cloud/schema.sql 事务性补建表/列（PG 支持事务 DDL，任一表失败全部回滚）；未启用返回 -1 */
-    public synchronized int applySchema(String appId) {
+    public int applySchema(String appId) {
+        synchronized (schemaLock(appId)) {
+            return applySchemaLocked(appId);
+        }
+    }
+
+    private int applySchemaLocked(String appId) {
         Cloud c = find(appId).orElse(null);
         if (c == null || !"on".equals(c.status)) return -1;
         long t0 = System.currentTimeMillis();
@@ -561,7 +579,11 @@ public class CloudService {
         long exp;
         try { exp = Long.parseLong(parts[2]); } catch (NumberFormatException e) { throw invalidToken(); }
         String expect = parts.length == 5 ? sign(appId + ":" + exp + ":" + role) : sign(appId, exp);
-        if (!ROLES.contains(role) || !expect.equals(parts[parts.length - 1])) throw invalidToken();
+        String actual = parts[parts.length - 1];
+        if (!ROLES.contains(role)
+                || !java.security.MessageDigest.isEqual(expect.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8))) {
+            throw invalidToken();
+        }
         if (exp < System.currentTimeMillis() / 1000) throw new ApiException(HttpStatus.UNAUTHORIZED, "CLOUD_TOKEN_EXPIRED", "应用令牌已过期");
         return new String[]{appId, role};
     }
@@ -642,23 +664,73 @@ public class CloudService {
             if (!types.containsKey(col)) throw ApiException.validation("没有这个字段：" + col);
             String t = types.get(col), q = "\"" + col + "\"";
             switch (op) {
-                case "eq" -> { where.append(" and ").append(q).append(" = ?::").append(t); params.add(e.getValue()); }
-                case "ne" -> { where.append(" and ").append(q).append(" is distinct from ?::").append(t); params.add(e.getValue()); }
+                case "eq" -> {
+                    String val = validateFilterValue(col, t, e.getValue());
+                    where.append(" and ").append(q).append(" = ?::").append(t);
+                    params.add(val);
+                }
+                case "ne" -> {
+                    String val = validateFilterValue(col, t, e.getValue());
+                    where.append(" and ").append(q).append(" is distinct from ?::").append(t);
+                    params.add(val);
+                }
                 case "gte", "lte", "gt", "lt" -> {
+                    String val = validateFilterValue(col, t, e.getValue());
                     String sym = Map.of("gte", ">=", "lte", "<=", "gt", ">", "lt", "<").get(op);
-                    where.append(" and ").append(q).append(' ').append(sym).append(" ?::").append(t); params.add(e.getValue());
+                    where.append(" and ").append(q).append(' ').append(sym).append(" ?::").append(t);
+                    params.add(val);
                 }
                 case "like" -> { where.append(" and ").append(q).append("::text ilike ?"); params.add("%" + e.getValue().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"); }
                 case "in" -> {
                     String[] vals = e.getValue().split(",", -1);
                     if (vals.length > 100) throw ApiException.validation("__in 最多 100 个值");
                     where.append(" and ").append(q).append(" in (");
-                    for (int k = 0; k < vals.length; k++) { where.append(k == 0 ? "" : ", ").append("?::").append(t); params.add(vals[k].trim()); }
+                    for (int k = 0; k < vals.length; k++) {
+                        String val = validateFilterValue(col, t, vals[k].trim());
+                        where.append(k == 0 ? "" : ", ").append("?::").append(t);
+                        params.add(val);
+                    }
                     where.append(')');
                 }
                 default -> { }
             }
         }
+    }
+
+    /** 校验筛选参数是否符合 PostgreSQL 列类型，避免非法输入在 SQL 强制类型转换时抛出未捕获 500。 */
+    private static String validateFilterValue(String col, String type, String raw) {
+        if (raw == null) throw ApiException.validation("筛选字段「" + col + "」的值不能为空");
+        String norm = type == null ? "text" : type.toLowerCase(Locale.ROOT).trim();
+        if ("text".equals(norm)) return raw;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) throw ApiException.validation("筛选字段「" + col + "」的值不能为空（类型为 " + norm + "）");
+        try {
+            switch (norm) {
+                case "int", "integer" -> Integer.parseInt(trimmed);
+                case "bigint" -> Long.parseLong(trimmed);
+                case "real", "double precision", "numeric" -> new java.math.BigDecimal(trimmed);
+                case "boolean" -> {
+                    if (!"true".equalsIgnoreCase(trimmed) && !"false".equalsIgnoreCase(trimmed)) {
+                        throw new IllegalArgumentException("bad boolean");
+                    }
+                }
+                case "date" -> java.time.LocalDate.parse(trimmed);
+                case "timestamp", "timestamptz" -> {
+                    String iso = trimmed.replace(' ', 'T');
+                    boolean ok = false;
+                    try { java.time.Instant.parse(iso); ok = true; } catch (Exception ignored) { }
+                    if (!ok) try { java.time.OffsetDateTime.parse(iso); ok = true; } catch (Exception ignored) { }
+                    if (!ok) try { java.time.LocalDateTime.parse(iso); ok = true; } catch (Exception ignored) { }
+                    if (!ok) try { java.time.LocalDate.parse(trimmed); ok = true; } catch (Exception ignored) { }
+                    if (!ok) throw new IllegalArgumentException("bad timestamp");
+                }
+                case "jsonb" -> Json.M.readTree(trimmed);
+                default -> { }
+            }
+        } catch (Exception e) {
+            throw ApiException.validation("筛选字段「" + col + "」的值格式无效（期望 " + norm + "）：" + trimmed);
+        }
+        return trimmed;
     }
 
     private static void scope(String filter, CloudPolicy.Who who, StringBuilder where, List<Object> params) {
@@ -693,8 +765,9 @@ public class CloudService {
         String firstCol = orderCols.get(0);
         boolean desc = orderDirs.get(0).equals("desc");
         if (query.containsKey("after")) {
+            String afterVal = validateFilterValue("after", "bigint", query.get("after"));
             where.append(" and id ").append(desc ? "<" : ">").append(" ?::bigint");
-            params.add(query.get("after"));
+            params.add(afterVal);
         }
         long total = jdbc.sql("select count(*) from " + qt(c, table) + where).params(params.toArray()).query(Long.class).single();
         int limit = Math.max(1, Math.min(MAX_ROWS, parseInt(query.get("limit"), 50)));

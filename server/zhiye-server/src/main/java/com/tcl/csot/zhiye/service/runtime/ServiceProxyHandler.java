@@ -43,6 +43,11 @@ public class ServiceProxyHandler {
             "zhiye_ws", "zhiye_sso", "zhiye_admin", "zhiye_session", "jsessionid"
     );
 
+    /** 代理透传请求体上限（与平台 61MB 上传上限对齐），防止大包打爆站点网关堆内存。 */
+    static final long MAX_PROXY_BODY_BYTES = 64L * 1024 * 1024;
+    /** 超过 2MB 的请求体自动落盘临时文件后用 ofFile 发送：既零堆内存占用又保留精确 Content-Length（兼容 Python http.server 等不支持 chunked 请求的后端）。 */
+    static final int INLINE_BODY_THRESHOLD = 2 * 1024 * 1024;
+
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -86,6 +91,13 @@ public class ServiceProxyHandler {
             }
         }
 
+        String method = req.getMethod().toUpperCase(Locale.ROOT);
+        long declaredLen = declaredContentLength(req);
+        if (declaredLen > MAX_PROXY_BODY_BYTES) {
+            writeError(res, 413, "请求体过大", "单次请求体超过平台代理上限（64 MB）");
+            return null;
+        }
+
         String endpoint;
         try {
             endpoint = previewMode ? manager.ensurePreviewAwake(app.id()) : manager.ensureAwake(app.id());
@@ -101,32 +113,47 @@ public class ServiceProxyHandler {
         String encodedPath = encodeUriPath(cleanPath);
         URI targetUri = URI.create(base + encodedPath + (query != null && !query.isEmpty() ? "?" + query : ""));
 
-        String method = req.getMethod().toUpperCase(Locale.ROOT);
-        byte[] bodyBytes = ("GET".equals(method) || "HEAD".equals(method)) ? new byte[0] : req.getInputStream().readAllBytes();
-        if (bodyBytes.length == 0 && !("GET".equals(method) || "HEAD".equals(method))) {
-            String reqCt = req.getContentType();
-            if (reqCt != null && reqCt.toLowerCase(Locale.ROOT).startsWith("application/x-www-form-urlencoded")) {
-                Map<String, String[]> params = req.getParameterMap();
-                if (params != null && !params.isEmpty()) {
-                    StringBuilder form = new StringBuilder();
-                    for (var e : params.entrySet()) {
-                        for (String val : e.getValue()) {
-                            if (!form.isEmpty()) form.append('&');
-                            form.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8))
-                                    .append('=')
-                                    .append(URLEncoder.encode(val == null ? "" : val, StandardCharsets.UTF_8));
+        HttpRequest.BodyPublisher publisher = HttpRequest.BodyPublishers.noBody();
+        Path spoolFile = null;
+        if (!("GET".equals(method) || "HEAD".equals(method))) {
+            try {
+                SpoolResult spooled = spoolRequestBody(req);
+                spoolFile = spooled.file();
+                if (spoolFile != null) {
+                    publisher = HttpRequest.BodyPublishers.ofFile(spoolFile);
+                } else if (spooled.bytes() != null && spooled.bytes().length > 0) {
+                    publisher = HttpRequest.BodyPublishers.ofByteArray(spooled.bytes());
+                } else {
+                    String reqCt = req.getContentType();
+                    if (reqCt != null && reqCt.toLowerCase(Locale.ROOT).startsWith("application/x-www-form-urlencoded")) {
+                        Map<String, String[]> params = req.getParameterMap();
+                        if (params != null && !params.isEmpty()) {
+                            StringBuilder form = new StringBuilder();
+                            for (var e : params.entrySet()) {
+                                for (String val : e.getValue()) {
+                                    if (!form.isEmpty()) form.append('&');
+                                    form.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8))
+                                            .append('=')
+                                            .append(URLEncoder.encode(val == null ? "" : val, StandardCharsets.UTF_8));
+                                }
+                            }
+                            byte[] formBytes = form.toString().getBytes(StandardCharsets.UTF_8);
+                            if (formBytes.length > MAX_PROXY_BODY_BYTES) {
+                                writeError(res, 413, "请求体过大", "表单内容超过平台代理上限（64 MB）");
+                                return null;
+                            }
+                            publisher = HttpRequest.BodyPublishers.ofByteArray(formBytes);
                         }
                     }
-                    bodyBytes = form.toString().getBytes(StandardCharsets.UTF_8);
                 }
+            } catch (BodyTooLargeException e) {
+                writeError(res, 413, "请求体过大", "单次请求体超过平台代理上限（64 MB）");
+                return null;
             }
         }
-        HttpRequest.BodyPublisher publisher = bodyBytes.length == 0
-                ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofByteArray(bodyBytes);
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(targetUri)
-                .timeout(Duration.ofSeconds(60))
+                .timeout(Duration.ofSeconds(180))
                 .method(method, publisher);
 
         Enumeration<String> headerNames = req.getHeaderNames();
@@ -171,8 +198,16 @@ public class ServiceProxyHandler {
             writeError(res, 504, "请求被中断", e.getMessage());
             return null;
         } catch (IOException e) {
+            if (isBodyTooLarge(e)) {
+                writeError(res, 413, "请求体过大", "单次请求体超过平台代理上限（64 MB）");
+                return null;
+            }
             writeError(res, 502, "应用服务暂时不可达", "连接应用后端失败：" + e.getMessage());
             return null;
+        } finally {
+            if (spoolFile != null) {
+                try { Files.deleteIfExists(spoolFile); } catch (IOException ignored) { }
+            }
         }
 
         // 前后端一体 SPA 回退：后端对非 /api 路径返回 404 时尝试回退到前端 static/index.html
@@ -190,12 +225,17 @@ public class ServiceProxyHandler {
         }
 
         String upContentType = up.headers().firstValue("content-type").orElse("");
+        boolean isEventStream = upContentType.toLowerCase(Locale.ROOT).contains("text/event-stream");
         boolean hasHeadInject = (previewToken != null && !previewToken.isBlank()) || (extraHeadHtml != null && !extraHeadHtml.isBlank());
         boolean injectHtmlShim = hasHeadInject && !"HEAD".equals(method)
                 && upContentType.toLowerCase(Locale.ROOT).contains("text/html")
                 && up.headers().firstValue("content-encoding").isEmpty();
 
         res.setStatus(up.statusCode());
+        if (isEventStream) {
+            res.setHeader("X-Accel-Buffering", "no");
+            res.setHeader("Cache-Control", "no-cache");
+        }
         for (var entry : up.headers().map().entrySet()) {
             String lower = entry.getKey().toLowerCase(Locale.ROOT);
             if (HOP_BY_HOP.contains(lower)) continue;
@@ -215,6 +255,18 @@ public class ServiceProxyHandler {
             if (!"HEAD".equals(method)) {
                 if (injectHtmlShim) {
                     writeHtmlWithInjections(in.readAllBytes(), previewToken, extraHeadHtml, res);
+                } else if (isEventStream) {
+                    // SSE 流式响应必须逐块 flush，避免被容器缓冲直到连接关闭
+                    var out = res.getOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n > 0) {
+                            out.write(buf, 0, n);
+                            out.flush();
+                            res.flushBuffer();
+                        }
+                    }
                 } else {
                     in.transferTo(res.getOutputStream());
                 }
@@ -318,5 +370,74 @@ public class ServiceProxyHandler {
 
     private static String esc(String s) {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private static long declaredContentLength(HttpServletRequest req) {
+        long len = req.getContentLengthLong();
+        if (len >= 0) return len;
+        String hdr = req.getHeader("Content-Length");
+        if (hdr != null && !hdr.isBlank()) {
+            try { return Long.parseLong(hdr.trim()); } catch (NumberFormatException ignored) { }
+        }
+        return -1L;
+    }
+
+    private static boolean isBodyTooLarge(Throwable e) {
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            if (cur instanceof BodyTooLargeException) return true;
+        }
+        return false;
+    }
+
+    private record SpoolResult(byte[] bytes, Path file) {}
+
+    /** 两级缓冲读取请求体：<=2MB 走内存字节数组；>2MB 边读边落临时文件（<=64MB），保留精确 Content-Length 且避免大文件 OOM。 */
+    private static SpoolResult spoolRequestBody(HttpServletRequest req) throws IOException {
+        InputStream in = req.getInputStream();
+        java.io.ByteArrayOutputStream mem = new java.io.ByteArrayOutputStream(8192);
+        Path tmpFile = null;
+        java.io.OutputStream fileOut = null;
+        byte[] buf = new byte[8192];
+        long total = 0L;
+        try {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n == 0) continue;
+                total += n;
+                if (total > MAX_PROXY_BODY_BYTES) {
+                    throw new BodyTooLargeException();
+                }
+                if (fileOut != null) {
+                    fileOut.write(buf, 0, n);
+                } else if (total > INLINE_BODY_THRESHOLD) {
+                    tmpFile = Files.createTempFile("zhiye-proxy-body-", ".tmp");
+                    fileOut = Files.newOutputStream(tmpFile);
+                    mem.writeTo(fileOut);
+                    mem = null;
+                    fileOut.write(buf, 0, n);
+                } else {
+                    mem.write(buf, 0, n);
+                }
+            }
+            if (fileOut != null) {
+                fileOut.close();
+                fileOut = null;
+                return new SpoolResult(null, tmpFile);
+            }
+            return new SpoolResult(mem == null ? new byte[0] : mem.toByteArray(), null);
+        } catch (Throwable t) {
+            if (fileOut != null) {
+                try { fileOut.close(); } catch (IOException ignored) { }
+            }
+            if (tmpFile != null) {
+                try { Files.deleteIfExists(tmpFile); } catch (IOException ignored) { }
+            }
+            if (t instanceof IOException io) throw io;
+            throw new IOException(t);
+        }
+    }
+
+    private static final class BodyTooLargeException extends IOException {
+        BodyTooLargeException() { super("Request body exceeds proxy limit"); }
     }
 }

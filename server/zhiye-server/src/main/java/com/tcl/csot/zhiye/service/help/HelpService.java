@@ -68,6 +68,9 @@ public class HelpService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.workspace.WorkspaceMemoryService memories;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.common.RemoteStopService remoteStop;
+
     public HelpService(HelpRepository repo, JdbcClient jdbc, ObjectStore store, UpstreamClient upstream, UsageService usage,
                        FaultState faults, ZhiyeProperties props) {
         this.repo = repo;
@@ -131,9 +134,10 @@ public class HelpService {
         stop(ws, id, true);
     }
 
-    /** 停止正在进行的回答；不存在时什么也不做 */
+    /** 停止正在进行的回答（同时写入跨副本停止信号，确保多副本部署下也能中断另一节点上的流） */
     public boolean stop(String ws, String id, boolean skipCheck) {
         if (!skipCheck) get(ws, id);
+        if (remoteStop != null) remoteStop.signalStop("help:" + id);
         Stream s = active.get(id);
         if (s == null) return false;
         s.cancel();
@@ -265,7 +269,8 @@ public class HelpService {
                 msgs.addObject().put("role", "user").put("content", text);
             }
         }
-        Stream s = new Stream(ws, conversationId);
+        Instant startedAt = remoteStop != null ? remoteStop.clearAndMarkStart("help:" + conversationId) : Instant.now();
+        Stream s = new Stream(ws, conversationId, startedAt);
         active.put(conversationId, s);
         return new Prepared(s, view(ws, userMsg), title, Json.write(body).getBytes(StandardCharsets.UTF_8), route);
     }
@@ -284,12 +289,14 @@ public class HelpService {
     public static final class Stream {
         final String ws;
         final String conversationId;
+        final Instant startedAt;
         private volatile boolean cancelled;
         private volatile InputStream in;
 
-        Stream(String ws, String conversationId) {
+        Stream(String ws, String conversationId, Instant startedAt) {
             this.ws = ws;
             this.conversationId = conversationId;
+            this.startedAt = startedAt;
         }
 
         public void cancel() {
@@ -324,7 +331,16 @@ public class HelpService {
                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
                     String line;
                     long lastPing = System.currentTimeMillis();
+                    long lastStopCheck = 0L;
                     while (!s.cancelled() && (line = r.readLine()) != null) {
+                        long nowMs = System.currentTimeMillis();
+                        if (remoteStop != null && nowMs - lastStopCheck >= 250L) {
+                            lastStopCheck = nowMs;
+                            if (remoteStop.isStopped("help:" + s.conversationId, s.startedAt)) {
+                                s.cancel();
+                                break;
+                            }
+                        }
                         line = line.trim();
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();

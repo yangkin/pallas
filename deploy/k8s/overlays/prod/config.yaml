@@ -66,5 +66,7 @@ data:
   ZHIYE_SOURCES_ALLOWED_HOSTS: "*.csot.tcl.com"
   # 单次任务达到步数上限（200 步）时先发「要继续吗？」确认卡，而不是直接把任务判为暂停
   ZHIYE_TASK_CONTINUE_CHECKPOINT: "true"
+  # 统一对齐生产模型上下文窗口硬上限（220k，降低长上下文超时断流与单轮成本）
+  ZHIYE_MODEL_CONTEXT_WINDOW: "220000"
   # 以下仅 legacy k8s provider 回滚时使用
   ZHIYE_SANDBOX_RUNTIME_CLASS: ""

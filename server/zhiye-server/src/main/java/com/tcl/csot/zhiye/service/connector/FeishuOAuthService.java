@@ -61,6 +61,8 @@ public class FeishuOAuthService {
     private final ServiceCrypto secrets;
     private final FeishuOAuthProperties props;
     private final HttpClient http;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate txTemplate;
 
     private final ConcurrentHashMap<String, Object> wsLocks = new ConcurrentHashMap<>();
 
@@ -425,48 +427,93 @@ public class FeishuOAuthService {
                 WHERE workspace_id = ?""", ws);
     }
 
-    // ==================== 获取可用 user_access_token（并发安全自动刷新） ====================
+    // ==================== 获取可用 user_access_token（跨副本行锁并发安全自动刷新） ====================
+
+    private record RefreshOutcome(UserTokenResult result, ApiException error) {}
 
     public UserTokenResult getValidAccessToken(String ws, boolean forceRefresh) {
         if (ws == null || ws.isBlank()) {
             throw badReq("FEISHU_OAUTH_REQUIRED", "请先在「生态管理」完成飞书个人授权");
         }
+        // 快路径：无需强刷且当前令牌仍在有效期内时直接返回，不占用数据库行锁
+        OAuthRow snapshot = loadRow(ws);
+        if (snapshot == null || blank(snapshot.appId) || blank(snapshot.appSecretEnc) || blank(snapshot.tokensEnc)) {
+            throw badReq("FEISHU_OAUTH_REQUIRED", "当前工作区尚未完成飞书个人授权，请先在「生态管理」顶部点击「复用星Claw / 配置飞书授权」");
+        }
+        if (!forceRefresh && "active".equals(snapshot.status)
+                && snapshot.accessExpiresAt != null
+                && snapshot.accessExpiresAt.isAfter(Instant.now().plusSeconds(REFRESH_AHEAD_SECONDS))) {
+            String tokenJson = decryptOrNull(snapshot.tokensEnc);
+            if (!blank(tokenJson)) {
+                String accessToken = Json.read(tokenJson).path("accessToken").asText("");
+                if (!accessToken.isBlank()) {
+                    return new UserTokenResult(
+                            accessToken,
+                            resolveApiBase(normalizeBrand(snapshot.brand), snapshot.apiBase),
+                            snapshot.grantedScopes,
+                            snapshot.feishuName);
+                }
+            }
+        }
+        final String preLockTokensEnc = snapshot.tokensEnc;
         Object lock = wsLocks.computeIfAbsent(ws, k -> new Object());
         synchronized (lock) {
-            OAuthRow row = loadRow(ws);
-            if (row == null || blank(row.appId) || blank(row.appSecretEnc) || blank(row.tokensEnc)) {
-                throw badReq("FEISHU_OAUTH_REQUIRED", "当前工作区尚未完成飞书个人授权，请先在「生态管理」顶部点击「复用星Claw / 配置飞书授权」");
+            RefreshOutcome outcome;
+            if (txTemplate != null) {
+                outcome = txTemplate.execute(status -> refreshWithRowLock(ws, forceRefresh, preLockTokensEnc, true));
+            } else {
+                outcome = refreshWithRowLock(ws, forceRefresh, preLockTokensEnc, false);
             }
-            if (!"active".equals(row.status) && !forceRefresh) {
-                throw badReq("FEISHU_OAUTH_EXPIRED",
-                        "飞书个人授权已失效，请在「生态管理」点击重新授权" + (blank(row.lastError) ? "" : "（" + row.lastError + "）"));
+            if (outcome == null) {
+                throw badReq("FEISHU_OAUTH_REFRESH_FAILED", "刷新飞书授权令牌失败");
             }
+            if (outcome.error() != null) throw outcome.error();
+            return outcome.result();
+        }
+    }
 
-            String appSecret = decryptOrNull(row.appSecretEnc);
-            String tokenJson = decryptOrNull(row.tokensEnc);
-            if (blank(appSecret) || blank(tokenJson)) {
-                markError(ws, "error", "本地加密令牌损坏，请重新授权");
-                throw badReq("FEISHU_OAUTH_EXPIRED", "飞书授权令牌读取失败，请重新授权");
-            }
-            JsonNode tokens = Json.read(tokenJson);
-            String accessToken = tokens.path("accessToken").asText("");
-            String refreshToken = tokens.path("refreshToken").asText("");
-            String apiBase = resolveApiBase(normalizeBrand(row.brand), row.apiBase);
+    private RefreshOutcome refreshWithRowLock(String ws, boolean forceRefresh, String preLockTokensEnc, boolean forUpdate) {
+        OAuthRow row = forUpdate ? loadRowForUpdate(ws) : loadRow(ws);
+        if (row == null || blank(row.appId) || blank(row.appSecretEnc) || blank(row.tokensEnc)) {
+            return new RefreshOutcome(null, badReq("FEISHU_OAUTH_REQUIRED",
+                    "当前工作区尚未完成飞书个人授权，请先在「生态管理」顶部点击「复用星Claw / 配置飞书授权」"));
+        }
+        if (!"active".equals(row.status) && !forceRefresh) {
+            return new RefreshOutcome(null, badReq("FEISHU_OAUTH_EXPIRED",
+                    "飞书个人授权已失效，请在「生态管理」点击重新授权" + (blank(row.lastError) ? "" : "（" + row.lastError + "）")));
+        }
 
-            Instant now = Instant.now();
-            boolean accessFresh = !accessToken.isBlank()
-                    && row.accessExpiresAt != null
-                    && row.accessExpiresAt.isAfter(now.plusSeconds(REFRESH_AHEAD_SECONDS));
-            if (!forceRefresh && accessFresh) {
-                return new UserTokenResult(accessToken, apiBase, row.grantedScopes, row.feishuName);
-            }
+        String appSecret = decryptOrNull(row.appSecretEnc);
+        String tokenJson = decryptOrNull(row.tokensEnc);
+        if (blank(appSecret) || blank(tokenJson)) {
+            markErrorIfUnchanged(ws, row.tokensEnc, "error", "本地加密令牌损坏，请重新授权");
+            return new RefreshOutcome(null, badReq("FEISHU_OAUTH_EXPIRED", "飞书授权令牌读取失败，请重新授权"));
+        }
+        JsonNode tokens = Json.read(tokenJson);
+        String accessToken = tokens.path("accessToken").asText("");
+        String refreshToken = tokens.path("refreshToken").asText("");
+        String apiBase = resolveApiBase(normalizeBrand(row.brand), row.apiBase);
 
-            if (refreshToken.isBlank() || (row.refreshExpiresAt != null && row.refreshExpiresAt.isBefore(now))) {
-                markError(ws, "expired", "授权已超过续期有效期，请重新授权");
-                throw badReq("FEISHU_OAUTH_EXPIRED", "飞书个人授权已过期，请在「生态管理」点击「一键重新授权」");
-            }
+        Instant now = Instant.now();
+        boolean accessFresh = !accessToken.isBlank()
+                && row.accessExpiresAt != null
+                && row.accessExpiresAt.isAfter(now.plusSeconds(REFRESH_AHEAD_SECONDS));
+        boolean rotatedByPeer = preLockTokensEnc != null && !preLockTokensEnc.equals(row.tokensEnc);
+        // 拿到跨副本行锁后二次检查：若其他副本刚完成轮换，直接复用最新令牌，绝不重复消费单次 refresh_token
+        if (accessFresh && (!forceRefresh || rotatedByPeer)) {
+            return new RefreshOutcome(new UserTokenResult(accessToken, apiBase, row.grantedScopes, row.feishuName), null);
+        }
 
-            return refreshAndPersist(ws, row, appSecret, refreshToken, apiBase);
+        if (refreshToken.isBlank() || (row.refreshExpiresAt != null && row.refreshExpiresAt.isBefore(now))) {
+            markErrorIfUnchanged(ws, row.tokensEnc, "expired", "授权已超过续期有效期，请重新授权");
+            return new RefreshOutcome(null, badReq("FEISHU_OAUTH_EXPIRED",
+                    "飞书个人授权已过期，请在「生态管理」点击「一键重新授权」"));
+        }
+
+        try {
+            return new RefreshOutcome(refreshAndPersist(ws, row, appSecret, refreshToken, apiBase), null);
+        } catch (ApiException e) {
+            return new RefreshOutcome(null, e);
         }
     }
 
@@ -489,7 +536,7 @@ public class FeishuOAuthService {
             String newAccess = tok.path("access_token").asText("");
             if (resp.statusCode() >= 400 || newAccess.isBlank()) {
                 String err = extractFeishuError(root, resp.statusCode());
-                markError(ws, "expired", "自动续期失败：" + err);
+                markErrorIfUnchanged(ws, row.tokensEnc, "expired", "自动续期失败：" + err);
                 throw badReq("FEISHU_OAUTH_EXPIRED",
                         "飞书个人授权续期失败，请在「生态管理」重新授权（" + err + "）");
             }
@@ -843,6 +890,16 @@ public class FeishuOAuthService {
                 refreshExp == null ? null : Timestamp.from(refreshExp));
     }
 
+    private void markErrorIfUnchanged(String ws, String expectedTokensEnc, String status, String err) {
+        if (expectedTokensEnc == null) {
+            markError(ws, status, err);
+            return;
+        }
+        jdbc.update("""
+                UPDATE workspace_feishu_oauth SET status = ?, last_error = ?, updated_at = NOW()
+                WHERE workspace_id = ? AND tokens_enc = ?""", status, truncate(err, 400), ws, expectedTokensEnc);
+    }
+
     private void markError(String ws, String status, String err) {
         jdbc.update("""
                 UPDATE workspace_feishu_oauth SET status = ?, last_error = ?, updated_at = NOW()
@@ -857,11 +914,20 @@ public class FeishuOAuthService {
                             String status, String lastError, Instant updatedAt) {}
 
     private OAuthRow loadRow(String ws) {
-        List<OAuthRow> rows = jdbc.query("""
+        return loadRowInternal(ws, false);
+    }
+
+    private OAuthRow loadRowForUpdate(String ws) {
+        return loadRowInternal(ws, true);
+    }
+
+    private OAuthRow loadRowInternal(String ws, boolean forUpdate) {
+        String sql = """
                 SELECT workspace_id, brand, app_id, app_secret_enc, api_base, accounts_base,
                        feishu_open_id, feishu_union_id, feishu_name, feishu_avatar, granted_scopes,
                        tokens_enc, access_expires_at, refresh_expires_at, status, last_error, updated_at
-                FROM workspace_feishu_oauth WHERE workspace_id = ?""",
+                FROM workspace_feishu_oauth WHERE workspace_id = ?""" + (forUpdate ? " FOR UPDATE" : "");
+        List<OAuthRow> rows = jdbc.query(sql,
                 (rs, i) -> new OAuthRow(
                         rs.getString("workspace_id"),
                         rs.getString("brand"),

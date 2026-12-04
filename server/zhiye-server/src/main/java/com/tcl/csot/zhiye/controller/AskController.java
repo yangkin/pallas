@@ -39,6 +39,8 @@ public class AskController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.common.RemoteStopService remoteStop;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private com.tcl.csot.zhiye.service.app.AppService appService;
 
@@ -94,12 +96,14 @@ public class AskController {
         String ws = principal.workspaceId();
         String appId = body == null ? "" : body.path("appId").asText("").trim();
         if (appId.isEmpty()) return Map.of("stopped", false);
-        var flag = activeAsks.remove(ws + ":" + appId);
+        String key = ws + ":" + appId;
+        if (remoteStop != null) remoteStop.signalStop("ask:" + key);
+        var flag = activeAsks.remove(key);
         if (flag != null) {
             flag.set(true);
             return Map.of("stopped", true);
         }
-        return Map.of("stopped", false);
+        return Map.of("stopped", false, "remoteSignaled", remoteStop != null);
     }
 
     @PostMapping(value = "/ask", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -146,6 +150,24 @@ public class AskController {
             var prev = activeAsks.put(runKey, cancelled);
             if (prev != null) prev.set(true);
         }
+        final java.time.Instant startedAt = (runKey != null && remoteStop != null)
+                ? remoteStop.clearAndMarkStart("ask:" + runKey)
+                : java.time.Instant.now();
+        final long[] lastStopPollAt = { 0L };
+        java.util.function.BooleanSupplier isCancelled = () -> {
+            if (cancelled.get()) return true;
+            if (runKey != null && remoteStop != null) {
+                long now = System.currentTimeMillis();
+                if (now - lastStopPollAt[0] >= 250L) {
+                    lastStopPollAt[0] = now;
+                    if (remoteStop.isStopped("ask:" + runKey, startedAt)) {
+                        cancelled.set(true);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
         SseEmitter emitter = new SseEmitter(0L);
         emitter.onTimeout(() -> cancelled.set(true));
         emitter.onError((ex) -> cancelled.set(true));
@@ -153,14 +175,16 @@ public class AskController {
             try {
                 // appId 非空时进入工作台单入口自主调度器（可对话、读代码、改名/回退、服务端直接起修改任务）
                 ask.answer(ws, c, skillIds, appForSave, hist, null, attached, savedAssetIds, "", modelRef, billingType,
-                        cancelled::get,
+                        isCancelled,
                         (reply) -> {
+                            boolean remoteHit = runKey != null && remoteStop != null && remoteStop.isStopped("ask:" + runKey, startedAt);
+                            if (remoteHit) cancelled.set(true);
                             if (appForSave != null && !cancelled.get()) {
                                 messages.insertAssistant(appForSave, reply.content(), reply.thinking(), null, "ok");
                             }
                         },
                         (name, data) -> {
-                            if (cancelled.get()) throw new java.io.IOException("用户已停止回答");
+                            if (isCancelled.getAsBoolean()) throw new java.io.IOException("用户已停止回答");
                             try {
                                 emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
                             } catch (Exception sendErr) {

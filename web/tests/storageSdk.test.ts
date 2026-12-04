@@ -85,3 +85,52 @@ test('published site storage SDK uses /__zhiye/storage endpoints with X-Zhiye-Re
   assert.ok(blobUrl.startsWith('blob:'));
   assert.equal(calls[2].url, '/__zhiye/storage?path=site%2Fdoc.pdf');
 });
+
+test('cloud SDK omits undefined/null query params, URL-encodes table/id, and surfaces download error status', async () => {
+  const calls: Array<{ url: string; options: { method?: string } }> = [];
+  const window: Record<string, unknown> = {
+    __ZHIYE_CLOUD__: { appId: 'app1', api: '/__zhiye', site: true, cloud: true, storage: true },
+  };
+  const context = {
+    window,
+    console,
+    Blob,
+    FormData,
+    ArrayBuffer,
+    URL,
+    URLSearchParams,
+    location: { pathname: '/', search: '', hash: '' },
+    fetch: async (url: string, options: { method?: string }) => {
+      calls.push({ url, options });
+      if (url.includes('/storage?')) {
+        return {
+          ok: false,
+          status: 401,
+          text: async () => JSON.stringify({ code: 'LOGIN_REQUIRED', message: '登录已过期，请刷新页面重新登录' }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ rows: [], total: 0 }) };
+    },
+  };
+  vm.runInNewContext(readFileSync('public/cloud/sdk.js', 'utf8'), context);
+  const zhiye = window.zhiye as {
+    cloud: {
+      db: {
+        list: (table: string, params?: Record<string, unknown>) => Promise<unknown>;
+        update: (table: string, id: string, row: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    storage: { download: (path: string) => Promise<string> };
+  };
+
+  await zhiye.cloud.db.list('orders', { status: undefined, page: null, tag: 'urgent', limit: 20 });
+  assert.equal(calls[0].url, '/__zhiye/db/orders?tag=urgent&limit=20');
+
+  await zhiye.cloud.db.update('my/orders', 'a+b', { qty: 1 });
+  assert.equal(calls[1].url, '/__zhiye/db/my%2Forders/a%2Bb');
+
+  await assert.rejects(
+    () => zhiye.storage.download('secret.pdf'),
+    (err: Error & { status?: number }) => err.message === '登录已过期，请刷新页面重新登录' && err.status === 401,
+  );
+});

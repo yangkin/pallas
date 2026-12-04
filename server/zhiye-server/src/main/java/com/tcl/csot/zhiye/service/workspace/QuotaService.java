@@ -13,6 +13,8 @@ public class QuotaService {
     private final TaskRepository tasks;
     private final ZhiyeProperties props;
     private final JdbcClient jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate txTemplate;
 
     public QuotaService(TaskRepository tasks, ZhiyeProperties props, JdbcClient jdbc) {
         this.tasks = tasks;
@@ -23,13 +25,24 @@ public class QuotaService {
     private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock> locks = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
-     * 同一工作空间的「检查配额 + 写入」串行执行，避免并发请求同时通过检查（单个 api 实例内有效；
-     * 多实例部署时由 task_one_active_per_app 索引兜底同一应用，跨应用的并发上限可能短暂超出 1）。
+     * 同一工作空间的「检查配额 + 写入」串行执行：
+     * 本机 ReentrantLock 叠加 PostgreSQL 事务级咨询锁（pg_advisory_xact_lock），保证多副本 zhiye-api 并发下严格互斥。
      */
     public <T> T withWorkspaceLock(String ws, java.util.function.Supplier<T> body) {
         var lock = locks.computeIfAbsent(ws, k -> new java.util.concurrent.locks.ReentrantLock());
         lock.lock();
-        try { return body.get(); } finally { lock.unlock(); }
+        try {
+            if (txTemplate != null && jdbc != null) {
+                return txTemplate.execute(status -> {
+                    jdbc.sql("select 1 from (select pg_advisory_xact_lock(hashtext(?))) t")
+                            .param("zhiye_ws_quota:" + ws).query(Integer.class).single();
+                    return body.get();
+                });
+            }
+            return body.get();
+        } finally {
+            lock.unlock();
+        }
     }
 
     public record Limits(int maxApps, int dailyTaskLimit, int maxConcurrentTasks,

@@ -134,7 +134,10 @@ export class LiveDraftBuilder {
     }, this.timeoutMs)
     this.killTimer.unref?.()
 
+    let settled = false
     const finish = (code) => {
+      if (settled) return
+      settled = true
       if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = null }
       if (this.child === child) this.child = null
       const stale = this.disposed || gen !== this.generation

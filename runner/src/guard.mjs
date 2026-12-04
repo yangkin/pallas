@@ -72,17 +72,28 @@ export function checkWritePath(cwd, raw, { projectKind = 'template' } = {}) {
   return null
 }
 
-/** 检查读取目标（允许读 node_modules 等，用于查看类型定义）。 */
+/** 检查读取目标（允许读 node_modules 等，用于查看类型定义；同样校验符号链接防越界）。 */
 export function checkReadPath(cwd, raw, { agentDir } = {}) {
   if (!raw || typeof raw !== 'string') return '缺少文件路径'
+  const root = realResolve(path.resolve(cwd))
   const abs = resolveToolPath(cwd, raw)
+  const real = realResolve(abs)
   // 织页放进 agent 目录的参考技能（{agentDir}/skills/**）只读开放
-  if (agentDir && isInside(path.join(path.resolve(agentDir), 'skills'), abs) && !abs.split(path.sep).includes('..')) return null
+  if (agentDir) {
+    const skillsDir = path.join(path.resolve(agentDir), 'skills')
+    const realSkills = realResolve(skillsDir)
+    if (isInside(skillsDir, abs) && isInside(realSkills, real) && !abs.split(path.sep).includes('..')) return null
+  }
   if (!isInside(path.resolve(cwd), abs)) return `不允许读取工作区以外的路径：${raw}`
+  if (!isInside(root, real)) return `不允许通过符号链接读取工作区以外的路径：${raw}`
   const rel = path.relative(path.resolve(cwd), abs).split(path.sep)
   const base = rel[rel.length - 1] || ''
   if (/^\.env/i.test(base)) return `不允许读取环境变量文件：${raw}`
   if (rel[0] === '.pi') return `不允许读取 .pi 目录：${raw}`
+  const realRel = path.relative(root, real).split(path.sep)
+  const realBase = realRel[realRel.length - 1] || ''
+  if (/^\.env/i.test(realBase)) return `不允许通过符号链接读取环境变量文件：${raw}`
+  if (realRel.includes('.pi')) return `不允许通过符号链接读取 .pi 目录：${raw}`
   return null
 }
 
@@ -229,11 +240,16 @@ const READ_VALUE_FLAGS = new Set(['-n', '-c', '-q', '-s', '-d', '-L', '-I', '-P'
 
 function isAllowedReadTarget(cwd, raw, opts = {}) {
   if (!raw || raw === '-' || raw === '/dev/null') return true
+  const root = realResolve(path.resolve(cwd))
   const abs = resolveToolPath(cwd, raw)
-  if (opts.agentDir && isInside(path.join(path.resolve(opts.agentDir), 'skills'), abs) && !abs.split(path.sep).includes('..')) {
-    return true
+  const real = realResolve(abs)
+  if (opts.agentDir) {
+    const skillsDir = path.join(path.resolve(opts.agentDir), 'skills')
+    if (isInside(skillsDir, abs) && isInside(realResolve(skillsDir), real) && !abs.split(path.sep).includes('..')) {
+      return true
+    }
   }
-  return isInside(path.resolve(cwd), abs)
+  return isInside(path.resolve(cwd), abs) && isInside(root, real)
 }
 
 function checkSearchAndWalkPaths(cwd, name, args, opts = {}) {

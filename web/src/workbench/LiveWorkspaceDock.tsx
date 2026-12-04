@@ -81,6 +81,7 @@ export function LiveWorkspaceDock({ appId, onClose }: { appId: string; onClose: 
   }, [st?.logs, liveLogs.length]);
 
   useEffect(() => {
+    setLiveLogs([]);
     const es = new EventSource(api.liveWorkspaceLogsUrl(appId), { withCredentials: true });
     es.addEventListener('log', (ev) => {
       try {

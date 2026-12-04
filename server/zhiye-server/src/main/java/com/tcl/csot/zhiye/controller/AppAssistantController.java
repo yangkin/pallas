@@ -36,6 +36,8 @@ public class AppAssistantController {
     private final CloudService cloud;
     private final AccessService access;
     private final ConcurrentHashMap<String, AtomicBoolean> activeRuns = new ConcurrentHashMap<>();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.common.RemoteStopService remoteStop;
 
     public AppAssistantController(AppAssistantService assistant, AppAssistantConfigService configs, CloudService cloud, AccessService access) {
         this.assistant = assistant;
@@ -79,6 +81,24 @@ public class AppAssistantController {
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicBoolean prev = activeRuns.put(runKey, cancelled);
         if (prev != null) prev.set(true);
+        final java.time.Instant startedAt = (remoteStop != null && !runId.isEmpty())
+                ? remoteStop.clearAndMarkStart("ast:" + runKey)
+                : java.time.Instant.now();
+        final long[] lastStopPollAt = { 0L };
+        java.util.function.BooleanSupplier isCancelled = () -> {
+            if (cancelled.get()) return true;
+            if (remoteStop != null && !runId.isEmpty()) {
+                long now = System.currentTimeMillis();
+                if (now - lastStopPollAt[0] >= 250L) {
+                    lastStopPollAt[0] = now;
+                    if (remoteStop.isStopped("ast:" + runKey, startedAt)) {
+                        cancelled.set(true);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
 
         SseEmitter emitter = new SseEmitter(0L);
         AtomicBoolean completed = new AtomicBoolean(false);
@@ -117,11 +137,11 @@ public class AppAssistantController {
 
         Threads.start("app-assistant", () -> {
             try {
-                assistant.chatStream(caller.appId(), caller.who(), caller.origin(), body, cancelled::get,
+                assistant.chatStream(caller.appId(), caller.who(), caller.origin(), body, isCancelled,
                         (name, data) -> {
-                            if (cancelled.get()) throw new IOException("访客已停止分析");
+                            if (isCancelled.getAsBoolean()) throw new IOException("访客已停止分析");
                             synchronized (writeLock) {
-                                if (cancelled.get() || completed.get()) throw new IOException("访客已停止分析");
+                                if (isCancelled.getAsBoolean() || completed.get()) throw new IOException("访客已停止分析");
                                 try {
                                     emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
                                 } catch (Exception sendErr) {
@@ -177,12 +197,14 @@ public class AppAssistantController {
         Caller caller = resolve(appId, req);
         String runId = body == null ? "" : body.path("runId").asText("").trim();
         if (runId.isEmpty()) return Map.of("stopped", false);
-        AtomicBoolean flag = activeRuns.remove(caller.appId() + ":" + runId);
+        String key = caller.appId() + ":" + runId;
+        if (remoteStop != null) remoteStop.signalStop("ast:" + key);
+        AtomicBoolean flag = activeRuns.remove(key);
         if (flag != null) {
             flag.set(true);
             return Map.of("stopped", true);
         }
-        return Map.of("stopped", false);
+        return Map.of("stopped", false, "remoteSignaled", remoteStop != null);
     }
 
     @PostMapping("/push-feishu")

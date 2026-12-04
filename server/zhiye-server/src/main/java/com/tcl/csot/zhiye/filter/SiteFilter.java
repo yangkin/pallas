@@ -113,7 +113,13 @@ public class SiteFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {
         String host = Optional.ofNullable(req.getHeader("Host")).orElse("");
-        String uri = URLDecoder.decode(req.getRequestURI(), StandardCharsets.UTF_8);
+        String uri;
+        try {
+            uri = decodeUriPath(req.getRequestURI());
+        } catch (IllegalArgumentException badPath) {
+            res.sendError(HttpServletResponse.SC_BAD_REQUEST, "请求路径包含非法百分号编码");
+            return;
+        }
         Matcher h = hostPattern.matcher(host);
         // 预览域名（preview.pallas…）也落在发布站点泛域名 *.pallas… 里：不能当成 slug=preview 的应用站点
         boolean previewDomain = !previewHost.isEmpty() && host.replaceFirst(":\\d+$", "").equalsIgnoreCase(previewHost);
@@ -208,7 +214,7 @@ public class SiteFilter extends OncePerRequestFilter {
             Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
             cfg.put("storage", storageOn);
             if (astCfg != null) cfg.put("assistant", astCfg);
-            inject = "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+            inject = "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
                     + "<script src=\"/__zhiye/sdk.js\"></script>"
                     + (astCfg != null ? "<script src=\"/__zhiye/assistant.js\" defer></script>" : "");
         }
@@ -400,7 +406,7 @@ public class SiteFilter extends OncePerRequestFilter {
         var who = access.previewWho(appId, role);
         cfg.put("user", who.view());
         if (astCfg != null) cfg.put("assistant", astCfg);
-        String script = "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+        String script = "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
                 + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
                 + (astCfg != null ? "<script src=\"" + base + "/cloud/assistant.js\" defer></script>" : "");
         return inject(body, script);
@@ -428,15 +434,46 @@ public class SiteFilter extends OncePerRequestFilter {
             cfg.put("preview", "admin");
             cfg.put("user", access.previewWho(appId, "admin").view());
             cfg.put("assistant", astCfg);
-            return "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+            return "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
                     + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
                     + "<script src=\"" + base + "/cloud/assistant.js\" defer></script>";
         }
         Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
         cfg.put("assistant", astCfg);
-        return "<script>window.__ZHIYE_CLOUD__=" + Json.write(cfg) + ";</script>"
+        return "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
                 + "<script src=\"/__zhiye/sdk.js\"></script>"
                 + "<script src=\"/__zhiye/assistant.js\" defer></script>";
+    }
+
+    /** 供内联 <script> 标签安全输出 JSON：转义 <、> 与行分隔符，防止 </script> 闭合造成存储型 XSS。 */
+    public static String safeInlineJson(Object obj) {
+        return Json.write(obj)
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
+    }
+
+    /** 按 RFC 3986 解码 URL 路径：保留 '+' 原义，只解码合法 %XX 字节序列，遇到非法百分号抛出 IllegalArgumentException。 */
+    public static String decodeUriPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty() || rawPath.indexOf('%') < 0) return rawPath == null ? "" : rawPath;
+        int n = rawPath.length();
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream(n);
+        for (int i = 0; i < n; i++) {
+            char c = rawPath.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= n) throw new IllegalArgumentException("Incomplete percent escape in path");
+                int hi = Character.digit(rawPath.charAt(i + 1), 16);
+                int lo = Character.digit(rawPath.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) throw new IllegalArgumentException("Invalid hex escape in path");
+                buf.write((hi << 4) | lo);
+                i += 2;
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                buf.write(utf8, 0, utf8.length);
+            }
+        }
+        return buf.toString(StandardCharsets.UTF_8);
     }
 
     private static byte[] inject(byte[] body, String script) {
