@@ -72,6 +72,11 @@ export function checkWritePath(cwd, raw, { projectKind = 'template' } = {}) {
   return null
 }
 
+const SAFE_ENV_TEMPLATE = /^\.env\.(example|sample|template)$/i
+function isSecretEnvFile(base) {
+  return /^\.env/i.test(base) && !SAFE_ENV_TEMPLATE.test(base)
+}
+
 /** 检查读取目标（允许读 node_modules 等，用于查看类型定义；同样校验符号链接防越界）。 */
 export function checkReadPath(cwd, raw, { agentDir } = {}) {
   if (!raw || typeof raw !== 'string') return '缺少文件路径'
@@ -88,11 +93,11 @@ export function checkReadPath(cwd, raw, { agentDir } = {}) {
   if (!isInside(root, real)) return `不允许通过符号链接读取工作区以外的路径：${raw}`
   const rel = path.relative(path.resolve(cwd), abs).split(path.sep)
   const base = rel[rel.length - 1] || ''
-  if (/^\.env/i.test(base)) return `不允许读取环境变量文件：${raw}`
+  if (isSecretEnvFile(base)) return `不允许读取环境变量文件：${raw}`
   if (rel[0] === '.pi') return `不允许读取 .pi 目录：${raw}`
   const realRel = path.relative(root, real).split(path.sep)
   const realBase = realRel[realRel.length - 1] || ''
-  if (/^\.env/i.test(realBase)) return `不允许通过符号链接读取环境变量文件：${raw}`
+  if (isSecretEnvFile(realBase)) return `不允许通过符号链接读取环境变量文件：${raw}`
   if (realRel.includes('.pi')) return `不允许通过符号链接读取 .pi 目录：${raw}`
   return null
 }
@@ -252,10 +257,10 @@ function isAllowedReadTarget(cwd, raw, opts = {}) {
   if (!isInside(path.resolve(cwd), abs) || !isInside(root, real)) return false
   const rel = path.relative(path.resolve(cwd), abs).split(path.sep)
   const base = rel[rel.length - 1] || ''
-  if (/^\.env/i.test(base) || rel.includes('.pi')) return false
+  if (isSecretEnvFile(base) || rel.includes('.pi')) return false
   const realRel = path.relative(root, real).split(path.sep)
   const realBase = realRel[realRel.length - 1] || ''
-  if (/^\.env/i.test(realBase) || realRel.includes('.pi')) return false
+  if (isSecretEnvFile(realBase) || realRel.includes('.pi')) return false
   return true
 }
 

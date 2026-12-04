@@ -611,6 +611,25 @@ class PlatformHardeningAuditTest {
                 .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment")))
                 .andExpect(header().string("Content-Security-Policy", org.hamcrest.Matchers.containsString("sandbox")));
 
+        // 1b. 内联 PDF 放行 Chrome PDFium（object-src 'self'，仍保持 default-src 'none' 无脚本），强制下载时仍用 sandbox
+        MockMultipartFile pdfFile = new MockMultipartFile("file", "manual.pdf", "application/pdf",
+                "%PDF-1.4\n%%EOF\n".getBytes(StandardCharsets.UTF_8));
+        String pdfRes = mvc.perform(multipart("/api/assets").file(pdfFile).cookie(wsCookie))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String pdfId = Json.read(pdfRes).path("id").asText();
+
+        mvc.perform(get("/api/assets/" + pdfId + "/content").cookie(wsCookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("inline")))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"));
+
+        mvc.perform(get("/api/assets/" + pdfId + "/content?download=1").cookie(wsCookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.startsWith("attachment")))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"));
+
         // 2. /api/tasks/{id}/draft-preview/{token}/** 必须下发 CSP sandbox（不含 allow-same-origin），且畸形 % 路径返回 400
         Path draftWs = Files.createTempDirectory("zhiye-draft-csp-");
         String taskId = "tsk_csp_" + Ids.newId("t").substring(2, 8);
@@ -676,12 +695,38 @@ class PlatformHardeningAuditTest {
 
     @Test
     void internalEndpointFilterBlocksForwardedTrafficAndMinorHardeningChecks() throws Exception {
-        // 1. 经由外部 Ingress/反向代理转发到 /internal/** 或 /fnapi/** 必须直接 404
+        // 1. 经由外部 Ingress/反向代理转发到 /internal/**、/fnapi/**、/llm/**（含百分号编码与矩阵参数混淆）必须直接 404
         mvc.perform(get("/internal/app-connectors/list").header("X-Forwarded-For", "10.0.0.1"))
                 .andExpect(status().isNotFound());
         mvc.perform(post("/fnapi/db/list").header("X-Forwarded-Host", "pallas.csot.tcl.com")
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isNotFound());
+        var internalFilter = new com.tcl.csot.zhiye.filter.InternalEndpointFilter();
+        for (String obfuscated : List.of(
+                "/%69nternal/app-connectors/list",
+                "/internal;x=1/app-connectors/list",
+                "//internal/app-connectors/list",
+                "/foo/../internal/app-connectors/list",
+                "/fnapi;x=1/db/query",
+                "/%66napi/db/query",
+                "/llm;x=1/v1/models",
+                "/%6clm/v1/models")) {
+            MockHttpServletRequest fReq = new MockHttpServletRequest("GET", obfuscated);
+            fReq.addHeader("X-Forwarded-For", "203.0.113.10");
+            MockHttpServletResponse fRes = new MockHttpServletResponse();
+            final boolean[] passed = {false};
+            internalFilter.doFilter(fReq, fRes, (rq, rs) -> passed[0] = true);
+            assertEquals(404, fRes.getStatus(), "代理混淆路径必须被拦截 404: " + obfuscated);
+            assertFalse(passed[0], "被拦截的混淆路径不应放行到后端控制器: " + obfuscated);
+        }
+        // SsoAuthFilter/RequestPaths 必须识别 /%61pi 与 /api;x=1 混淆，且不允许混淆路径命中公开白名单
+        for (String apiBypass : List.of("/%61pi/apps", "/api;x=1/apps", "/api/webhooks;x=1/feishu/events")) {
+            MockHttpServletRequest aReq = new MockHttpServletRequest("GET", apiBypass);
+            assertTrue(com.tcl.csot.zhiye.util.RequestPaths.matchesProtectedPrefix(aReq, "/api"),
+                    "必须识别为受保护 /api 前缀: " + apiBypass);
+        }
+        assertTrue(com.tcl.csot.zhiye.util.RequestPaths.hasObfuscation(new MockHttpServletRequest("GET", "/api/webhooks;x=1/feishu/events")));
+        assertTrue(com.tcl.csot.zhiye.util.RequestPaths.hasObfuscation(new MockHttpServletRequest("GET", "/api/webhooks/../apps")));
 
         // 2. AdminAuthService 登录名白名单忽略大小写
         AdminAuthService authSvc = new AdminAuthService(jdbc, authProps, "Admin,YangKai37", "", "");

@@ -120,7 +120,16 @@ public class TaskController {
         if (dp == null || !Files.isDirectory(dp.workspace())) {
             return ResponseEntity.notFound().build();
         }
-        String uri = req.getRequestURI();
+        String rawUri = req.getRequestURI();
+        if (rawUri != null && (rawUri.contains("..") || rawUri.toLowerCase(Locale.ROOT).contains("%2e"))) {
+            return ResponseEntity.status(403).build();
+        }
+        String uri;
+        try {
+            uri = com.tcl.csot.zhiye.util.RequestPaths.canonicalPath(req);
+        } catch (IllegalArgumentException badEscape) {
+            return ResponseEntity.badRequest().build();
+        }
         String base = "/api/tasks/" + id + "/draft-preview/" + token;
         if (uri.equals(base)) {
             String qs = req.getQueryString();
@@ -129,12 +138,7 @@ public class TaskController {
                     .header("Access-Control-Allow-Origin", "*")
                     .build();
         }
-        String rel = uri.length() > base.length() + 1 ? uri.substring(base.length() + 1) : "";
-        try {
-            rel = com.tcl.csot.zhiye.filter.SiteFilter.decodeUriPath(rel);
-        } catch (IllegalArgumentException badEscape) {
-            return ResponseEntity.badRequest().build();
-        }
+        String rel = uri.startsWith(base + "/") ? uri.substring(base.length() + 1) : "";
         if (rel.isEmpty() || rel.endsWith("/")) rel = rel + "index.html";
 
         Path root = resolveDraftPreviewRoot(dp);

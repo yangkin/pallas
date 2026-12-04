@@ -131,7 +131,13 @@ public class MonolithServiceController {
         AppRow app = apps.find(ws(), appId).orElseThrow(() -> ApiException.notFound("应用"));
         if (!app.isService()) throw ApiException.validation("该应用不是单体后端托管应用");
         String prefix = "/api/apps/" + appId + "/service/preview";
-        String uri = req.getRequestURI();
+        String uri;
+        try {
+            uri = com.tcl.csot.zhiye.util.RequestPaths.canonicalPath(req);
+        } catch (IllegalArgumentException badEscape) {
+            res.sendError(HttpServletResponse.SC_BAD_REQUEST);
+            return;
+        }
         String sub = uri.startsWith(prefix) ? uri.substring(prefix.length()) : "/";
         if (sub.isEmpty()) sub = "/";
         SsoUser user = ssoAuth == null ? null : ssoAuth.currentUser(req).orElse(null);

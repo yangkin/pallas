@@ -3,6 +3,7 @@ package com.tcl.csot.zhiye.filter;
 import com.tcl.csot.zhiye.service.auth.AuthService;
 
 import com.tcl.csot.zhiye.util.Json;
+import com.tcl.csot.zhiye.util.RequestPaths;
 import com.tcl.csot.zhiye.util.RequestPrincipal;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -37,7 +38,7 @@ public class SsoAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !auth.ssoEnabled() || !request.getRequestURI().startsWith("/api/");
+        return !auth.ssoEnabled() || !RequestPaths.matchesProtectedPrefix(request, "/api");
     }
 
     @Override
@@ -49,9 +50,11 @@ public class SsoAuthFilter extends OncePerRequestFilter {
             chain.doFilter(req, res);
             return;
         }
-        String uri = req.getRequestURI();
-        if (uri.equals("/api/meta") || uri.startsWith("/api/auth/") || uri.startsWith("/api/webhooks/")
-                || DRAFT_PREVIEW_URI.matcher(uri).matches()) {
+        String uri = RequestPaths.canonicalPathOrNull(req);
+        // 放行白名单要求归一化路径精确匹配且无矩阵参数/路径混淆，防止 /api/webhooks/../apps 等绕过
+        if (uri != null && !RequestPaths.hasObfuscation(req)
+                && (uri.equals("/api/meta") || uri.startsWith("/api/auth/") || uri.startsWith("/api/webhooks/")
+                || DRAFT_PREVIEW_URI.matcher(uri).matches())) {
             req.setAttribute(RequestPrincipal.ATTR_WS, "");   // 不创建匿名工作空间
             chain.doFilter(req, res);
             return;

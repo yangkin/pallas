@@ -232,7 +232,9 @@ test('读路径与 bash 读取守卫拦截符号链接逃逸到工作区外或�
   const outsideFile = path.join(os.tmpdir(), `zhiye-guard-outside-${Date.now()}.txt`)
   fs.writeFileSync(outsideFile, 'secret')
   const envFile = path.join(ws, '.env')
+  const envExample = path.join(ws, '.env.example')
   fs.writeFileSync(envFile, 'API_KEY=123')
+  fs.writeFileSync(envExample, 'API_KEY=your-key-here')
   const escapeLink = path.join(ws, 'src', 'escape-link.txt')
   const envLink = path.join(ws, 'src', 'env-link.txt')
   try {
@@ -240,6 +242,8 @@ test('读路径与 bash 读取守卫拦截符号链接逃逸到工作区外或�
     fs.symlinkSync(envFile, envLink)
     assert.ok(checkReadPath(ws, 'src/escape-link.txt'), '应拦截指向工作区外的符号链接读取')
     assert.ok(checkReadPath(ws, 'src/env-link.txt'), '应拦截指向 .env 的符号链接读取')
+    assert.equal(checkReadPath(ws, '.env.example'), null, '应允许读取无敏感信息的 .env.example 模板')
+    assert.equal(checkBash(ws, 'cat .env.example', { projectKind: 'service' }), null, 'bash cat 应允许读取 .env.example')
     assert.ok(checkBash(ws, 'cat src/escape-link.txt', { projectKind: 'template' }), 'bash cat 应拦截工作区外符号链接')
     assert.ok(checkBash(ws, 'cat .env', { projectKind: 'service' }), 'bash cat 应拦截工作区内 .env')
     assert.ok(checkBash(ws, 'cat src/env-link.txt', { projectKind: 'service' }), 'bash cat 应拦截指向 .env 的符号链接')
@@ -248,6 +252,7 @@ test('读路径与 bash 读取守卫拦截符号链接逃逸到工作区外或�
     try { fs.unlinkSync(escapeLink) } catch {}
     try { fs.unlinkSync(envLink) } catch {}
     try { fs.unlinkSync(envFile) } catch {}
+    try { fs.unlinkSync(envExample) } catch {}
     try { fs.unlinkSync(outsideFile) } catch {}
   }
 })

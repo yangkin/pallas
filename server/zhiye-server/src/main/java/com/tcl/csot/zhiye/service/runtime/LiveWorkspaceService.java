@@ -244,14 +244,28 @@ public class LiveWorkspaceService {
         Process proc = pb.start();
         CompletableFuture<String> outF = CompletableFuture.supplyAsync(() -> readStreamCapped(proc.getInputStream(), 32 * 1024));
         CompletableFuture<String> errF = CompletableFuture.supplyAsync(() -> readStreamCapped(proc.getErrorStream(), 16 * 1024));
-        boolean finished = proc.waitFor(20, TimeUnit.SECONDS);
-        if (!finished) {
-            proc.descendants().forEach(ProcessHandle::destroyForcibly);
-            proc.destroyForcibly();
+        boolean finished;
+        String stdout = "";
+        String stderr = "";
+        int exitCode;
+        try {
+            finished = proc.waitFor(20, TimeUnit.SECONDS);
+            if (!finished) {
+                proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                proc.destroyForcibly();
+                proc.waitFor(2, TimeUnit.SECONDS);
+            }
+            try { stdout = outF.get(2, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            try { stderr = errF.get(2, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            exitCode = finished ? proc.exitValue() : 124;
+        } finally {
+            if (proc.isAlive()) {
+                try {
+                    proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                    proc.destroyForcibly();
+                } catch (Exception ignored) {}
+            }
         }
-        String stdout = outF.get(2, TimeUnit.SECONDS);
-        String stderr = errF.get(2, TimeUnit.SECONDS);
-        int exitCode = finished ? proc.exitValue() : 124;
         long dur = System.currentTimeMillis() - t0;
         appendLog(appId, "$ " + cmd + "  (exit=" + exitCode + ", " + dur + "ms)");
         if (!stdout.isBlank()) appendLog(appId, stdout.length() > 400 ? stdout.substring(0, 400) + "…" : stdout);
@@ -701,31 +715,25 @@ public class LiveWorkspaceService {
     }
 
     private static void initCleanEnv(Map<String, String> env, Path workDir) {
-        String path = env.get("PATH");
-        String lang = env.get("LANG");
-        String tz = env.get("TZ");
-        String nodeEnv = env.get("NODE_ENV");
-        String sysRoot = env.get("SYSTEMROOT");
-        String comSpec = env.get("COMSPEC");
-        String winDir = env.get("WINDIR");
-        String pathExt = env.get("PATHEXT");
+        Map<String, String> kept = new LinkedHashMap<>();
+        for (String key : List.of(
+                "PATH", "JAVA_HOME", "LANG", "LC_ALL", "TZ", "NODE_ENV",
+                "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+                "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                "GOPATH", "GOCACHE", "GOMODCACHE", "MAVEN_HOME", "M2_HOME",
+                "SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT")) {
+            String v = env.get(key);
+            if (v != null && !v.isBlank()) kept.put(key, v);
+        }
         env.clear();
-        if (path != null && !path.isBlank()) env.put("PATH", path);
-        env.put("LANG", (lang != null && !lang.isBlank()) ? lang : "en_US.UTF-8");
-        env.put("LC_ALL", "en_US.UTF-8");
-        if (tz != null && !tz.isBlank()) env.put("TZ", tz);
-        if (nodeEnv != null && !nodeEnv.isBlank()) env.put("NODE_ENV", nodeEnv);
+        env.putAll(kept);
+        env.putIfAbsent("LANG", "en_US.UTF-8");
+        env.putIfAbsent("LC_ALL", "en_US.UTF-8");
         String dirStr = workDir.toAbsolutePath().toString();
         env.put("HOME", dirStr);
         env.put("TMPDIR", dirStr);
         env.put("TMP", dirStr);
         env.put("TEMP", dirStr);
-        if (File.pathSeparatorChar == ';') {
-            if (sysRoot != null) env.put("SYSTEMROOT", sysRoot);
-            if (comSpec != null) env.put("COMSPEC", comSpec);
-            if (winDir != null) env.put("WINDIR", winDir);
-            if (pathExt != null) env.put("PATHEXT", pathExt);
-        }
     }
 
     private Path sharedLogFile(String appId) {

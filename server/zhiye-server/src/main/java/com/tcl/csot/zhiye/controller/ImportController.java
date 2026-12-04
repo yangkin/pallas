@@ -57,11 +57,23 @@ public class ImportController {
         boolean forceAttachment = download || requiresAttachment(c.name(), c.mime());
         var disp = (forceAttachment ? ContentDisposition.attachment() : ContentDisposition.inline())
                 .filename(c.name(), StandardCharsets.UTF_8).build().toString();
+        // PDF 在 Chromium 中依赖内置插件渲染（CSP sandbox 会拦截 PDFium 插件导致白屏/黑屏）；
+        // 仅对内联 PDF 放开 object-src 'self'（仍禁绝所有脚本），HTML/SVG/XML/JS 及其他文件一律强制 sandbox 隔离
+        boolean inlinePdf = !forceAttachment && isPdf(c.name(), c.mime());
+        String csp = inlinePdf
+                ? "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'"
+                : "default-src 'none'; sandbox";
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(c.mime()))
                 .header(HttpHeaders.CONTENT_DISPOSITION, disp)
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header("Content-Security-Policy", csp)
                 .body(c.data());
+    }
+
+    private static boolean isPdf(String name, String mime) {
+        String m = mime == null ? "" : mime.toLowerCase(java.util.Locale.ROOT);
+        if (m.equals("application/pdf")) return true;
+        return name != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
     }
 
     private static boolean requiresAttachment(String name, String mime) {

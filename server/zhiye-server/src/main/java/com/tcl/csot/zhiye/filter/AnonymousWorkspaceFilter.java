@@ -2,6 +2,7 @@ package com.tcl.csot.zhiye.filter;
 
 import com.tcl.csot.zhiye.service.workspace.WorkspaceService;
 
+import com.tcl.csot.zhiye.util.RequestPaths;
 import com.tcl.csot.zhiye.util.RequestPrincipal;
 import com.tcl.csot.zhiye.config.ZhiyeProperties;
 import jakarta.servlet.FilterChain;
@@ -33,8 +34,10 @@ public class AnonymousWorkspaceFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        return !uri.startsWith("/api/") || uri.startsWith("/api/webhooks/")
+        if (!RequestPaths.matchesProtectedPrefix(request, "/api")) return true;
+        String uri = RequestPaths.canonicalPathOrNull(request);
+        if (uri == null || RequestPaths.hasObfuscation(request)) return false;
+        return uri.startsWith("/api/webhooks/")
                 || SsoAuthFilter.DRAFT_PREVIEW_URI.matcher(uri).matches();
     }
 
@@ -46,9 +49,10 @@ public class AnonymousWorkspaceFilter extends OncePerRequestFilter {
         String token = null;
         if (req.getCookies() != null) for (Cookie c : req.getCookies()) if (name.equals(c.getName())) token = c.getValue();
         var ws = workspaces.byToken(token);
+        String canon = RequestPaths.canonicalPathOrNull(req);
         // 不需要工作空间的请求不要顺手建一个：恢复链接页面上 /api/meta 和 recover 并发发出，
         // meta 回来的新 cookie 会盖掉 recover 刚设好的那个，恢复就落到一个空工作空间里
-        if (ws.isEmpty() && NO_WORKSPACE.contains(req.getRequestURI())) { chain.doFilter(req, res); return; }
+        if (ws.isEmpty() && canon != null && NO_WORKSPACE.contains(canon)) { chain.doFilter(req, res); return; }
         String wsId;
         if (ws.isPresent()) {
             wsId = ws.get().id();

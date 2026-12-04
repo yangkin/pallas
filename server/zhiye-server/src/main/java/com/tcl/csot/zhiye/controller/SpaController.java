@@ -31,13 +31,23 @@ public class SpaController {
 
     @GetMapping({"/", "/**"})
     public ResponseEntity<?> serve(HttpServletRequest req) throws Exception {
-        String uri = req.getRequestURI();
-        if (uri.startsWith("/api/") || uri.equals("/api") || uri.startsWith("/llm/") || uri.startsWith("/internal/"))
+        String uri;
+        try {
+            uri = com.tcl.csot.zhiye.util.RequestPaths.canonicalPath(req);
+        } catch (IllegalArgumentException badEscape) {
+            return ResponseEntity.badRequest().body("Bad Request");
+        }
+        if (com.tcl.csot.zhiye.util.RequestPaths.hasPrefixIgnoreCase(uri, "/api")
+                || com.tcl.csot.zhiye.util.RequestPaths.hasPrefixIgnoreCase(uri, "/llm")
+                || com.tcl.csot.zhiye.util.RequestPaths.hasPrefixIgnoreCase(uri, "/internal")
+                || com.tcl.csot.zhiye.util.RequestPaths.hasPrefixIgnoreCase(uri, "/fnapi"))
             throw com.tcl.csot.zhiye.exception.ApiException.ofKey(HttpStatus.NOT_FOUND, "NOT_FOUND", "zhiye.error.api-not-found", "接口不存在");
         Path root = props.webDistPath();
-        String rel = java.net.URLDecoder.decode(uri, StandardCharsets.UTF_8).replaceFirst("^/+", "");
+        String rel = uri.replaceFirst("^/+", "");
         Path file = root.resolve(rel).normalize();
-        if (file.startsWith(root) && !rel.isEmpty() && Files.isRegularFile(file)) return file(req, rel, file);
+        if (file.startsWith(root) && !rel.isEmpty() && Files.isRegularFile(file) && file.toRealPath().startsWith(root.toRealPath())) {
+            return file(req, rel, file);
+        }
         if (ContentTypes.hasExtension(rel) && rel.startsWith("assets/"))
             return ResponseEntity.status(404).header("Content-Type", "text/plain; charset=utf-8").body("Not Found".getBytes());
         Path index = root.resolve("index.html");
