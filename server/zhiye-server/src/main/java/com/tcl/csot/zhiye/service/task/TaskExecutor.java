@@ -672,16 +672,26 @@ public class TaskExecutor {
                 events.emit(ctx.id(), "tool", Map.of("id", "fn-logs", "name", "read", "summary", "读取云函数报错日志", "state", "end", "ok", true));
             }
         }
-        if (app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
+        if (app.isSkill()) {
+            // 「开发 skill」模式自动挂载 skill-creator 元技能，指导高质量 SKILL.md 与目录分层
             Set<String> taken = new HashSet<>();
             for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
+            for (var b : skillRefs.builtinCatalog()) {
+                if (!"skill-creator".equals(b.rawName())) taken.add(b.rawName());
+            }
+            instruction += com.tcl.csot.zhiye.service.skillhub.SkillRefs.catalogInstruction(skillRefs.placeBuiltin(ctx.agentDir, taken));
+        } else if (app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
+            Set<String> taken = new HashSet<>();
+            for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
+            taken.add("skill-creator");
             // 按项目形态过滤不相关的内置技能，让编码智能体只看到高相关精品技能
             if (app.isScript()) {
                 taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
                         "app-ai", "data-sources", "forms-and-tables", "enterprise-ui-craft",
+                        "frontend-design-system", "pptx-slide-deck",
                         "vue-springboot-enterprise", "zhiye-deploy-preflight"));
             } else if ("static".equals(app.projectKind())) {
-                // 纯静态 HTML 页面：保留 enterprise-ui-craft（视觉排版规范）与 excel-csv-to-dashboard，屏蔽 React/Vue/后端/云函数技能
+                // 纯静态 HTML 页面：保留 enterprise-ui-craft / frontend-design-system / docx-report-export / pptx-slide-deck / excel-csv-to-dashboard，屏蔽 React/Vue/后端/云函数技能
                 taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
                         "app-ai", "data-sources", "forms-and-tables", "vue-springboot-enterprise",
                         "python-js-automation-scripts", "zhiye-deploy-preflight"));

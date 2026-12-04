@@ -75,11 +75,15 @@ public class SkillRefs {
      * 完整 builtinCatalog() 仍全部向编码智能体静默开放，不影响任何生成质量与既有测试。
      */
     private static final List<String> USER_FACING_BUILTIN_ORDER = List.of(
+            "frontend-design-system",
             "charts-dashboard",
+            "docx-report-export",
+            "pptx-slide-deck",
             "excel-csv-to-dashboard",
             "excel-import-export",
             "feishu-ecosystem",
             "mfg-spc-quality-closed-loop",
+            "skill-creator",
             "zhiye-deploy-preflight"
     );
 
@@ -382,6 +386,10 @@ public class SkillRefs {
         for (Resolved r : all) {
             if (budget[0] <= 0) break;
             StringBuilder files = new StringBuilder();
+            SkillMeta sm = SkillMeta.parse(r.markdown());
+            if (sm.allowedTools() != null && !sm.allowedTools().isEmpty()) {
+                files.append("\n--- 声明工具边界（allowed-tools）：").append(String.join(", ", sm.allowedTools())).append(" ---");
+            }
             List<String> paths = listSkillPaths(r);
             if (!paths.isEmpty()) {
                 files.append("\n--- 技能包文件清单（共 ").append(paths.size() + 1).append(" 个文件，均可用 read_skill 读取，编码任务自动完整挂载） ---\n")

@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 创造页里的「问一句」：不创建应用，直接用模型回答。
@@ -123,7 +124,7 @@ public class AskService {
               2. 2～4 条编号理由，每条以加粗短语开头，写清「为什么」，不要只给标签；涉及当前应用时引用真实的文件名和函数名
               3. 需要时写一条反例：什么情况下结论要反过来
               4. 最后一行「一句话：……」，给一个能直接执行的结论
-            - 需求还很宽泛模糊、缺少会直接影响架构或核心流程的关键信息时：简要给出核心方案，只问 1～2 个最关键的问题，其余写清你的默认假设，结尾说「确认这几点（或直接说开始），我马上动工」。
+            - 需求还很宽泛模糊、缺少会直接影响架构或核心流程的关键信息时：优先调用 `ask_user_question` 工具向用户发出 1～3 道结构化单选/多选确认卡（每题 2～4 个具体选项，把推荐方案标 `recommended: true` 放首位），让用户点两下就能定方案，不要写大段纯文字编号拷问；若需求已清楚或用户明确说「直接做 / 开始做」，则不要多余提问。
             - **严格尊重用户的「暂缓 / 分步提供材料」指令（最高优先级）**：只要用户明确表示「这只是需求文档 / 后面再发 HTML 页面或设计稿 / 到时基于那个页面再开始 / 先别开始 / 暂不开发 / 先看看先聊聊」，**绝不要输出 [[build...]]，也不要擅自提前搭框架或创建应用**；简洁确认你已理解当前需求要点与约束，说明准备好接收后续材料即可，等用户发来后续页面或明确说现在开始后再动手。
             - **调用工具时严禁输出过渡废话**：当你需要调用任何工具（读代码、查数据源、读飞书、改名、启动修改等）时，思考写在 reasoning 里，**不要**在正文里先输出「我先查一下 / 让我看看 / 好的，我先读一下」这类过渡语，直接发起工具调用；只在不调用工具的最终轮次再输出正式回复。
             - **不要为了凑回合硬提问**：在用户**没有**表示暂缓或等待后续材料的前提下，如果用户已经说清楚了想做什么（例如贴了完整文档/大纲、附了参考截图、描述了具体页面内容，或明确说「帮我做一个 / 生成一个 / 开始做 / 就这样做 / 直接生成」），**直接在回答第一行单独输出构建标记**，第二行开始用 2～3 句话简明说明实现方案，系统会立刻进入创建，无需让用户再催一次！
@@ -552,6 +553,9 @@ public class AskService {
         List<JsonNode> bounded = new ArrayList<>();
         for (int i = start; i < roles.size(); i++) {
             String t = texts.get(i);
+            if ("assistant".equals(roles.get(i)) && t.contains("[[questions]]")) {
+                t = summarizeQuestionsBlock(t);
+            }
             if ("assistant".equals(roles.get(i)) && t.contains(FILE_OPEN) && i != latestFile) {
                 t = FILE_BLOCK.matcher(t).replaceAll("[[file:$1]]（旧版本文件内容已省略，以最新一版为准）[[/file]]");
                 t = cap(t, MAX_HISTORY_CHARS);
@@ -706,7 +710,8 @@ public class AskService {
             } catch (Exception ignored) { }
         }
         boolean hasSkillTool = builtins || !effectiveSkillIds.isEmpty();
-        if (!hasApp && !hasSkillTool && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
+        boolean hasQuestionTool = true;
+        if (!hasApp && !hasSkillTool && !hasQuestionTool && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
             run(route, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext), done, sink);
             return;
         }
@@ -716,10 +721,11 @@ public class AskService {
         String commit = hasApp ? currentCommit(appId) : null;
         StringBuilder answer = new StringBuilder();
         int emptyRetries = 0;
+        java.util.Set<String> unlockedTools = autoUnlockedTools(c, sourceContext, history, hasFeishuUserDocs);
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
-                boolean allowTools = (hasApp || commit != null || hasSkillTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
+                boolean allowTools = (hasApp || commit != null || hasSkillTool || hasQuestionTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
                 req.put("stream", true);
@@ -727,7 +733,7 @@ public class AskService {
                 req.put("reasoning_effort", hasApp ? "low" : "medium");
                 req.putObject("stream_options").put("include_usage", true);
                 req.set("messages", msgs.deepCopy());
-                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, hasSkillTool, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, hasUploadedAssets, appId));
+                if (allowTools) req.set("tools", toolDefs(hasApp, commit != null, hasSkillTool, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, hasUploadedAssets, appId, unlockedTools));
 
                 ArrayNode toolCalls = Json.M.createArrayNode();
                 StringBuilder text = new StringBuilder();
@@ -844,7 +850,8 @@ public class AskService {
                     for (JsonNode call : toolCalls) {
                         String n = call.path("function").path("name").asText("");
                         if ("start_modify".equals(n) || "handoff_to_modify".equals(n)
-                                || "suggest_new_app".equals(n) || "resume_stopped_task".equals(n)) {
+                                || "suggest_new_app".equals(n) || "resume_stopped_task".equals(n)
+                                || "ask_user_question".equals(n)) {
                             hasTerminalCall = true;
                             break;
                         }
@@ -914,6 +921,23 @@ public class AskService {
                             emit(sink, "suggest_new_app", Json.obj().put("prompt", nextPrompt).put("reason", reason));
                             emit(sink, "done", Json.obj());
                             return;
+                        } else if ("ask_user_question".equals(fnName)) {
+                            String formatted = formatAskUserQuestionBlock(hArgs);
+                            if (formatted == null) {
+                                deferredErrors.add(Json.obj().put("id", call.path("id").asText(""))
+                                        .put("content", "提问卡参数无效：需要 1～3 个问题，每个问题至少包含 2 个有效选项。请修正参数或直接用中文回复。"));
+                                handledTerminalAction = true;
+                                continue;
+                            }
+                            if (answer.length() > 0) {
+                                answer.setLength(0);
+                                emit(sink, "reset_delta", Json.obj());
+                            }
+                            answer.append(formatted);
+                            emit(sink, "delta", Json.obj().put("text", formatted));
+                            done.accept(new Reply(answer.toString(), thinking.toString()));
+                            emit(sink, "done", Json.obj());
+                            return;
                         } else if ("resume_stopped_task".equals(fnName) && taskService != null && appViews != null) {
                             var stopped = latestStoppedTask(appId);
                             if (stopped == null) {
@@ -956,6 +980,47 @@ public class AskService {
                         continue;
                     }
                 }
+        // 对话（无 appId）与工作台问答统一拦截终端工具（例如 ask_user_question 结构化提问卡）
+                if (!hasApp) {
+                    boolean handledConvTerminal = false;
+                    java.util.List<JsonNode> convErrors = new ArrayList<>();
+                    for (JsonNode call : toolCalls) {
+                        if (cancelled.getAsBoolean()) return;
+                        String fnName = call.path("function").path("name").asText("");
+                        if ("ask_user_question".equals(fnName)) {
+                            JsonNode hArgs = Json.obj();
+                            try { hArgs = Json.M.readTree(call.path("function").path("arguments").asText("{}")); } catch (Exception ignored) { }
+                            String formatted = formatAskUserQuestionBlock(hArgs);
+                            if (formatted == null) {
+                                convErrors.add(Json.obj().put("id", call.path("id").asText(""))
+                                        .put("content", "提问卡参数无效：需要 1～3 个问题，每个问题至少包含 2 个有效选项。请修正参数或直接用中文回复。"));
+                                handledConvTerminal = true;
+                                continue;
+                            }
+                            if (answer.length() > 0) {
+                                answer.setLength(0);
+                                emit(sink, "reset_delta", Json.obj());
+                            }
+                            answer.append(formatted);
+                            emit(sink, "delta", Json.obj().put("text", formatted));
+                            done.accept(new Reply(answer.toString(), thinking.toString()));
+                            emit(sink, "done", Json.obj());
+                            return;
+                        }
+                    }
+                    if (handledConvTerminal && convErrors.size() == toolCalls.size()) {
+                        normalizeToolCalls(toolCalls);
+                        ObjectNode assistant = msgs.addObject().put("role", "assistant");
+                        if (text.length() > 0) assistant.put("content", text.toString()); else assistant.putNull("content");
+                        if (roundThinking.length() > 0) assistant.put("reasoning_content", roundThinking.toString());
+                        assistant.set("tool_calls", toolCalls);
+                        for (JsonNode de : convErrors) {
+                            msgs.addObject().put("role", "tool").put("tool_call_id", de.path("id").asText("")).put("content", de.path("content").asText(""));
+                        }
+                        emit(sink, "status", Json.obj().put("label", "正在整理回复…"));
+                        continue;
+                    }
+                }
                 // 把 assistant 的 tool_calls（及 thinking 模型的 reasoning_content）原样放回历史，再追加每个工具结果
                 normalizeToolCalls(toolCalls);
                 ObjectNode assistant = msgs.addObject().put("role", "assistant");
@@ -968,7 +1033,9 @@ public class AskService {
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
                     emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
-                    String result = execTool(ws, appId, commit, effectiveSkillIds, name, args, thinking, sink);
+                    String result = "tool_search".equals(name)
+                            ? execToolSearch(args, unlockedTools, eligibleDeferredTools(hasApp, commit != null, hasMcp, hasSources, hasConnectors, true, hasFeishuUserDocs, appId))
+                            : execTool(ws, appId, commit, effectiveSkillIds, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
                 if (cancelled.getAsBoolean()) return;
@@ -1266,15 +1333,206 @@ public class AskService {
         return List.copyOf(ordered);
     }
 
-    private ArrayNode toolDefs(boolean hasApp, boolean appTools, boolean skillTool, boolean mcpTools,
-                               boolean sourceTools, boolean connectorTools, boolean allowWriteConnectors,
-                               boolean feishuUserTools, boolean uploadedAssetTools, String appId) {
+    private static final Pattern DEFERRED_MCP_HINT = Pattern.compile("(?i)mcp|知识库|企业知识|规范|制度|文档库|内部资料|查文档|已选生态能力");
+    private static final Pattern DEFERRED_SOURCE_HINT = Pattern.compile("(?i)数据源|agw|接口|查询数据|查数|表结构|source_query|已选生态能力");
+    private static final Pattern DEFERRED_FEISHU_HINT = Pattern.compile("(?i)飞书|feishu|lark|多维表格|bitable|wiki|docx|sheets|机器人|卡片|群通知|feishu_oauth|已选生态能力");
+    private static final Pattern DEFERRED_APP_MANAGE_HINT = Pattern.compile("(?i)改名|重命名|名字|版本|回退|回滚|撤回|恢复|历史版本|新开|独立应用|另建");
+    private static final Pattern DEFERRED_APP_OPS_HINT = Pattern.compile("(?i)云数据|数据表|查表|表里|数据库|日志|报错|运行状态|健康检查|后端|服务托管|schema");
+
+    private static final java.util.Map<String, String> DEFERRED_TOOL_CATALOG = createDeferredToolCatalog();
+
+    private static java.util.Map<String, String> createDeferredToolCatalog() {
+        java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("mcp_list", "列出企业知识库与受控 MCP 服务清单（mcp/知识库/内部文档）");
+        m.put("mcp_call", "调用企业知识库或受控 MCP 工具获取内部资料（mcp/知识库/检索）");
+        m.put("source_list", "列出企业数据源（AGW/HTTP 接口）清单（数据源/接口）");
+        m.put("source_query", "实时调用企业数据源查询业务数据与真实字段（数据源/查数/接口）");
+        m.put("connector_list", "列出飞书多维表格与飞书机器人连接器清单（飞书/连接器）");
+        m.put("bitable_list", "读取飞书多维表格表头字段与记录（飞书/多维表格/bitable）");
+        m.put("bitable_create", "向飞书多维表格新增写入记录（飞书/多维表格/写入）");
+        m.put("feishu_send_card", "发送飞书群通知或告警卡片（飞书/机器人/群通知/卡片）");
+        m.put("feishu_search", "按名称检索个人飞书云文档、多维表格与知识库（飞书/文档检索）");
+        m.put("feishu_read_doc", "直读任意飞书链接的文档、知识库、表格内容（飞书/读文档）");
+        m.put("feishu_bind_bitable", "绑定飞书多维表格为应用受控数据源（飞书/绑定多维表格）");
+        m.put("rename_app", "修改当前应用显示名称（改名/重命名）");
+        m.put("list_versions", "查询当前应用历史版本列表（版本/历史）");
+        m.put("restore_version", "恢复或回退当前应用到指定历史版本（回退/恢复/撤回）");
+        m.put("suggest_new_app", "建议用户新开一个独立应用（新开/独立应用）");
+        m.put("cloud_data", "查看当前应用云服务数据表与最新记录（云数据/查表/数据库）");
+        m.put("service_logs", "查看全栈/单体应用运行状态、环境变量键名、PG 表结构与日志（日志/报错/后端）");
+        return java.util.Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * 按用户消息、生态上下文和最近 2 条历史自动预解锁高概率用到的延迟工具（零额外轮次）；
+     * 未命中的低频工具保持延迟，通过 tool_search 按需加载完整 JSON Schema，大幅降低首轮工具描述开销。
+     */
+    public static java.util.Set<String> autoUnlockedTools(String content, String sourceContext,
+                                                          List<JsonNode> history, boolean hasFeishuUserDocs) {
+        StringBuilder probe = new StringBuilder();
+        if (content != null) probe.append(content).append('\n');
+        if (sourceContext != null) probe.append(sourceContext).append('\n');
+        if (history != null && !history.isEmpty()) {
+            int from = Math.max(0, history.size() - 2);
+            for (int i = from; i < history.size(); i++) {
+                JsonNode h = history.get(i);
+                if (h != null) probe.append(h.path("content").asText("")).append('\n');
+            }
+        }
+        String text = probe.toString();
+        java.util.LinkedHashSet<String> unlocked = new java.util.LinkedHashSet<>();
+        if (DEFERRED_MCP_HINT.matcher(text).find()) {
+            unlocked.add("mcp_list");
+            unlocked.add("mcp_call");
+        }
+        if (DEFERRED_SOURCE_HINT.matcher(text).find()) {
+            unlocked.add("source_list");
+            unlocked.add("source_query");
+        }
+        if (hasFeishuUserDocs || DEFERRED_FEISHU_HINT.matcher(text).find()) {
+            unlocked.add("connector_list");
+            unlocked.add("bitable_list");
+            unlocked.add("bitable_create");
+            unlocked.add("feishu_send_card");
+            unlocked.add("feishu_search");
+            unlocked.add("feishu_read_doc");
+            unlocked.add("feishu_bind_bitable");
+        }
+        if (DEFERRED_APP_MANAGE_HINT.matcher(text).find()) {
+            unlocked.add("rename_app");
+            unlocked.add("list_versions");
+            unlocked.add("restore_version");
+            unlocked.add("suggest_new_app");
+        }
+        if (DEFERRED_APP_OPS_HINT.matcher(text).find()) {
+            unlocked.add("cloud_data");
+            unlocked.add("service_logs");
+        }
+        return unlocked;
+    }
+
+    /** 当前上下文理论上可用的全部延迟工具名称集合。 */
+    public java.util.Set<String> eligibleDeferredTools(boolean hasApp, boolean appTools, boolean mcpTools,
+                                                       boolean sourceTools, boolean connectorTools,
+                                                       boolean allowWriteConnectors, boolean feishuUserTools,
+                                                       String appId) {
+        java.util.LinkedHashSet<String> eligible = new java.util.LinkedHashSet<>();
+        if (mcpTools) {
+            eligible.add("mcp_list");
+            eligible.add("mcp_call");
+        }
+        if (sourceTools) {
+            eligible.add("source_list");
+            eligible.add("source_query");
+        }
+        if (connectorTools) {
+            eligible.add("connector_list");
+            eligible.add("bitable_list");
+            if (allowWriteConnectors) {
+                eligible.add("bitable_create");
+                eligible.add("feishu_send_card");
+            }
+        }
+        if (feishuUserTools) {
+            eligible.add("feishu_search");
+            eligible.add("feishu_read_doc");
+            eligible.add("feishu_bind_bitable");
+        }
+        if (hasApp) {
+            eligible.add("rename_app");
+        }
+        if (appTools) {
+            eligible.add("list_versions");
+            eligible.add("restore_version");
+            if (cloud != null && appId != null && cloud.enabled(appId)) eligible.add("cloud_data");
+            if (monolithService != null && appId != null && apps.findById(appId).map(a -> a.isService()).orElse(false)) {
+                eligible.add("service_logs");
+            }
+            boolean isSkillApp = appId != null && apps.findById(appId).map(a -> a.isSkill()).orElse(false);
+            if (!isSkillApp) eligible.add("suggest_new_app");
+        }
+        return eligible;
+    }
+
+    /** 执行 tool_search：按关键词从尚未加载的延迟工具中解锁匹配项，下一轮立即可调用其完整 Schema。 */
+    public static String execToolSearch(String argsJson, java.util.Set<String> unlockedTools,
+                                        java.util.Set<String> eligibleDeferred) {
+        String query = "";
+        try {
+            JsonNode args = argsJson == null || argsJson.isBlank() ? Json.obj() : Json.M.readTree(argsJson);
+            query = args.path("query").asText("").trim();
+        } catch (Exception ignored) { }
+        if (eligibleDeferred == null || eligibleDeferred.isEmpty()) {
+            return "当前没有更多可按需加载的延迟工具。";
+        }
+        String qLower = query.toLowerCase(java.util.Locale.ROOT);
+        String[] tokens = qLower.isBlank() ? new String[0] : qLower.split("[\\s,，、/|]+");
+        java.util.List<String> matched = new ArrayList<>();
+        for (String name : eligibleDeferred) {
+            String desc = DEFERRED_TOOL_CATALOG.getOrDefault(name, "");
+            String hay = (name + " " + desc).toLowerCase(java.util.Locale.ROOT);
+            boolean hit = tokens.length == 0 || "all".equals(qLower) || "*".equals(qLower);
+            if (!hit) {
+                for (String tok : tokens) {
+                    if (!tok.isBlank() && hay.contains(tok)) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit) {
+                matched.add(name);
+                if (unlockedTools != null) unlockedTools.add(name);
+            }
+        }
+        // 若按字面关键词未命中，且剩余可选工具不多（≤ 6），直接全部解锁避免空跑
+        if (matched.isEmpty() && eligibleDeferred.size() <= 6) {
+            matched.addAll(eligibleDeferred);
+            if (unlockedTools != null) unlockedTools.addAll(eligibleDeferred);
+        }
+        if (matched.isEmpty()) {
+            return "未找到与「" + query + "」匹配的延迟工具。当前可用延迟工具包括：" + String.join("、", eligibleDeferred);
+        }
+        StringBuilder sb = new StringBuilder("已加载以下工具的完整参数定义，现在可直接调用：\n");
+        for (String name : matched) {
+            sb.append("- ").append(name).append("：").append(DEFERRED_TOOL_CATALOG.getOrDefault(name, "")).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    public ArrayNode toolDefs(boolean hasApp, boolean appTools, boolean skillTool, boolean mcpTools,
+                              boolean sourceTools, boolean connectorTools, boolean allowWriteConnectors,
+                              boolean feishuUserTools, boolean uploadedAssetTools, String appId,
+                              java.util.Set<String> unlockedTools) {
         ArrayNode tools = Json.M.createArrayNode();
+        boolean loadAll = unlockedTools == null;
+        java.util.List<String> deferredRemaining = new ArrayList<>();
+        java.util.function.Predicate<String> isUnlocked = name -> loadAll || unlockedTools.contains(name);
+
         if (uploadedAssetTools) {
             ObjectNode pa = Json.obj();
             pa.putObject("asset_id").put("type", "string").put("description", "已上传附件的 assetId（从上下文里的 assetId=as_... 获取）");
             pa.putObject("entry_path").put("type", "string").put("description", "可选：当附件是 ZIP 压缩包时，指定压缩包内的相对文件路径（如 src/App.vue 或 index.html）以读取完整源码；留空则返回文件目录清单与概要");
             tools.add(tool("read_uploaded_asset", "读取用户在本应用或本会话已上传的附件完整内容（支持查看 ZIP 压缩包内任意指定文件的源码/文档，或读取文档完整正文）。遇到已上传文件需查看细节时直接调用，绝不要让用户重新上传", pa, "asset_id"));
+        }
+        {
+            ObjectNode pq = Json.obj();
+            pq.putObject("intro").put("type", "string").put("description", "可选：1 句简短开场语（如「动手前快速确认 2 个点，点选即可：」）");
+            ObjectNode qArr = pq.putObject("questions").put("type", "array").put("description", "1～3 个关键确认问题");
+            ObjectNode qItem = qArr.putObject("items").put("type", "object");
+            ObjectNode qProps = qItem.putObject("properties");
+            qProps.putObject("id").put("type", "string").put("description", "问题编号，如 q1 / q2");
+            qProps.putObject("question").put("type", "string").put("description", "简明问题标题（≤ 60 字）");
+            qProps.putObject("multiSelect").put("type", "boolean").put("description", "是否可多选（默认 false 单选）");
+            ObjectNode optArr = qProps.putObject("options").put("type", "array").put("description", "2～4 个具体选项，把推荐项放首位并标 recommended: true");
+            ObjectNode optProps = optArr.putObject("items").put("type", "object").putObject("properties");
+            optProps.putObject("label").put("type", "string").put("description", "简短选项标题（≤ 24 字）");
+            optProps.putObject("description").put("type", "string").put("description", "1 句简短说明（≤ 50 字）");
+            optProps.putObject("recommended").put("type", "boolean").put("description", "是否为推荐选项（每题最多 1 个）");
+            qItem.putArray("required").add("question").add("options");
+            tools.add(tool("ask_user_question",
+                    "向用户展示可点选的结构化提问卡（单选/多选 + 推荐项 + 自定义补充），替代大段纯文字编号提问。仅在需求尚有 1～3 个关键架构或体验决策待拍板时调用；需求已明确或用户说「直接做」时不要调用，且绝不同轮与 [[build]] / start_modify 混用",
+                    pq, "questions"));
         }
         if (skillTool) {
             ObjectNode p0 = Json.obj();
@@ -1283,113 +1541,183 @@ public class AskService {
             tools.add(tool("read_skill", "读取用户选中的技能包或内置技能里的任意说明、脚本与组件源码文件（SKILL.md / scripts / references / assets）", p0, "name"));
         }
         if (mcpTools) {
-            tools.add(tool("mcp_list", "列出当前工作空间可用的企业知识库与受控 MCP 服务清单（含 serverKey、工具名与参数说明）", Json.obj(), null));
-            ObjectNode pm = Json.obj();
-            pm.putObject("server").put("type", "string").put("description", "MCP 服务标识 serverKey（如 kb-17kf6m，或先调 mcp_list 查看）");
-            pm.putObject("tool").put("type", "string").put("description", "工具名称（知识库默认 search_knowledge；HTTP MCP 传 tools/list 里的工具名）");
-            pm.putObject("arguments").put("type", "object").put("description", "传给 MCP 工具的参数对象，例如知识库检索传 {\"query\": \"关键词\"}");
-            tools.add(tool("mcp_call", "实时调用当前工作空间已授权的企业知识库或受控 HTTP MCP 工具，获取真实内部资料或接口数据", pm, "server"));
+            if (isUnlocked.test("mcp_list")) {
+                tools.add(tool("mcp_list", "列出当前工作空间可用的企业知识库与受控 MCP 服务清单（含 serverKey、工具名与参数说明）", Json.obj(), null));
+            } else {
+                deferredRemaining.add("mcp_list");
+            }
+            if (isUnlocked.test("mcp_call")) {
+                ObjectNode pm = Json.obj();
+                pm.putObject("server").put("type", "string").put("description", "MCP 服务标识 serverKey（如 kb-17kf6m，或先调 mcp_list 查看）");
+                pm.putObject("tool").put("type", "string").put("description", "工具名称（知识库默认 search_knowledge；HTTP MCP 传 tools/list 里的工具名）");
+                pm.putObject("arguments").put("type", "object").put("description", "传给 MCP 工具的参数对象，例如知识库检索传 {\"query\": \"关键词\"}");
+                tools.add(tool("mcp_call", "实时调用当前工作空间已授权的企业知识库或受控 HTTP MCP 工具，获取真实内部资料或接口数据", pm, "server"));
+            } else {
+                deferredRemaining.add("mcp_call");
+            }
         }
         if (sourceTools) {
-            tools.add(tool("source_list", "列出当前工作空间可用的企业数据源（AGW/HTTP 接口）清单，含调用名 key、说明与参数定义", Json.obj(), null));
-            ObjectNode ps = Json.obj();
-            ps.putObject("key").put("type", "string").put("description", "数据源调用名 key、ID 或精确名称（可先通过 source_list 查看）");
-            ps.putObject("params").put("type", "object").put("description", "传给该接口的参数对象（无参数可传空对象 {}）");
-            tools.add(tool("source_query", "实时调用当前工作空间已授权的企业数据源（AGW/HTTP 接口），获取真实字段与最新业务数据", ps, "key"));
+            if (isUnlocked.test("source_list")) {
+                tools.add(tool("source_list", "列出当前工作空间可用的企业数据源（AGW/HTTP 接口）清单，含调用名 key、说明与参数定义", Json.obj(), null));
+            } else {
+                deferredRemaining.add("source_list");
+            }
+            if (isUnlocked.test("source_query")) {
+                ObjectNode ps = Json.obj();
+                ps.putObject("key").put("type", "string").put("description", "数据源调用名 key、ID 或精确名称（可先通过 source_list 查看）");
+                ps.putObject("params").put("type", "object").put("description", "传给该接口的参数对象（无参数可传空对象 {}）");
+                tools.add(tool("source_query", "实时调用当前工作空间已授权的企业数据源（AGW/HTTP 接口），获取真实字段与最新业务数据", ps, "key"));
+            } else {
+                deferredRemaining.add("source_query");
+            }
         }
         if (connectorTools) {
-            tools.add(tool("connector_list", "列出当前工作空间可用的飞书多维表格与飞书机器人连接器清单（含 connectorId 与类型）", Json.obj(), null));
-            ObjectNode pb = Json.obj();
-            pb.putObject("connectorId").put("type", "string").put("description", "飞书多维表格连接器 ID 或名称（留空则自动选用工作空间默认多维表格）");
-            pb.putObject("pageSize").put("type", "integer").put("description", "返回条数，默认 20，最多 50");
-            tools.add(tool("bitable_list", "实时读取飞书多维表格的真实表头字段名与最新记录，适合查数、统计或在制作看板前探测真实数据结构", pb, null));
+            if (isUnlocked.test("connector_list")) {
+                tools.add(tool("connector_list", "列出当前工作空间可用的飞书多维表格与飞书机器人连接器清单（含 connectorId 与类型）", Json.obj(), null));
+            } else {
+                deferredRemaining.add("connector_list");
+            }
+            if (isUnlocked.test("bitable_list")) {
+                ObjectNode pb = Json.obj();
+                pb.putObject("connectorId").put("type", "string").put("description", "飞书多维表格连接器 ID 或名称（留空则自动选用工作空间默认多维表格）");
+                pb.putObject("pageSize").put("type", "integer").put("description", "返回条数，默认 20，最多 50");
+                tools.add(tool("bitable_list", "实时读取飞书多维表格的真实表头字段名与最新记录，适合查数、统计或在制作看板前探测真实数据结构", pb, null));
+            } else {
+                deferredRemaining.add("bitable_list");
+            }
             if (allowWriteConnectors) {
-                ObjectNode pbc = Json.obj();
-                pbc.putObject("connectorId").put("type", "string").put("description", "飞书多维表格连接器 ID 或名称（可留空取默认）");
-                pbc.putObject("fields").put("type", "object").put("description", "要写入的字段键值对，键名必须与 bitable_list 返回的真实表头一致");
-                tools.add(tool("bitable_create", "仅当用户明确要求向飞书多维表格新增/写入一条记录时调用", pbc, "fields"));
-
-                ObjectNode pfc = Json.obj();
-                pfc.putObject("connectorId").put("type", "string").put("description", "飞书机器人连接器 ID 或名称（留空自动取工作空间默认机器人；自定义机器人已绑定目标飞书群，无需询问群 ID）");
-                pfc.putObject("title").put("type", "string").put("description", "卡片标题");
-                pfc.putObject("content").put("type", "string").put("description", "卡片正文（支持 Markdown）");
-                pfc.putObject("templateColor").put("type", "string").put("description", "卡片头部颜色：blue / green / orange / red，默认 blue");
-                pfc.putObject("fields").put("type", "array").put("description", "可选双列键值字段数组，每项为 {\"label\":\"字段名\",\"value\":\"值\"}");
-                tools.add(tool("feishu_send_card", "仅当用户明确要求发送飞书通知、汇报或告警卡片到飞书群时调用（机器人已直接绑定目标群，无需群 ID）", pfc, "title"));
+                if (isUnlocked.test("bitable_create")) {
+                    ObjectNode pbc = Json.obj();
+                    pbc.putObject("connectorId").put("type", "string").put("description", "飞书多维表格连接器 ID 或名称（可留空取默认）");
+                    pbc.putObject("fields").put("type", "object").put("description", "要写入的字段键值对，键名必须与 bitable_list 返回的真实表头一致");
+                    tools.add(tool("bitable_create", "仅当用户明确要求向飞书多维表格新增/写入一条记录时调用", pbc, "fields"));
+                } else {
+                    deferredRemaining.add("bitable_create");
+                }
+                if (isUnlocked.test("feishu_send_card")) {
+                    ObjectNode pfc = Json.obj();
+                    pfc.putObject("connectorId").put("type", "string").put("description", "飞书机器人连接器 ID 或名称（留空自动取工作空间默认机器人；自定义机器人已绑定目标飞书群，无需询问群 ID）");
+                    pfc.putObject("title").put("type", "string").put("description", "卡片标题");
+                    pfc.putObject("content").put("type", "string").put("description", "卡片正文（支持 Markdown）");
+                    pfc.putObject("templateColor").put("type", "string").put("description", "卡片头部颜色：blue / green / orange / red，默认 blue");
+                    pfc.putObject("fields").put("type", "array").put("description", "可选双列键值字段数组，每项为 {\"label\":\"字段名\",\"value\":\"值\"}");
+                    tools.add(tool("feishu_send_card", "仅当用户明确要求发送飞书通知、汇报或告警卡片到飞书群时调用（机器人已直接绑定目标群，无需群 ID）", pfc, "title"));
+                } else {
+                    deferredRemaining.add("feishu_send_card");
+                }
             }
         }
         if (feishuUserTools) {
-            ObjectNode pfs = Json.obj();
-            pfs.putObject("query").put("type", "string").put("description", "要搜索的飞书多维表格、知识库、云文档或电子表格名称关键词");
-            pfs.putObject("docsType").put("type", "string").put("description", "可选文档类型过滤：all / bitable / docx / sheet / wiki，默认 all");
-            tools.add(tool("feishu_search", "使用当前工作区的个人飞书授权按名称检索用户的飞书云文档、多维表格、知识库和电子表格（用户只说了名字没贴链接时调用）", pfs, "query"));
-
-            ObjectNode pfr = Json.obj();
-            pfr.putObject("url").put("type", "string").put("description", "完整的飞书文档或多维表格链接（支持 /base/、/wiki/、/docx/、/docs/、/sheets/）");
-            pfr.putObject("tableId").put("type", "string").put("description", "可选：多维表格包含多个子表时指定目标 tableId");
-            tools.add(tool("feishu_read_doc", "使用个人飞书授权直接读取任意飞书链接（多维表格/知识库/云文档/电子表格）的真实结构、表头与内容，无需提前去生态页登记", pfr, "url"));
-
-            ObjectNode pfb = Json.obj();
-            pfb.putObject("url").put("type", "string").put("description", "要绑定给应用使用的飞书多维表格链接（/base/ 或 /wiki/）");
-            pfb.putObject("name").put("type", "string").put("description", "可选：该多维表格的中文业务名称（如「产线异常台账」）");
-            pfb.putObject("tableId").put("type", "string").put("description", "可选：多维表格目标子表 tableId");
-            tools.add(tool("feishu_bind_bitable", "仅当 feishu_read_doc 确认为多维表格（docKind=bitable）且准备做成看板/应用前调用（严禁对 docx/wiki云文档/sheet 调用）：将目标多维表格固化为受控单表白名单连接器，返回 connectorId 供应用调用 window.zhiye.bitable", pfb, "url"));
+            if (isUnlocked.test("feishu_search")) {
+                ObjectNode pfs = Json.obj();
+                pfs.putObject("query").put("type", "string").put("description", "要搜索的飞书多维表格、知识库、云文档或电子表格名称关键词");
+                pfs.putObject("docsType").put("type", "string").put("description", "可选文档类型过滤：all / bitable / docx / sheet / wiki，默认 all");
+                tools.add(tool("feishu_search", "使用当前工作区的个人飞书授权按名称检索用户的飞书云文档、多维表格、知识库和电子表格（用户只说了名字没贴链接时调用）", pfs, "query"));
+            } else {
+                deferredRemaining.add("feishu_search");
+            }
+            if (isUnlocked.test("feishu_read_doc")) {
+                ObjectNode pfr = Json.obj();
+                pfr.putObject("url").put("type", "string").put("description", "完整的飞书文档或多维表格链接（支持 /base/、/wiki/、/docx/、/docs/、/sheets/）");
+                pfr.putObject("tableId").put("type", "string").put("description", "可选：多维表格包含多个子表时指定目标 tableId");
+                tools.add(tool("feishu_read_doc", "使用个人飞书授权直接读取任意飞书链接（多维表格/知识库/云文档/电子表格）的真实结构、表头与内容，无需提前去生态页登记", pfr, "url"));
+            } else {
+                deferredRemaining.add("feishu_read_doc");
+            }
+            if (isUnlocked.test("feishu_bind_bitable")) {
+                ObjectNode pfb = Json.obj();
+                pfb.putObject("url").put("type", "string").put("description", "要绑定给应用使用的飞书多维表格链接（/base/ 或 /wiki/）");
+                pfb.putObject("name").put("type", "string").put("description", "可选：该多维表格的中文业务名称（如「产线异常台账」）");
+                pfb.putObject("tableId").put("type", "string").put("description", "可选：多维表格目标子表 tableId");
+                tools.add(tool("feishu_bind_bitable", "仅当 feishu_read_doc 确认为多维表格（docKind=bitable）且准备做成看板/应用前调用（严禁对 docx/wiki云文档/sheet 调用）：将目标多维表格固化为受控单表白名单连接器，返回 connectorId 供应用调用 window.zhiye.bitable", pfb, "url"));
+            } else {
+                deferredRemaining.add("feishu_bind_bitable");
+            }
         }
         if (hasApp) {
-            ObjectNode pRename = Json.obj();
-            pRename.putObject("name").put("type", "string").put("description", "新的应用名称（1～40 字）");
-            tools.add(tool("rename_app", "直接修改当前应用的显示名称（用户要求改名/重命名时调用）", pRename, "name"));
+            if (isUnlocked.test("rename_app")) {
+                ObjectNode pRename = Json.obj();
+                pRename.putObject("name").put("type", "string").put("description", "新的应用名称（1～40 字）");
+                tools.add(tool("rename_app", "直接修改当前应用的显示名称（用户要求改名/重命名时调用）", pRename, "name"));
+            } else {
+                deferredRemaining.add("rename_app");
+            }
         }
-        if (!appTools) return tools;
+        if (appTools) {
+            ObjectNode p1 = Json.obj();
+            p1.putObject("prefix").put("type", "string").put("description", "只看这个前缀下的文件，可为空");
+            tools.add(tool("list_files", "列出当前应用版本里的文件路径，可只看某个前缀（如 src/）", p1, null));
 
-        ObjectNode p1 = Json.obj();
-        p1.putObject("prefix").put("type", "string").put("description", "只看这个前缀下的文件，可为空");
-        tools.add(tool("list_files", "列出当前应用版本里的文件路径，可只看某个前缀（如 src/）", p1, null));
+            ObjectNode p2 = Json.obj();
+            p2.putObject("path").put("type", "string").put("description", "相对路径，例如 src/App.tsx");
+            p2.putObject("offset").put("type", "integer").put("description", "从第几行开始（0 表示开头）");
+            p2.putObject("limit").put("type", "integer").put("description", "最多读多少行（默认 300）");
+            tools.add(tool("read_file", "读取一个文本文件的内容，返回带行号的文本", p2, "path"));
 
-        ObjectNode p2 = Json.obj();
-        p2.putObject("path").put("type", "string").put("description", "相对路径，例如 src/App.tsx");
-        p2.putObject("offset").put("type", "integer").put("description", "从第几行开始（0 表示开头）");
-        p2.putObject("limit").put("type", "integer").put("description", "最多读多少行（默认 300）");
-        tools.add(tool("read_file", "读取一个文本文件的内容，返回带行号的文本", p2, "path"));
+            ObjectNode p3 = Json.obj();
+            p3.putObject("pattern").put("type", "string").put("description", "正则表达式，例如 useState\\(|judgeNumber");
+            p3.putObject("prefix").put("type", "string").put("description", "只搜这个前缀下的文件，可为空");
+            tools.add(tool("search", "在当前应用版本的文本文件里按正则搜索，返回 路径:行号: 内容", p3, "pattern"));
 
-        ObjectNode p3 = Json.obj();
-        p3.putObject("pattern").put("type", "string").put("description", "正则表达式，例如 useState\\(|judgeNumber");
-        p3.putObject("prefix").put("type", "string").put("description", "只搜这个前缀下的文件，可为空");
-        tools.add(tool("search", "在当前应用版本的文本文件里按正则搜索，返回 路径:行号: 内容", p3, "pattern"));
+            if (isUnlocked.test("list_versions")) {
+                tools.add(tool("list_versions", "列出当前应用最近的历史版本（含版本号、标题、是否为当前/已发布版本）", Json.obj(), null));
+            } else {
+                deferredRemaining.add("list_versions");
+            }
+            if (isUnlocked.test("restore_version")) {
+                ObjectNode pRestore = Json.obj();
+                pRestore.putObject("versionNumber").put("type", "integer").put("description", "要恢复的目标版本号（如 2 表示 V2）；留空或 0 则恢复到上一个版本");
+                tools.add(tool("restore_version", "将当前应用恢复到上一个版本或指定版本号（新建恢复版本并更新预览，不改动线上已发布版本）；仅当用户明确要求回退/撤回/恢复版本时调用", pRestore, null));
+            } else {
+                deferredRemaining.add("restore_version");
+            }
+            if (cloud != null && appId != null && cloud.enabled(appId)) {
+                if (isUnlocked.test("cloud_data")) {
+                    ObjectNode p4 = Json.obj();
+                    p4.putObject("table").put("type", "string").put("description", "数据表名；留空则列出所有表和行数");
+                    p4.putObject("limit").put("type", "integer").put("description", "返回最新多少行（默认 10，最多 50）");
+                    tools.add(tool("cloud_data", "查看应用的云数据：不传表名列出所有表和行数，传表名返回最新若干行", p4, null));
+                } else {
+                    deferredRemaining.add("cloud_data");
+                }
+            }
+            if (monolithService != null && appId != null && apps.findById(appId).map(a -> a.isService()).orElse(false)) {
+                if (isUnlocked.test("service_logs")) {
+                    ObjectNode p5 = Json.obj();
+                    tools.add(tool("service_logs", "查看全栈/单体应用的运行状态、脱敏环境变量键名、PG 表结构与最近运行日志（只读）", p5, null));
+                } else {
+                    deferredRemaining.add("service_logs");
+                }
+            }
+            ObjectNode pStart = Json.obj();
+            pStart.putObject("summary").put("type", "string").put("description", "给用户看的一句简洁中文说明（10～35 字，如「收到，将顶部标题栏改为深蓝渐变并添加打印按钮。」），同时作为新版本标题");
+            pStart.putObject("instruction").put("type", "string").put("description", "交给编码 Agent 执行的完整清晰修改指令（包含涉及文件、视觉/交互要求与约束）");
+            tools.add(tool("start_modify", "立即启动编码 Agent 执行代码修改任务（服务端直接执行，不产生额外用户气泡）。仅当用户提出明确具体的修改需求，或已确认你上一轮给出的选项/方案（如回复 A/B/方案一/对）时调用；用户正在澄清误解、提宽泛形态意见、对比评估或纯提问时绝不要调用", pStart, "instruction"));
 
-        tools.add(tool("list_versions", "列出当前应用最近的历史版本（含版本号、标题、是否为当前/已发布版本）", Json.obj(), null));
-
-        ObjectNode pRestore = Json.obj();
-        pRestore.putObject("versionNumber").put("type", "integer").put("description", "要恢复的目标版本号（如 2 表示 V2）；留空或 0 则恢复到上一个版本");
-        tools.add(tool("restore_version", "将当前应用恢复到上一个版本或指定版本号（新建恢复版本并更新预览，不改动线上已发布版本）；仅当用户明确要求回退/撤回/恢复版本时调用", pRestore, null));
-
-        if (cloud != null && cloud.enabled(appId)) {
-            ObjectNode p4 = Json.obj();
-            p4.putObject("table").put("type", "string").put("description", "数据表名；留空则列出所有表和行数");
-            p4.putObject("limit").put("type", "integer").put("description", "返回最新多少行（默认 10，最多 50）");
-            tools.add(tool("cloud_data", "查看应用的云数据：不传表名列出所有表和行数，传表名返回最新若干行", p4, null));
+            boolean isSkillApp = appId != null && apps.findById(appId).map(a -> a.isSkill()).orElse(false);
+            if (!isSkillApp) {
+                if (isUnlocked.test("suggest_new_app")) {
+                    ObjectNode pNew = Json.obj();
+                    pNew.putObject("reason").put("type", "string").put("description", "简短说明为什么建议新开独立应用（1 句话）");
+                    pNew.putObject("prompt").put("type", "string").put("description", "用户想做的新应用完整需求");
+                    tools.add(tool("suggest_new_app", "仅当用户要做一个与当前应用主题完全无关的全新独立应用/网站时调用，弹出确认卡片让用户选择新开还是留在当前应用", pNew, "prompt"));
+                } else {
+                    deferredRemaining.add("suggest_new_app");
+                }
+            }
+            if (appId != null && latestStoppedTask(appId) != null) {
+                ObjectNode pRes = Json.obj();
+                pRes.putObject("extraNote").put("type", "string").put("description", "可选：用户附带的补充修改要求");
+                tools.add(tool("resume_stopped_task", "仅当用户明确要求继续/接着做刚才已停止或失败的修改任务时调用", pRes, null));
+                tools.add(tool("discard_stopped_task", "仅当用户明确表示放弃/算了/不要刚才已停止或失败的任务进度时调用", Json.obj(), null));
+            }
         }
-        if (monolithService != null && apps.findById(appId).map(a -> a.isService()).orElse(false)) {
-            ObjectNode p5 = Json.obj();
-            tools.add(tool("service_logs", "查看全栈/单体应用的运行状态、脱敏环境变量键名、PG 表结构与最近运行日志（只读）", p5, null));
-        }
-        ObjectNode pStart = Json.obj();
-        pStart.putObject("summary").put("type", "string").put("description", "给用户看的一句简洁中文说明（10～35 字，如「收到，将顶部标题栏改为深蓝渐变并添加打印按钮。」），同时作为新版本标题");
-        pStart.putObject("instruction").put("type", "string").put("description", "交给编码 Agent 执行的完整清晰修改指令（包含涉及文件、视觉/交互要求与约束）");
-        tools.add(tool("start_modify", "立即启动编码 Agent 执行代码修改任务（服务端直接执行，不产生额外用户气泡）。仅当用户提出明确具体的修改需求，或已确认你上一轮给出的选项/方案（如回复 A/B/方案一/对）时调用；用户正在澄清误解、提宽泛形态意见、对比评估或纯提问时绝不要调用", pStart, "instruction"));
-
-        boolean isSkillApp = apps.findById(appId).map(a -> a.isSkill()).orElse(false);
-        if (!isSkillApp) {
-            ObjectNode pNew = Json.obj();
-            pNew.putObject("reason").put("type", "string").put("description", "简短说明为什么建议新开独立应用（1 句话）");
-            pNew.putObject("prompt").put("type", "string").put("description", "用户想做的新应用完整需求");
-            tools.add(tool("suggest_new_app", "仅当用户要做一个与当前应用主题完全无关的全新独立应用/网站时调用，弹出确认卡片让用户选择新开还是留在当前应用", pNew, "prompt"));
-        }
-        if (latestStoppedTask(appId) != null) {
-            ObjectNode pRes = Json.obj();
-            pRes.putObject("extraNote").put("type", "string").put("description", "可选：用户附带的补充修改要求");
-            tools.add(tool("resume_stopped_task", "仅当用户明确要求继续/接着做刚才已停止或失败的修改任务时调用", pRes, null));
-            tools.add(tool("discard_stopped_task", "仅当用户明确表示放弃/算了/不要刚才已停止或失败的任务进度时调用", Json.obj(), null));
+        if (!deferredRemaining.isEmpty()) {
+            ObjectNode pts = Json.obj();
+            pts.putObject("query").put("type", "string").put("description", "按工具名或功能关键词检索（如「版本」「改名」「数据源」「飞书」「mcp」「日志」「云数据」）");
+            tools.add(tool("tool_search",
+                    "按需加载当前已隐藏的低频/生态工具完整定义，加载后即可在下一轮直接调用。当前可加载工具：" + String.join("、", deferredRemaining),
+                    pts, "query"));
         }
         return tools;
     }
@@ -1455,8 +1783,110 @@ public class AskService {
                 String ep = args.path("entry_path").asText(args.path("path").asText("")).trim();
                 yield ep.isEmpty() ? "正在读取已上传附件内容…" : "正在读取压缩包内 " + cap(ep, 44) + "…";
             }
+            case "ask_user_question" -> "正在整理确认选项…";
+            case "tool_search" -> "正在按需检索可用工具…";
             default -> "正在处理请求…";
         };
+    }
+
+    private static final Pattern QUESTIONS_BLOCK_PATTERN =
+            Pattern.compile("\\[\\[questions\\]\\]\\s*([\\s\\S]*?)\\s*\\[\\[/questions\\]\\]");
+
+    /** 校验并格式化 ask_user_question 工具参数为持久化 [[questions]]...[[/questions]] 块；不合法时返回 null。 */
+    public static String formatAskUserQuestionBlock(JsonNode args) {
+        if (args == null || !args.isObject()) return null;
+        JsonNode rawList = args.path("questions");
+        if (!rawList.isArray() || rawList.isEmpty()) return null;
+        ArrayNode normalized = Json.M.createArrayNode();
+        int idx = 0;
+        for (JsonNode item : rawList) {
+            if (normalized.size() >= 3) break;
+            if (item == null || !item.isObject()) continue;
+            String qText = item.path("question").asText("").trim();
+            JsonNode rawOpts = item.path("options");
+            if (qText.isEmpty() || !rawOpts.isArray()) continue;
+            ArrayNode opts = Json.M.createArrayNode();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            boolean hasRec = false;
+            for (JsonNode o : rawOpts) {
+                if (opts.size() >= 5) break;
+                String label;
+                String desc = "";
+                boolean rec = false;
+                if (o.isTextual()) {
+                    label = o.asText("").trim();
+                } else if (o.isObject()) {
+                    label = o.path("label").asText("").trim();
+                    desc = o.path("description").asText("").trim();
+                    rec = o.path("recommended").asBoolean(false);
+                } else {
+                    continue;
+                }
+                if (label.isEmpty() || !seen.add(label)) continue;
+                ObjectNode optNode = opts.addObject().put("label", cap(label, 48));
+                if (!desc.isEmpty()) optNode.put("description", cap(desc, 96));
+                if (rec && !hasRec) {
+                    optNode.put("recommended", true);
+                    hasRec = true;
+                }
+            }
+            if (opts.size() < 2) continue;
+            idx++;
+            String qid = item.path("id").asText("").trim();
+            if (qid.isEmpty()) qid = "q" + idx;
+            ObjectNode qNode = normalized.addObject();
+            qNode.put("id", cap(qid, 32));
+            qNode.put("question", cap(qText, 120));
+            if (item.path("multiSelect").asBoolean(false)) qNode.put("multiSelect", true);
+            qNode.set("options", opts);
+        }
+        if (normalized.isEmpty()) return null;
+        String intro = args.path("intro").asText("").trim();
+        ObjectNode payload = Json.obj();
+        payload.set("questions", normalized);
+        String block = "[[questions]]\n" + Json.write(payload) + "\n[[/questions]]";
+        return intro.isEmpty() ? block : cap(intro, 240) + "\n\n" + block;
+    }
+
+    /** 将助手历史消息里的 [[questions]] 协议块转为精炼可读摘要，避免后续轮次或构建提示出现原始 JSON。 */
+    public static String summarizeQuestionsBlock(String text) {
+        if (text == null || !text.contains("[[questions]]")) return text == null ? "" : text;
+        java.util.regex.Matcher m = QUESTIONS_BLOCK_PATTERN.matcher(text);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String replacement = "";
+            try {
+                JsonNode root = Json.M.readTree(m.group(1).trim());
+                JsonNode qs = root.path("questions");
+                if (qs.isArray() && !qs.isEmpty()) {
+                    StringBuilder summary = new StringBuilder("【已发起快速确认】");
+                    int n = 0;
+                    for (JsonNode q : qs) {
+                        String qt = q.path("question").asText("").trim();
+                        if (qt.isEmpty()) continue;
+                        n++;
+                        if (n > 1) summary.append("；");
+                        summary.append(n).append(". ").append(qt);
+                        JsonNode opts = q.path("options");
+                        if (opts.isArray() && !opts.isEmpty()) {
+                            summary.append("（");
+                            int oi = 0;
+                            for (JsonNode o : opts) {
+                                String lbl = o.path("label").asText("").trim();
+                                if (lbl.isEmpty()) continue;
+                                if (oi++ > 0) summary.append(" / ");
+                                summary.append(lbl);
+                            }
+                            summary.append("）");
+                        }
+                    }
+                    replacement = summary.toString();
+                }
+            } catch (Exception ignored) { }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(sb);
+        return sb.toString().replaceAll("\\n{3,}", "\n\n").trim();
     }
 
     private String execTool(String ws, String appId, String commit, List<String> selectedSkillIds, String name, String argsJson,
@@ -2080,9 +2510,10 @@ public class AskService {
             StringBuilder thinking = new StringBuilder();
             StringBuilder raw = new StringBuilder();
             boolean hasPlanSkillTool = skillAppIds != null && !skillAppIds.isEmpty();
+            java.util.Set<String> planUnlocked = autoUnlockedTools(c, app.prompt(), history, hasFeishuUserDocs);
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (stopped.getAsBoolean()) return;
-                boolean allowEco = (hasPlanSkillTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
+                boolean allowEco = round < MAX_TOOL_ROUNDS;
                 ObjectNode body = Json.obj();
                 body.put("model", route.model());
                 body.put("stream", true);
@@ -2090,7 +2521,7 @@ public class AskService {
                 body.put("reasoning_effort", "medium");
                 body.putObject("stream_options").put("include_usage", true);
                 body.set("messages", msgs.deepCopy());
-                if (allowEco) body.set("tools", toolDefs(false, false, hasPlanSkillTool, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, hasUploadedAssets, null));
+                if (allowEco) body.set("tools", toolDefs(false, false, hasPlanSkillTool, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, hasUploadedAssets, null, planUnlocked));
 
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(body).getBytes(StandardCharsets.UTF_8));
                 ArrayNode toolCalls = Json.M.createArrayNode();
@@ -2212,6 +2643,25 @@ public class AskService {
                 if (roundFlushed) {
                     emit(sink, "reset_delta", Json.obj());
                 }
+                for (JsonNode call : toolCalls) {
+                    if ("ask_user_question".equals(call.path("function").path("name").asText(""))) {
+                        JsonNode hArgs = Json.obj();
+                        try { hArgs = Json.M.readTree(call.path("function").path("arguments").asText("{}")); } catch (Exception ignored) { }
+                        String formatted = formatAskUserQuestionBlock(hArgs);
+                        if (formatted != null) {
+                            emit(sink, "delta", Json.obj().put("text", formatted));
+                            if (!stopped.getAsBoolean()) {
+                                try {
+                                    onComplete.apply(new PlanChatResult(formatted, null, thinking.toString(), false, null));
+                                } catch (Exception e) {
+                                    log.warn("保存计划提问卡失败：{}", e.toString());
+                                }
+                            }
+                            emit(sink, "done", Json.obj());
+                            return;
+                        }
+                    }
+                }
                 normalizeToolCalls(toolCalls);
                 ObjectNode assistant = msgs.addObject().put("role", "assistant");
                 if (roundText.length() > 0) assistant.put("content", roundText.toString()); else assistant.putNull("content");
@@ -2222,7 +2672,9 @@ public class AskService {
                     String name = call.path("function").path("name").asText("");
                     String args = call.path("function").path("arguments").asText("{}");
                     emit(sink, "status", Json.obj().put("label", toolStatusLabel(name, args)));
-                    String result = execTool(ws, app.id(), null, skillAppIds, name, args, thinking, sink);
+                    String result = "tool_search".equals(name)
+                            ? execToolSearch(args, planUnlocked, eligibleDeferredTools(false, false, hasMcp, hasSources, hasConnectors, false, hasFeishuUserDocs, null))
+                            : execTool(ws, app.id(), null, skillAppIds, name, args, thinking, sink);
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", result);
                 }
                 emit(sink, "status", Json.obj().put("label", "正在整理回复…"));

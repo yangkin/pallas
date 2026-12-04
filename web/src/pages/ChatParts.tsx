@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DownloadButton, kindLabel } from './ChatFiles';
 import { Icon } from '../lib/icons';
 import { copyText } from '../lib/format';
+import { plainQuestionsText } from '../lib/questionCard';
 import { toast } from '../lib/store';
 
 /** 回答里的一段：普通文字，或模型用 [[file:名称.md]] … [[/file]] 写出的文件（done=false 表示还在写） */
@@ -38,9 +39,9 @@ function safeName(raw: string) {
   return /\.(md|markdown|txt)$/i.test(n) ? n : n + '.md';
 }
 
-/** 复制整条回答时去掉文件标记，只留文件正文 */
+/** 复制整条回答时去掉文件与提问卡协议标记，只留可读正文 */
 export function plainAnswer(text: string) {
-  return splitFiles(text).map((p) => (p.kind === 'text' ? p.text.trim() : p.body)).filter(Boolean).join('\n\n');
+  return splitFiles(plainQuestionsText(text)).map((p) => (p.kind === 'text' ? p.text.trim() : p.body)).filter(Boolean).join('\n\n');
 }
 
 const sizeLabel = (body: string) => {
@@ -89,8 +90,8 @@ export function FileCard({ name, body, done, active, onPreview }: { name: string
 /** 清理思考过程中偶尔提及的内部控制协议标记，避免原始标签泄漏给用户 */
 function cleanThinkingText(raw: string): string {
   return raw
-    .replace(/\[\[(?:build(?::[^\]]*)?|create-plan(?::[^\]]*)?|modify(?::[^\]]*)?|ask(?::[^\]]*)?|next|\/?file(?::[^\]]*)?|\/?plan|execute|shape:[^\]]*)\]\]/gi, '')
-    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|create-plan(?::[^\]\r\n]*)?|modify(?::[^\]\r\n]*)?|ask(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?|\/?plan|execute|shape:[^\]\r\n]*)?$/gi, '')
+    .replace(/\[\[(?:build(?::[^\]]*)?|create-plan(?::[^\]]*)?|modify(?::[^\]]*)?|ask(?::[^\]]*)?|next|\/?file(?::[^\]]*)?|\/?plan|\/?questions|execute|shape:[^\]]*)\]\]/gi, '')
+    .replace(/\[\[(?:build(?::[^\]\r\n]*)?|create-plan(?::[^\]\r\n]*)?|modify(?::[^\]\r\n]*)?|ask(?::[^\]\r\n]*)?|next|\/?file(?::[^\]\r\n]*)?|\/?plan|\/?questions|execute|shape:[^\]\r\n]*)?$/gi, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

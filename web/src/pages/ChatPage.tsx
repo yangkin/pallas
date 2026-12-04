@@ -21,6 +21,8 @@ import { copyMessage, msgTime } from '../workbench/ChatPanel';
 import { FileCard, ThinkingBlock, plainAnswer, splitFiles } from './ChatParts';
 import { ChatFilesPanel, filesKey, type OpenFile } from './ChatFiles';
 import { confirmDialog } from '../components/ConfirmDialog';
+import { QuestionCard } from '../components/QuestionCard';
+import { splitQuestions } from '../lib/questionCard';
 import { loadDraft, saveDraft } from '../lib/drafts';
 
 export interface ChatNavigationState {
@@ -74,9 +76,24 @@ function missedStart(messages: ChatMessage[], index: number): boolean {
   }
   return false;
 }
-function AnswerBody({ text, openName, onPreview }: { text: string; openName?: string; onPreview: (f: OpenFile) => void }) {
+function AnswerBody({
+  text,
+  openName,
+  onPreview,
+  answered,
+  disabled,
+  onAnswerQuestions,
+}: {
+  text: string;
+  openName?: string;
+  onPreview: (f: OpenFile) => void;
+  answered?: boolean;
+  disabled?: boolean;
+  onAnswerQuestions?: (reply: string) => void;
+}) {
   const { body } = useMemo(() => splitNext(text), [text]);
-  const parts = useMemo(() => splitFiles(body), [body]);
+  const qParsed = useMemo(() => splitQuestions(body), [body]);
+  const parts = useMemo(() => splitFiles(qParsed.body), [qParsed.body]);
   return (
     <>
       {parts.map((p, i) =>
@@ -86,6 +103,20 @@ function AnswerBody({ text, openName, onPreview }: { text: string; openName?: st
           <Markdown key={i} text={p.text} className="conversation-markdown" />
         ),
       )}
+      {qParsed.questions.length ? (
+        <QuestionCard
+          questions={qParsed.questions}
+          answered={answered}
+          disabled={disabled}
+          onSubmit={(reply) => onAnswerQuestions?.(reply)}
+        />
+      ) : null}
+      {qParsed.pending ? (
+        <p className="question-card-pending" role="status">
+          <Icon name="refresh" className="spinning" />
+          正在整理确认选项…
+        </p>
+      ) : null}
     </>
   );
 }
@@ -653,6 +684,9 @@ export function ChatPage() {
                     <AnswerBody
                       text={message.content}
                       openName={filesOpen ? openFile?.name : undefined}
+                      answered={messages.slice(index + 1).some((x) => x.role === 'user')}
+                      disabled={busy || !!message.pending}
+                      onAnswerQuestions={(reply) => void send(reply)}
                       onPreview={(f) => {
                         setOpenFile(f);
                         setFilesOpen(true);

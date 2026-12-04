@@ -490,7 +490,8 @@ public class ConversationService {
 
     private static String stripControlTags(String raw) {
         if (raw == null) return "";
-        return raw.replaceAll("(?m)^\\s*\\[\\[(?:next|build(?::[^\\]]*)?)\\]\\].*$", "").trim();
+        String clean = com.tcl.csot.zhiye.service.chat.AskService.summarizeQuestionsBlock(raw);
+        return clean.replaceAll("(?m)^\\s*\\[\\[(?:next|build(?::[^\\]]*)?)\\]\\].*$", "").trim();
     }
 
     private static void appendBlock(StringBuilder out, ConversationRepository.MessageRow msg, String content) {

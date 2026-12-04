@@ -107,7 +107,7 @@ export function unifiedDiff(relp, before, after) {
 
 /** 在工具执行前记录需要的状态（文件是否存在、修改前的内容） */
 export function snapshotBefore(cwd, toolName, args = {}) {
-  if (toolName !== 'write' && toolName !== 'edit') return null
+  if (toolName !== 'write' && toolName !== 'edit' && toolName !== 'multi_edit') return null
   const abs = path.resolve(cwd, String(args.path ?? '').replace(/^@/, ''))
   const existed = existsSync(abs)
   return { abs, existed, before: existed ? readSmall(abs) : '' }
@@ -143,7 +143,8 @@ export function stepDetail(cwd, toolName, args = {}, snap, result, isError) {
       if (isError) detail.error = sanitizeText(cwd, resultText(result)).slice(0, 1000)
       return { detail, counts: isError ? '' : ` +${lines} 行` }
     }
-    case 'edit': {
+    case 'edit':
+    case 'multi_edit': {
       const before = snap?.before
       const after = !isError && snap ? readSmall(snap.abs) : null
       let d
@@ -270,6 +271,7 @@ export function toolSummary(cwd, name, args = {}, { created } = {}) {
       return `${isNew ? '创建' : '改写'} ${relPath(cwd, args.path)}`
     }
     case 'edit': return `修改 ${relPath(cwd, args.path)}`
+    case 'multi_edit': return `批量修改 ${relPath(cwd, args.path)}${Array.isArray(args.edits) ? `（${args.edits.length} 处）` : ''}`
     case 'bash': {
       // 不向用户暴露服务器路径：工作区路径换成「.」，其他绝对路径只保留文件名
       let c = String(args.command || '').replace(/\s+/g, ' ').trim()

@@ -433,6 +433,7 @@ export function checkToolCall(toolName, input, { cwd, projectKind = 'template', 
       return checkReadPath(cwd, input.path, { agentDir })
     case 'write':
     case 'edit':
+    case 'multi_edit':
       return checkWritePath(cwd, input.path, opts)
     case 'bash':
       return checkBash(cwd, input.command, opts)

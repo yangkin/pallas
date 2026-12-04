@@ -11,7 +11,7 @@ import {
 import { createGuardExtension } from './guard.mjs'
 import { CLOUD_USAGE, systemPrompt } from './prompts.mjs'
 import { createConfirmExtension, createScreenshotExtension, createTodoExtension, snapshotBefore, stepDetail, toolSummary, ThinkingStream } from './steps.mjs'
-import { createSearchExtension, createServiceInspectExtension, createVerifyExtension } from './tools.mjs'
+import { createMultiEditExtension, createSearchExtension, createServiceInspectExtension, createVerifyExtension } from './tools.mjs'
 import { createBrowserTestExtension } from './browser-test.mjs'
 import { createEndpointTestExtension } from './endpoint-test.mjs'
 import { createCodeIntelExtension, hasSourceInspectSnapshot } from './code-intel.mjs'
@@ -39,7 +39,7 @@ export function selectToolsForSession({ projectKind = 'template', agentDir = '' 
   const withShot = ['template', 'vue', 'static', 'vite', 'service'].includes(projectKind)
   const withPkg = ['template', 'vue', 'vite', 'service'].includes(projectKind)
   const tools = [
-    'read', 'write', 'edit', 'bash', 'todo_write', 'find_files', 'grep_files',
+    'read', 'write', 'edit', 'multi_edit', 'bash', 'todo_write', 'find_files', 'grep_files',
     ...(enableTypecheck ? ['typecheck_diagnostics'] : []),
     ...(enableSymbols ? ['code_symbols'] : []),
     ...(hasSources ? ['inspect_source'] : []),
@@ -181,6 +181,7 @@ export class Agent {
       { name: 'zhiye-todo', factory: createTodoExtension({ cwd, onTodo: (items) => this.onTodo(items) }) },
       { name: 'zhiye-confirm', factory: createConfirmExtension({ emit: emitEvent, waiters: this.confirmWaiters, projectKind: this.projectKind, onAccepted: () => '云服务用法：\n' + CLOUD_USAGE }) },
       { name: 'zhiye-search', factory: createSearchExtension({ cwd }) },
+      { name: 'zhiye-multi-edit', factory: createMultiEditExtension({ cwd, projectKind: this.projectKind, agentDir }) },
       ...(needCodeIntel ? [{
         name: 'zhiye-code-intel',
         factory: createCodeIntelExtension({

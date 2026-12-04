@@ -8,8 +8,9 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** 解析与校验 SKILL.md 的 YAML 头部（name、description、compatibility）以及 SkillHub 安全与清理规范。 */
-public record SkillMeta(String rawName, String description, String compatibility, boolean hasCompatibilityField) {
+/** 解析与校验 SKILL.md 的 YAML 头部（name、description、compatibility、allowed-tools）以及 SkillHub 安全与清理规范。 */
+public record SkillMeta(String rawName, String description, String compatibility, boolean hasCompatibilityField,
+                        List<String> allowedTools) {
     private static final Pattern FRONT = Pattern.compile("\\A\\s*---\\s*\\n(.*?)\\n---", Pattern.DOTALL);
     public static final Pattern VALID_NAME = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?");
     public static final Pattern VERSION_IN_NAME = Pattern.compile("(?:^|-)v\\d+(?:-\\d+)*$|-\\d+-\\d+(?:-\\d+)*$");
@@ -46,16 +47,35 @@ public record SkillMeta(String rawName, String description, String compatibility
             Pattern.CASE_INSENSITIVE);
 
     public SkillMeta(String rawName, String description) {
-        this(rawName, description, null, false);
+        this(rawName, description, null, false, List.of());
+    }
+
+    public SkillMeta(String rawName, String description, String compatibility, boolean hasCompatibilityField) {
+        this(rawName, description, compatibility, hasCompatibilityField, List.of());
     }
 
     public static SkillMeta parse(String md) {
-        if (md == null) return new SkillMeta(null, null, null, false);
+        if (md == null) return new SkillMeta(null, null, null, false, List.of());
         Matcher m = FRONT.matcher(md.replace("\r", ""));
-        if (!m.find()) return new SkillMeta(null, null, null, false);
+        if (!m.find()) return new SkillMeta(null, null, null, false, List.of());
         String[] lines = m.group(1).split("\n");
         boolean hasCompat = hasField(lines, "compatibility");
-        return new SkillMeta(field(lines, "name"), field(lines, "description"), field(lines, "compatibility"), hasCompat);
+        List<String> allowed = parseAllowedTools(field(lines, "allowed-tools"));
+        return new SkillMeta(field(lines, "name"), field(lines, "description"), field(lines, "compatibility"), hasCompat, allowed);
+    }
+
+    /** 解析 Claude Code / Agent Skills 标准的 allowed-tools 字段（支持空格、逗号或 [a, b] 数组写法）。 */
+    static List<String> parseAllowedTools(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        String s = raw.trim();
+        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1).trim();
+        if (s.isEmpty()) return List.of();
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String part : s.split("[\\s,，]+")) {
+            String tok = part.replaceAll("^[\"']+|[\"']+$", "").trim();
+            if (!tok.isEmpty()) out.add(tok);
+        }
+        return List.copyOf(out);
     }
 
     private static boolean hasField(String[] lines, String key) {

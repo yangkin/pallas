@@ -1,7 +1,8 @@
-// 织页扩展编码工具：结构化文件定位（find_files）、内容搜索（grep_files）、主动自检（verify_app）与全栈运行态只读探针（service_runtime_inspect）。
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+// 织页扩展编码工具：结构化文件定位（find_files）、内容搜索（grep_files）、原子批量修改（multi_edit）、主动自检（verify_app）与全栈运行态只读探针（service_runtime_inspect）。
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Type } from 'typebox'
+import { checkWritePath } from './guard.mjs'
 import { verify } from './verify.mjs'
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.zhiye', '.pi', 'dist', 'build', 'target', '__pycache__'])
@@ -295,6 +296,97 @@ export function createServiceInspectExtension({ agentDir }) {
       async execute(_id, params) {
         const text = readServiceRuntimeSnapshot(agentDir, params?.section || 'all')
         return { content: [{ type: 'text', text }], details: {} }
+      },
+    })
+  }
+}
+
+const MAX_MULTI_EDITS = 30
+const MAX_MULTI_EDIT_BYTES = 2 * 1024 * 1024
+
+/**
+ * 同一文件内原子执行多处精确替换：全部校验通过后才一次性落盘；任一处失败均不写入磁盘。
+ */
+export function applyMultiEdit(cwd, { path: filePath, edits } = {}, { projectKind = 'template', agentDir } = {}) {
+  const rawPath = String(filePath || '').trim()
+  if (!rawPath) throw new Error('缺少文件路径 path')
+  const blocked = checkWritePath(cwd, rawPath, { projectKind, agentDir })
+  if (blocked) throw new Error(`安全守卫拦截：${blocked}`)
+  if (!Array.isArray(edits) || edits.length === 0) throw new Error('edits 必须是非空数组（至少包含 1 处修改）')
+  if (edits.length > MAX_MULTI_EDITS) throw new Error(`单次 multi_edit 最多支持 ${MAX_MULTI_EDITS} 处修改，当前传入 ${edits.length} 处`)
+
+  const root = path.resolve(cwd)
+  const abs = path.resolve(root, rawPath.replace(/^@/, ''))
+  if (!existsSync(abs)) throw new Error(`文件不存在：${rawPath}`)
+  const st = statSync(abs)
+  if (!st.isFile()) throw new Error(`目标不是普通文件：${rawPath}`)
+  if (st.size > MAX_MULTI_EDIT_BYTES) throw new Error(`文件超过 2MB，不支持 multi_edit：${rawPath}`)
+
+  const original = readFileSync(abs, 'utf8')
+  const hasCrlf = original.includes('\r\n')
+  let working = hasCrlf ? original.replace(/\r\n/g, '\n') : original
+  const beforeLines = working ? working.split('\n').length : 0
+  let totalReplacements = 0
+
+  for (let i = 0; i < edits.length; i++) {
+    const item = edits[i]
+    const rawOld = item?.oldText
+    const rawNew = item?.newText
+    const replaceAll = Boolean(item?.replaceAll)
+    if (typeof rawOld !== 'string' || rawOld.length === 0) {
+      throw new Error(`第 ${i + 1} 处修改缺少非空 oldText，已中止全部修改（文件未写入）`)
+    }
+    if (typeof rawNew !== 'string') {
+      throw new Error(`第 ${i + 1} 处修改缺少字符串 newText，已中止全部修改（文件未写入）`)
+    }
+    const oldText = hasCrlf ? rawOld.replace(/\r\n/g, '\n') : rawOld
+    const newText = hasCrlf ? rawNew.replace(/\r\n/g, '\n') : rawNew
+    if (oldText === newText) {
+      throw new Error(`第 ${i + 1} 处修改的 oldText 与 newText 完全相同，已中止全部修改（文件未写入）`)
+    }
+    const parts = working.split(oldText)
+    const occurrences = parts.length - 1
+    if (occurrences === 0) {
+      throw new Error(`第 ${i + 1} 处修改未找到匹配片段，已中止全部修改（文件未写入）。请先用 read 核对最新内容。`)
+    }
+    if (occurrences > 1 && !replaceAll) {
+      throw new Error(`第 ${i + 1} 处修改在文件中匹配到 ${occurrences} 处，无法确定唯一位置，已中止全部修改（文件未写入）。请补充更多上下文或设置 replaceAll: true。`)
+    }
+    working = parts.join(newText)
+    totalReplacements += occurrences
+  }
+
+  const afterLines = working ? working.split('\n').length : 0
+  const finalText = hasCrlf ? working.replace(/\n/g, '\r\n') : working
+  writeFileSync(abs, finalText, 'utf8')
+  const rel = path.relative(root, abs).split(path.sep).join('/')
+  return { path: rel, editCount: edits.length, replacements: totalReplacements, beforeLines, afterLines }
+}
+
+/** 同一文件原子批量修改工具（multi_edit） */
+export function createMultiEditExtension({ cwd, projectKind = 'template', agentDir } = {}) {
+  return (pi) => {
+    pi.registerTool({
+      name: 'multi_edit',
+      label: '批量修改文件',
+      description: '在同一文件内按顺序原子执行多处精确替换（1～30 处）。所有条目校验通过后才一次性写入磁盘；任一处未匹配或匹配不唯一则整批回滚不改文件。同一文件需改动 2 处及以上时优先使用，比连续调用多次 edit 更快更稳。',
+      parameters: Type.Object({
+        path: Type.String({ description: '要修改的文件相对路径' }),
+        edits: Type.Array(
+          Type.Object({
+            oldText: Type.String({ description: '待替换的精确原文片段（包含缩进与换行）' }),
+            newText: Type.String({ description: '替换后的新片段' }),
+            replaceAll: Type.Optional(Type.Boolean({ description: '是否替换文件中所有相同片段（默认 false，要求唯一匹配）' })),
+          }),
+          { minItems: 1, maxItems: MAX_MULTI_EDITS, description: '按顺序依次执行的替换列表' },
+        ),
+      }),
+      async execute(_id, params) {
+        const res = applyMultiEdit(cwd, params || {}, { projectKind, agentDir })
+        const delta = res.afterLines - res.beforeLines
+        const deltaStr = delta === 0 ? '行数不变' : delta > 0 ? `+${delta} 行` : `${delta} 行`
+        const text = `已原子完成 ${res.path} 的 ${res.editCount} 处修改（共替换 ${res.replacements} 处，${deltaStr}，当前 ${res.afterLines} 行）。`
+        return { content: [{ type: 'text', text }], details: res }
       },
     })
   }

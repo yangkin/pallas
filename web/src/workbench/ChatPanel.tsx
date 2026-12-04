@@ -27,6 +27,8 @@ import { Markdown, NextSteps, splitNext } from '../lib/markdown';
 
 import { TodoPanel } from './TodoPanel';
 import { CLOUD_CONFIRM_ITEMS, ConfirmCard, ConfirmView } from './ConfirmCard';
+import { QuestionCard } from '../components/QuestionCard';
+import { plainQuestionsText, splitQuestions } from '../lib/questionCard';
 import { ThinkingBlock } from '../pages/ChatParts';
 
 interface Props {
@@ -1169,9 +1171,19 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     Pallas <small>{fmtTime(m.createdAt)}</small>
                   </b>
                   {m.thinking ? <ThinkingBlock text={m.thinking} live={false} /> : null}
-                  <Markdown text={splitNext(m.content).body} />
+                  {(() => {
+                    const qConv = splitQuestions(splitNext(m.content).body);
+                    return (
+                      <>
+                        {qConv.body ? <Markdown text={qConv.body} /> : null}
+                        {qConv.questions.length ? (
+                          <QuestionCard questions={qConv.questions} answered onSubmit={() => undefined} />
+                        ) : null}
+                      </>
+                    );
+                  })()}
                   <div className="msg-actions assistant-actions">
-                    <button type="button" aria-label="复制消息" title="复制" onClick={() => void copyMessage(splitNext(m.content).body)}>
+                    <button type="button" aria-label="复制消息" title="复制" onClick={() => void copyMessage(plainQuestionsText(splitNext(m.content).body))}>
                       <Icon name="copy" />
                       复制
                     </button>
@@ -1242,6 +1254,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onRestoreVersion={onRestoreVersion}
                   onRestoreEcosystems={setEcosystems}
                   steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly /> : null}
+                  answeredQuestions={list.slice(idx + 1).some((x) => x.role === 'user')}
+                  onAnswerQuestions={!asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
                   next={idx === lastAssistant && !asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
                 />
               )}
@@ -1321,7 +1335,23 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                         <span>{asking.status || '正在思考…'}</span>
                       </p>
                     ) : null}
-                    {asking.a ? <Markdown className="asking-a" text={splitNext(asking.a).body} /> : null}
+                    {asking.a ? (() => {
+                      const qLive = splitQuestions(splitNext(asking.a).body);
+                      return (
+                        <>
+                          {qLive.body ? <Markdown className="asking-a" text={qLive.body} /> : null}
+                          {qLive.questions.length ? (
+                            <QuestionCard questions={qLive.questions} disabled onSubmit={() => undefined} />
+                          ) : null}
+                          {qLive.pending ? (
+                            <p className="question-card-pending" role="status">
+                              <Icon name="refresh" className="spinning" />
+                              正在整理确认选项…
+                            </p>
+                          ) : null}
+                        </>
+                      );
+                    })() : null}
                     {asking.planUpdating ? (
                       <p className="plan-updating-pill" role="status">
                         <Icon name="refresh" className="spinning" />
@@ -2218,12 +2248,18 @@ function MessageItem({
   onEnableCloud,
   onRestoreVersion,
   onRestoreEcosystems,
+  answeredQuestions = false,
+  onAnswerQuestions,
   next,
   steps,
 }: {
   m: Message;
   /** 刚结束的任务的折叠进度行，显示在回复正文前 */
   steps?: ReactNode;
+  /** 本条提问卡之后是否已有新的用户消息 */
+  answeredQuestions?: boolean;
+  /** 用户点选结构化提问卡并提交时发送回复 */
+  onAnswerQuestions?: (s: string) => void;
   /** 只有最后一条回答显示「下一步」；点一下当作下一句话发出 */
   next?: (s: string) => void;
   canEdit: boolean;
@@ -2242,6 +2278,8 @@ function MessageItem({
   onRestoreEcosystems?: (items: EcosystemItem[]) => void;
 }) {
   const { body, next: nextItems } = splitNext(m.content);
+  const qParsed = splitQuestions(body);
+  const copyableBody = plainQuestionsText(body);
   if (m.role === 'system' && (m.content.startsWith('Pallas 的回复被用户取消') || m.content.startsWith('织页的回复被用户取消') || m.content.startsWith('已停止，') || m.content.startsWith('已停止上一轮')))
     return (
       <p className="stop-note">
@@ -2290,7 +2328,17 @@ function MessageItem({
         {steps}
         {/* 与流式气泡一致：落库后的回答也按 markdown 渲染（renderMarkdown 内部已做清洗） */}
         {m.content ? (
-          <Markdown className={m.status === 'failed' ? 'message-failed-text' : ''} text={body} />
+          <>
+            {qParsed.body ? <Markdown className={m.status === 'failed' ? 'message-failed-text' : ''} text={qParsed.body} /> : null}
+            {qParsed.questions.length ? (
+              <QuestionCard
+                questions={qParsed.questions}
+                answered={answeredQuestions}
+                disabled={busy || !onAnswerQuestions}
+                onSubmit={(reply) => onAnswerQuestions?.(reply)}
+              />
+            ) : null}
+          </>
         ) : (
           <p className={m.status === 'failed' ? 'message-failed-text' : ''}>
             {m.status === 'pending' ? '正在处理…' : ''}
@@ -2299,7 +2347,7 @@ function MessageItem({
         {next ? <NextSteps items={nextItems} onPick={next} /> : null}
         {m.content ? (
           <AssistantActions
-            content={body}
+            content={copyableBody}
             versionId={m.versionId}
             currentVersionId={currentVersionId}
             busy={busy}
