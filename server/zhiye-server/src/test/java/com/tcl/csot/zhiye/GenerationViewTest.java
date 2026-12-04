@@ -73,7 +73,9 @@ class GenerationViewTest extends IntegrationTest {
         assertThat(c.waitTask(tid).path("status").asText()).isEqualTo("SUCCEEDED");
         List<JsonNode> events = c.events(tid, 0, Map.of());
         assertThat(events.size()).isGreaterThan(200);
-        JsonNode tool = events.stream().filter(e -> e.path("type").asText().equals("tool") && e.path("payload").path("state").asText().equals("end"))
+        JsonNode tool = events.stream().filter(e -> e.path("type").asText().equals("tool")
+                        && e.path("payload").path("state").asText().equals("end")
+                        && e.path("payload").path("name").asText().equals("read"))
                 .findFirst().orElseThrow();
         assertThat(tool.path("payload").has("detail")).isFalse();
         assertThat(tool.path("payload").path("detailOmitted").asBoolean()).isTrue();
@@ -90,7 +92,8 @@ class GenerationViewTest extends IntegrationTest {
         JsonNode t2 = c.ok(c.post("/api/apps/" + small.path("id").asText() + "/generate", Map.of()));
         c.waitTask(t2.path("id").asText());
         JsonNode tool2 = c.events(t2.path("id").asText(), 0, Map.of()).stream().filter(e -> e.path("type").asText().equals("tool")
-                && e.path("payload").path("state").asText().equals("end")).findFirst().orElseThrow();
+                && e.path("payload").path("state").asText().equals("end")
+                && e.path("payload").path("name").asText().equals("read")).findFirst().orElseThrow();
         assertThat(tool2.path("payload").path("detail").path("content").asText()).isEqualTo("export default function App() {}");
         assertThat(tool2.path("payload").has("detailTruncated")).isFalse();
     }

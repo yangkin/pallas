@@ -66,6 +66,7 @@ public class HttpRunnerSession implements RunnerSession {
     private volatile String deathReason;
     private volatile InputStream sseBody;
     private final java.util.concurrent.atomic.AtomicBoolean sseStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.CountDownLatch sseFirstHandshake = new java.util.concurrent.CountDownLatch(1);
     private volatile Thread sseThread;
 
     public HttpRunnerSession(String baseUrl, Map<String, String> extraHeaders, String token,
@@ -107,6 +108,8 @@ public class HttpRunnerSession implements RunnerSession {
                 if (res.statusCode() == 200) {
                     logLine("[java] runner 已就绪");
                     ensureStreamStarted();
+                    long remMs = Math.max(500L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                    sseFirstHandshake.await(Math.min(5000L, remMs), TimeUnit.MILLISECONDS);
                     return;
                 }
                 last = new IOException("healthz 返回 " + res.statusCode());
@@ -142,16 +145,19 @@ public class HttpRunnerSession implements RunnerSession {
                                 .GET().build(),
                         HttpResponse.BodyHandlers.ofInputStream());
                 if (res.statusCode() == 409) {
+                    sseFirstHandshake.countDown();
                     try (InputStream in = res.body()) { in.readAllBytes(); }
                     fail("事件回放缓冲区已失效，任务事件可能丢失");
                     return;
                 }
                 if (res.statusCode() != 200) {
+                    sseFirstHandshake.countDown();
                     try (InputStream in = res.body()) { in.readAllBytes(); }
                     throw new IOException("events 返回 " + res.statusCode());
                 }
                 failures = 0;
                 sseBody = res.body();
+                sseFirstHandshake.countDown();
                 readStream(sseBody);
             } catch (InterruptedException e) {
                 if (!closed) fail("连接被中断");
@@ -341,6 +347,7 @@ public class HttpRunnerSession implements RunnerSession {
             try { backend.awaitExit(Duration.ofSeconds(3)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         closed = true;
+        sseFirstHandshake.countDown();
         closeQuietly(sseBody);
         logLine("[java] runner 会话已关闭");
         try { backend.close(); } catch (Exception e) { log.warn("关闭沙箱失败：{}", e.getMessage()); }
@@ -351,6 +358,7 @@ public class HttpRunnerSession implements RunnerSession {
     private void fail(String reason) {
         deathReason = reason;
         dead = true;
+        sseFirstHandshake.countDown();
         closeQuietly(sseBody);
         failPending(new RunnerException.Died(reason));
         logLine("[java] runner 会话失败：" + reason);

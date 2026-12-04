@@ -221,11 +221,19 @@ public class GatewayController {
                     log.warn("上游模型错误 {}：{}", up.statusCode(), errBody.substring(0, Math.min(errBody.length(), 500)));
                     if (up.statusCode() == 401 && !route.local()) router.evict(route.account());
                     if (isHardQuotaExhausted(up.statusCode(), errBody)) {
-                        // 长周期配额耗尽（如周额度 60M/60M）：改写为 402 + insufficient_quota，阻止 Pi SDK 无意义自动重试 3 次
+                        // 长周期配额耗尽（如周额度 60M/60M）：改写为 402 + insufficient_quota 阻止 Pi SDK 无意义重试，同时保留 reset_at 供前端展示重置时间
                         respStatus = 402;
                         String detail = extractUpstreamErrorMessage(errBody);
-                        error(res, 402, "insufficient_quota", "PROVIDER_QUOTA",
-                                "quota exceeded (insufficient_quota): " + (detail.isBlank() ? errBody.substring(0, Math.min(errBody.length(), 300)) : detail));
+                        String resetAt = extractUpstreamResetAt(errBody);
+                        res.setStatus(402);
+                        res.setContentType("application/json;charset=UTF-8");
+                        var n = Json.obj();
+                        var errObj = n.putObject("error")
+                                .put("message", "quota exceeded (insufficient_quota): " + (detail.isBlank() ? errBody.substring(0, Math.min(errBody.length(), 300)) : detail))
+                                .put("type", "insufficient_quota")
+                                .put("code", "PROVIDER_QUOTA");
+                        if (!resetAt.isBlank()) errObj.put("reset_at", resetAt);
+                        out.write(Json.write(n).getBytes(StandardCharsets.UTF_8));
                     } else {
                         res.setStatus(up.statusCode());
                         res.setContentType(up.headers().firstValue("content-type").orElse("application/json"));
@@ -276,6 +284,20 @@ public class GatewayController {
             String m = n.path("error").path("message").asText("");
             if (m.isBlank()) m = n.path("message").asText("");
             return m.trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String extractUpstreamResetAt(String body) {
+        try {
+            JsonNode n = Json.M.readTree(body);
+            for (String field : new String[]{"reset_at", "resets_at", "resetAt"}) {
+                String v = n.path("error").path(field).asText("");
+                if (v.isBlank()) v = n.path(field).asText("");
+                if (!v.isBlank()) return v.trim();
+            }
+            return "";
         } catch (Exception ignored) {
             return "";
         }

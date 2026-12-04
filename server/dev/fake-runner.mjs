@@ -79,8 +79,8 @@ async function callGateway() {
   }).catch((e) => ({ ok: false, status: 0, text: async () => String(e) }))
   if (!res.ok) {
     const body = await res.text()
-    // 与 runner/src/agent.mjs classifyError 一致：429 且错误体是额度类 → PROVIDER_QUOTA，带上错误体（里面有重置时间）
-    if (res.status === 429 && /quota|rate.?limit/i.test(body)) throw fail('PROVIDER_QUOTA', '模型调用失败（HTTP 429）：' + body.slice(0, 300))
+    // 与 runner/src/util.mjs classifyError 一致：429 / 402 且错误体是额度类 → PROVIDER_QUOTA，带上错误体（里面有重置时间）
+    if ((res.status === 429 || res.status === 402) && /quota|rate.?limit|token_limited|insufficient/i.test(body)) throw fail('PROVIDER_QUOTA', `模型调用失败（HTTP ${res.status}）：` + body.slice(0, 300))
     throw fail('MODEL_ERROR', '模型调用失败（HTTP ' + res.status + '）')
   }
 }
@@ -135,7 +135,7 @@ async function prompt(text) {
     }
     event({ type: 'todo', items: [{ content: '编写页面', status: 'completed' }, { content: '自检', status: 'completed' }] })
     // 引用的技能：确认 SKILL.md 确实放在了 agent 目录里（测试用）
-    for (const m of text.matchAll(/([^\s（）；：]+)（说明见 ([^）]+\/SKILL\.md)）/g)) {
+    for (const m of text.matchAll(/([^\s（）；：]+)（(?:技能根目录：[^，）]+，)?说明见 ([^）]+\/SKILL\.md)）/g)) {
       if (fs.existsSync(m[2])) event({ type: 'agent_text', delta: `已读取技能 ${m[1]}（${fs.readFileSync(m[2], 'utf8').length} 字）。` })
     }
     for (const m of text.matchAll(/（调用名 `([a-z0-9_]+)`）/g)) event({ type: 'agent_text', delta: `已知数据源 ${m[1]}。` })
