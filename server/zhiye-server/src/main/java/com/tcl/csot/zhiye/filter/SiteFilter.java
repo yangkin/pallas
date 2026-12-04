@@ -310,7 +310,11 @@ public class SiteFilter extends OncePerRequestFilter {
             String k = eq < 0 ? pair : pair.substring(0, eq);
             if (key.equals(k)) {
                 String rawVal = eq < 0 ? "" : pair.substring(eq + 1);
-                return URLDecoder.decode(rawVal, StandardCharsets.UTF_8);
+                try {
+                    return URLDecoder.decode(rawVal, StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException badEscape) {
+                    return null;
+                }
             }
         }
         return null;

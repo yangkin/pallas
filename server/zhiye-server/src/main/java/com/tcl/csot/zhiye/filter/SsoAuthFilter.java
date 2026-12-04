@@ -28,6 +28,7 @@ import java.util.Map;
 @Order(5)
 public class SsoAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_USER = "zhiye.user";
+    static final java.util.regex.Pattern DRAFT_PREVIEW_URI = java.util.regex.Pattern.compile("^/api/tasks/[A-Za-z0-9_-]+/draft-preview(?:/.*)?$");
     private final AuthService auth;
 
     private final org.springframework.context.MessageSource messages;
@@ -50,7 +51,7 @@ public class SsoAuthFilter extends OncePerRequestFilter {
         }
         String uri = req.getRequestURI();
         if (uri.equals("/api/meta") || uri.startsWith("/api/auth/") || uri.startsWith("/api/webhooks/")
-                || (uri.startsWith("/api/tasks/") && uri.contains("/draft-preview/"))) {
+                || DRAFT_PREVIEW_URI.matcher(uri).matches()) {
             req.setAttribute(RequestPrincipal.ATTR_WS, "");   // 不创建匿名工作空间
             chain.doFilter(req, res);
             return;

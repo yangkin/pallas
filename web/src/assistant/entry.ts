@@ -29,7 +29,21 @@ declare global {
 }
 
 function esc(s: unknown): string {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeTrend(v: unknown): 'up' | 'down' | 'flat' {
+  return v === 'up' || v === 'down' ? v : 'flat';
+}
+
+function safeCalloutLevel(v: unknown): string {
+  const s = String(v ?? '').trim().toLowerCase();
+  return ['info', 'warn', 'warning', 'success', 'danger', 'error'].includes(s) ? s : 'info';
 }
 
 function renderMd(md: string): string {
@@ -706,7 +720,7 @@ class PallasAppAssistant extends HTMLElement {
                 ${
                   k.delta || k.note
                     ? `<div class="p-kpi-foot">
-                        ${k.delta ? `<span class="p-kpi-delta ${k.trend ?? 'flat'}">${k.trend === 'up' ? '↑ ' : k.trend === 'down' ? '↓ ' : ''}${esc(k.delta)}</span>` : ''}
+                        ${k.delta ? `<span class="p-kpi-delta ${safeTrend(k.trend)}">${k.trend === 'up' ? '↑ ' : k.trend === 'down' ? '↓ ' : ''}${esc(k.delta)}</span>` : ''}
                         ${k.note ? `<span class="p-kpi-note">${esc(k.note)}</span>` : ''}
                       </div>`
                     : ''
@@ -730,7 +744,7 @@ class PallasAppAssistant extends HTMLElement {
         html.push(this.renderTableCard(key, entry));
       } else if (part.kind === 'callout') {
         html.push(`
-          <div class="p-callout ${part.spec.level ?? 'info'}">
+          <div class="p-callout ${safeCalloutLevel(part.spec.level)}">
             ${part.spec.title ? `<div class="p-callout-title">${esc(part.spec.title)}</div>` : ''}
             <div class="p-callout-body">${renderMd(part.spec.body)}</div>
           </div>
@@ -931,7 +945,7 @@ class PallasAppAssistant extends HTMLElement {
       ? `<div class="p-kpi-grid">${rep.kpis
           .map(
             (k) =>
-              `<div class="p-kpi-card"><div class="p-kpi-label">${esc(k.label)}</div><div class="p-kpi-val-row"><span class="p-kpi-val">${esc(k.value)}</span>${k.unit ? `<span class="p-kpi-unit">${esc(k.unit)}</span>` : ''}</div>${k.delta ? `<div class="p-kpi-foot"><span class="p-kpi-delta ${k.trend ?? 'flat'}">${esc(k.delta)}</span></div>` : ''}</div>`,
+              `<div class="p-kpi-card"><div class="p-kpi-label">${esc(k.label)}</div><div class="p-kpi-val-row"><span class="p-kpi-val">${esc(k.value)}</span>${k.unit ? `<span class="p-kpi-unit">${esc(k.unit)}</span>` : ''}</div>${k.delta ? `<div class="p-kpi-foot"><span class="p-kpi-delta ${safeTrend(k.trend)}">${esc(k.delta)}</span></div>` : ''}</div>`,
           )
           .join('')}</div>`
       : '';

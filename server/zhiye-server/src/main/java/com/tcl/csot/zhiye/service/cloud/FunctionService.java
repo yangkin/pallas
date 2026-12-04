@@ -234,7 +234,10 @@ public class FunctionService {
 
     public FnToken verify(String token) {
         String[] parts = token == null ? new String[0] : token.split("\\.");
-        if (parts.length != 3 || !"zf".equals(parts[0]) || !cloud.sign("fn:" + parts[1]).equals(parts[2]))
+        if (parts.length != 3 || !"zf".equals(parts[0])
+                || !java.security.MessageDigest.isEqual(
+                        cloud.sign("fn:" + parts[1]).getBytes(StandardCharsets.UTF_8),
+                        parts[2].getBytes(StandardCharsets.UTF_8)))
             throw new ApiException(HttpStatus.UNAUTHORIZED, "FN_TOKEN_INVALID", "云函数令牌无效");
         JsonNode t = Json.read(new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8));
         if (t.path("e").asLong() < System.currentTimeMillis() / 1000) throw new ApiException(HttpStatus.UNAUTHORIZED, "FN_TOKEN_EXPIRED", "云函数令牌已过期");

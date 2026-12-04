@@ -137,8 +137,11 @@ public class ScriptRunnerService {
 
         try {
             git.checkout(app.id(), ver.gitCommit(), runDir, "script");
+            Path realRunDir = runDir.toRealPath();
             Path scriptPath = runDir.resolve(rel).normalize();
-            if (!scriptPath.startsWith(runDir.toAbsolutePath().normalize()) || !Files.isRegularFile(scriptPath)) {
+            if (!scriptPath.startsWith(runDir.toAbsolutePath().normalize())
+                    || !Files.isRegularFile(scriptPath)
+                    || !scriptPath.toRealPath().startsWith(realRunDir)) {
                 throw ApiException.validation("脚本文件不存在：" + rel);
             }
 
@@ -157,6 +160,8 @@ public class ScriptRunnerService {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(runDir.toFile());
             Map<String, String> env = pb.environment();
+            // 严格清空继承自 zhiye-api 的进程环境，防止脚本读取 ZHIYE_DB_PASSWORD / ZHIYE_CLOUD_SECRET / LLM API Key 等平台密钥
+            initCleanEnv(env, runDir);
             augmentPath(env);
             env.put("PYTHONUNBUFFERED", "1");
             env.put("PYTHONIOENCODING", "utf-8");
@@ -195,26 +200,38 @@ public class ScriptRunnerService {
             }
 
             ExecutorService ioPool = Executors.newFixedThreadPool(2);
-            Future<String> outFut = ioPool.submit(() -> readCapped(proc.getInputStream(), MAX_OUTPUT_BYTES));
-            Future<String> errFut = ioPool.submit(() -> readCapped(proc.getErrorStream(), MAX_OUTPUT_BYTES));
-
-            boolean finished = proc.waitFor(timeout, TimeUnit.SECONDS);
-            boolean timedOut = !finished;
-            if (timedOut) {
-                try {
-                    proc.descendants().forEach(ProcessHandle::destroyForcibly);
-                    proc.destroyForcibly();
-                    proc.waitFor(2, TimeUnit.SECONDS);
-                } catch (Exception ignored) {}
-            }
-            int durationMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1, System.currentTimeMillis() - t0));
-            Integer exitCode = timedOut ? null : proc.exitValue();
-
+            boolean timedOut;
+            int durationMs;
+            Integer exitCode;
             String stdout = "";
             String stderr = "";
-            try { stdout = outFut.get(3, TimeUnit.SECONDS); } catch (Exception ignored) {}
-            try { stderr = errFut.get(3, TimeUnit.SECONDS); } catch (Exception ignored) {}
-            ioPool.shutdownNow();
+            try {
+                Future<String> outFut = ioPool.submit(() -> readCapped(proc.getInputStream(), MAX_OUTPUT_BYTES));
+                Future<String> errFut = ioPool.submit(() -> readCapped(proc.getErrorStream(), MAX_OUTPUT_BYTES));
+
+                boolean finished = proc.waitFor(timeout, TimeUnit.SECONDS);
+                timedOut = !finished;
+                if (timedOut) {
+                    try {
+                        proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                        proc.destroyForcibly();
+                        proc.waitFor(2, TimeUnit.SECONDS);
+                    } catch (Exception ignored) {}
+                }
+                durationMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1, System.currentTimeMillis() - t0));
+                exitCode = timedOut ? null : proc.exitValue();
+
+                try { stdout = outFut.get(3, TimeUnit.SECONDS); } catch (Exception ignored) {}
+                try { stderr = errFut.get(3, TimeUnit.SECONDS); } catch (Exception ignored) {}
+            } finally {
+                if (proc.isAlive()) {
+                    try {
+                        proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                        proc.destroyForcibly();
+                    } catch (Exception ignored) {}
+                }
+                ioPool.shutdownNow();
+            }
 
             if (timedOut) {
                 stderr = (stderr.isBlank() ? "" : stderr + "\n") + "[zhiye] 脚本运行超过 " + timeout + " 秒上限，已自动终止。";
@@ -406,6 +423,32 @@ public class ScriptRunnerService {
                 "当前服务节点未安装 " + label + " 运行时，暂无法在线执行该脚本；请联系运维更新含 python3 / node 的服务镜像，或点击「导出源码」在本地运行");
     }
 
+    private static void initCleanEnv(Map<String, String> env, Path runDir) {
+        String path = env.get("PATH");
+        String lang = env.get("LANG");
+        String tz = env.get("TZ");
+        String sysRoot = env.get("SYSTEMROOT");
+        String comSpec = env.get("COMSPEC");
+        String winDir = env.get("WINDIR");
+        String pathExt = env.get("PATHEXT");
+        env.clear();
+        if (path != null && !path.isBlank()) env.put("PATH", path);
+        env.put("LANG", (lang != null && !lang.isBlank()) ? lang : "en_US.UTF-8");
+        env.put("LC_ALL", "en_US.UTF-8");
+        if (tz != null && !tz.isBlank()) env.put("TZ", tz);
+        String dirStr = runDir.toAbsolutePath().toString();
+        env.put("HOME", dirStr);
+        env.put("TMPDIR", dirStr);
+        env.put("TMP", dirStr);
+        env.put("TEMP", dirStr);
+        if (File.pathSeparatorChar == ';') {
+            if (sysRoot != null) env.put("SYSTEMROOT", sysRoot);
+            if (comSpec != null) env.put("COMSPEC", comSpec);
+            if (winDir != null) env.put("WINDIR", winDir);
+            if (pathExt != null) env.put("PATHEXT", pathExt);
+        }
+    }
+
     private static void augmentPath(Map<String, String> env) {
         String cur = env.getOrDefault("PATH", "");
         if (File.pathSeparator.equals(";")) return;
@@ -459,12 +502,14 @@ public class ScriptRunnerService {
     private static List<Map<String, Object>> collectOutputFiles(Path root, Map<String, Long> before) throws IOException {
         List<Map<String, Object>> out = new ArrayList<>();
         if (!Files.isDirectory(root)) return out;
+        Path realRoot = root.toRealPath();
         try (var stream = Files.walk(root)) {
-            stream.filter(Files::isRegularFile).forEach(p -> {
+            stream.filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p)).forEach(p -> {
                 if (out.size() >= 10) return;
                 String rel = root.relativize(p).toString().replace('\\', '/');
                 if (rel.startsWith(".git/") || rel.startsWith("__pycache__/") || rel.contains("/__pycache__/") || rel.endsWith(".pyc")) return;
                 try {
+                    if (!p.toRealPath().startsWith(realRoot)) return;
                     long sig = Files.getLastModifiedTime(p).toMillis() ^ Files.size(p);
                     if (Objects.equals(before.get(rel), sig)) return;
                     long size = Files.size(p);

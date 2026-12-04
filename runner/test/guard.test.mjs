@@ -241,6 +241,9 @@ test('读路径与 bash 读取守卫拦截符号链接逃逸到工作区外或�
     assert.ok(checkReadPath(ws, 'src/escape-link.txt'), '应拦截指向工作区外的符号链接读取')
     assert.ok(checkReadPath(ws, 'src/env-link.txt'), '应拦截指向 .env 的符号链接读取')
     assert.ok(checkBash(ws, 'cat src/escape-link.txt', { projectKind: 'template' }), 'bash cat 应拦截工作区外符号链接')
+    assert.ok(checkBash(ws, 'cat .env', { projectKind: 'service' }), 'bash cat 应拦截工作区内 .env')
+    assert.ok(checkBash(ws, 'cat src/env-link.txt', { projectKind: 'service' }), 'bash cat 应拦截指向 .env 的符号链接')
+    assert.ok(checkBash(ws, 'cat .pi/config.json', { projectKind: 'service' }), 'bash cat 应拦截工作区内 .pi 目录')
   } finally {
     try { fs.unlinkSync(escapeLink) } catch {}
     try { fs.unlinkSync(envLink) } catch {}

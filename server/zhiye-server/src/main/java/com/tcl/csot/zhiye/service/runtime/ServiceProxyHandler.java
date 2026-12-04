@@ -164,7 +164,16 @@ public class ServiceProxyHandler {
             // 安全边界（FS-02）：工作台同域预览绝不向用户容器透传平台 Cookie / Authorization
             if (previewMode && ("cookie".equals(lower) || "authorization".equals(lower))) continue;
             if (!previewMode && "cookie".equals(lower)) {
-                String filtered = stripPlatformCookies(req.getHeader(h));
+                StringBuilder allCookies = new StringBuilder();
+                Enumeration<String> vals = req.getHeaders(h);
+                while (vals.hasMoreElements()) {
+                    String cv = vals.nextElement();
+                    if (cv != null && !cv.isBlank()) {
+                        if (!allCookies.isEmpty()) allCookies.append("; ");
+                        allCookies.append(cv);
+                    }
+                }
+                String filtered = stripPlatformCookies(allCookies.toString());
                 if (!filtered.isEmpty()) builder.header("Cookie", filtered);
                 continue;
             }
@@ -279,17 +288,22 @@ public class ServiceProxyHandler {
         String rel = cleanPath.replaceFirst("^/+", "");
         if (rel.contains("..")) return false;
         Path target = rel.isEmpty() || rel.endsWith("/") ? staticDir.resolve(rel + "index.html") : staticDir.resolve(rel);
-        if (!target.normalize().startsWith(staticDir.normalize()) || !Files.isRegularFile(target)) return false;
-        String ct = ContentTypes.of(target.getFileName().toString());
+        Path normRoot = staticDir.toAbsolutePath().normalize();
+        Path normTarget = target.toAbsolutePath().normalize();
+        if (!normTarget.startsWith(normRoot) || !Files.isRegularFile(normTarget)) return false;
+        Path realRoot = normRoot.toRealPath();
+        Path realTarget = normTarget.toRealPath();
+        if (!realTarget.startsWith(realRoot)) return false;
+        String ct = ContentTypes.of(realTarget.getFileName().toString());
         res.setStatus(200);
         res.setContentType(ct);
         res.setHeader("X-Content-Type-Options", "nosniff");
         if (!head) {
             boolean hasHeadInject = (previewToken != null && !previewToken.isBlank()) || (extraHeadHtml != null && !extraHeadHtml.isBlank());
             if (hasHeadInject && ct.toLowerCase(Locale.ROOT).contains("text/html")) {
-                writeHtmlWithInjections(Files.readAllBytes(target), previewToken, extraHeadHtml, res);
+                writeHtmlWithInjections(Files.readAllBytes(realTarget), previewToken, extraHeadHtml, res);
             } else {
-                Files.copy(target, res.getOutputStream());
+                Files.copy(realTarget, res.getOutputStream());
             }
         }
         return true;

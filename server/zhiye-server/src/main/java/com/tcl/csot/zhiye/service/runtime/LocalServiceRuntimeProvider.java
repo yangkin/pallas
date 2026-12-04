@@ -479,6 +479,8 @@ public class LocalServiceRuntimeProvider implements ServiceRuntimeProvider {
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
         Map<String, String> env = pb.environment();
+        // 严格剥离宿主平台敏感环境变量（DB 密码 / Cloud Secret / LLM Key / Admin Token 等），仅保留最小运行时白名单
+        initSanitizedEnv(env, appDir(spec.appId()), false);
         augmentPath(env);
         Path venvBin = appDir(spec.appId()).resolve(".venv").resolve(File.pathSeparator.equals(";") ? "Scripts" : "bin");
         if (Files.isDirectory(venvBin)) {
@@ -706,6 +708,8 @@ public class LocalServiceRuntimeProvider implements ServiceRuntimeProvider {
         pb.directory(workdir.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
+        // 构建阶段同样剥离平台敏感密钥，仅保留基础编译工具链白名单（含本地缓存 HOME）
+        initSanitizedEnv(env, workdir, true);
         augmentPath(env);
         if (!props.goProxy().isBlank()) env.put("GOPROXY", props.goProxy());
         if (userEnv != null) userEnv.forEach((k, v) -> { if (k != null && v != null) env.put(k, v); });
@@ -728,6 +732,28 @@ public class LocalServiceRuntimeProvider implements ServiceRuntimeProvider {
         out.append(captured);
         if (p.exitValue() != 0) {
             throw new IllegalStateException("构建命令执行失败（exit=" + p.exitValue() + "）：\n" + captured);
+        }
+    }
+
+    private static void initSanitizedEnv(Map<String, String> env, Path fallbackHome, boolean keepHostHome) {
+        Map<String, String> kept = new LinkedHashMap<>();
+        for (String key : List.of(
+                "PATH", "JAVA_HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TMP", "TEMP",
+                "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+                "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                "GOPATH", "GOCACHE", "GOMODCACHE", "MAVEN_HOME", "M2_HOME",
+                "SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT")) {
+            String v = env.get(key);
+            if (v != null && !v.isBlank()) kept.put(key, v);
+        }
+        String hostHome = env.get("HOME");
+        env.clear();
+        env.putAll(kept);
+        env.putIfAbsent("LANG", "en_US.UTF-8");
+        if (keepHostHome && hostHome != null && !hostHome.isBlank()) {
+            env.put("HOME", hostHome);
+        } else {
+            env.put("HOME", fallbackHome.toAbsolutePath().toString());
         }
     }
 

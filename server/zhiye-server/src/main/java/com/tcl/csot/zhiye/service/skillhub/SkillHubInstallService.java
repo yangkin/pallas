@@ -130,43 +130,47 @@ public class SkillHubInstallService {
         SkillHubClient.PackageFile pkg = client.packageFile(token, skillId, vid);
         if (pkg.bytes().length > MAX_PACKAGE) throw new ApiException(HttpStatus.BAD_REQUEST, "SKILL_TOO_LARGE", "技能包超过 20MB，不能安装");
         Extracted ex = extract(pkg.bytes(), skillId);
-        String version = platformVersion(detail, vid);
-        if (version.isBlank()) version = ex.version != null ? ex.version : "";
-        String hash = sha256(pkg.bytes());
-        // 名称用平台展示名（市场里看到的名称）；SKILL.md 的 # 标题只是兜底
-        String name = displayName(detail, ex.title);
-        // 同一技能同一版本内容没变：直接返回已有记录（名称按市场名校正）
-        var same = jdbc.sql("select * from skillhub_install where workspace_id = ? and skill_id = ? and version = ? and sha256 = ? and deleted_at is null")
-                .params(ws, String.valueOf(skillId), version == null ? "" : version, hash).query(SkillHubInstallService::map).optional();
-        if (same.isPresent()) {
-            Install old = same.get();
-            if (name.equals(old.name())) return old;
-            jdbc.sql("update skillhub_install set name = ? where id = ?").params(name, old.id()).update();
-            return new Install(old.id(), old.workspaceId(), old.skillId(), old.skillSlug(), name, old.description(), old.version(),
-                    old.sizeBytes(), old.fileCount(), old.createdAt(), Instant.now());
-        }
-        if (count >= MAX_INSTALLS)
-            throw ApiException.validation("最多安装 " + MAX_INSTALLS + " 个 SkillHub 技能，请先卸载不用的");
-        Install inst = new Install(ID_PREFIX + Ids.newId("hi"), ws, String.valueOf(skillId), ex.slug == null ? "skill-" + skillId : ex.slug,
-                name, ex.description, version == null ? "" : version, pkg.bytes().length, ex.files, Instant.now(), Instant.now());
-        Path target = Install.dir(props, ws, inst.id());
         try {
-            copyTo(ex.root, target);
-        } catch (Exception e) {
-            deleteDir(target.getParent());
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "SKILLHUB_ERROR", "技能包解压失败：" + e.getMessage());
+            String version = platformVersion(detail, vid);
+            if (version.isBlank()) version = ex.version != null ? ex.version : "";
+            String hash = sha256(pkg.bytes());
+            // 名称用平台展示名（市场里看到的名称）；SKILL.md 的 # 标题只是兜底
+            String name = displayName(detail, ex.title);
+            // 同一技能同一版本内容没变：直接返回已有记录（名称按市场名校正）
+            var same = jdbc.sql("select * from skillhub_install where workspace_id = ? and skill_id = ? and version = ? and sha256 = ? and deleted_at is null")
+                    .params(ws, String.valueOf(skillId), version == null ? "" : version, hash).query(SkillHubInstallService::map).optional();
+            if (same.isPresent()) {
+                Install old = same.get();
+                if (name.equals(old.name())) return old;
+                jdbc.sql("update skillhub_install set name = ? where id = ?").params(name, old.id()).update();
+                return new Install(old.id(), old.workspaceId(), old.skillId(), old.skillSlug(), name, old.description(), old.version(),
+                        old.sizeBytes(), old.fileCount(), old.createdAt(), Instant.now());
+            }
+            if (count >= MAX_INSTALLS)
+                throw ApiException.validation("最多安装 " + MAX_INSTALLS + " 个 SkillHub 技能，请先卸载不用的");
+            Install inst = new Install(ID_PREFIX + Ids.newId("hi"), ws, String.valueOf(skillId), ex.slug == null ? "skill-" + skillId : ex.slug,
+                    name, ex.description, version == null ? "" : version, pkg.bytes().length, ex.files, Instant.now(), Instant.now());
+            Path target = Install.dir(props, ws, inst.id());
+            try {
+                copyTo(ex.root, target);
+            } catch (Exception e) {
+                deleteDir(target.getParent());
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "SKILLHUB_ERROR", "技能包解压失败：" + e.getMessage());
+            }
+            try {
+                jdbc.sql("insert into skillhub_install (id, workspace_id, skill_id, skill_slug, version, name, description, size_bytes, file_count, sha256, created_at, updated_at) "
+                                + "values (?,?,?,?,?,?,?,?,?,?,now(),now())")
+                        .params(inst.id(), ws, inst.skillId(), inst.skillSlug(), inst.version, inst.name(), inst.description(),
+                                inst.sizeBytes(), inst.fileCount(), hash).update();
+            } catch (Exception e) {
+                deleteDir(target.getParent());
+                throw e;
+            }
+            log.info("workspace {} 安装 SkillHub 技能 {}（{}，{} 个文件，{} KB）", ws, skillId, inst.version, inst.fileCount, inst.sizeBytes / 1024);
+            return inst;
+        } finally {
+            deleteDir(ex.tempDir);
         }
-        try {
-            jdbc.sql("insert into skillhub_install (id, workspace_id, skill_id, skill_slug, version, name, description, size_bytes, file_count, sha256, created_at, updated_at) "
-                            + "values (?,?,?,?,?,?,?,?,?,?,now(),now())")
-                    .params(inst.id(), ws, inst.skillId(), inst.skillSlug(), inst.version, inst.name(), inst.description(),
-                            inst.sizeBytes(), inst.fileCount(), hash).update();
-        } catch (Exception e) {
-            deleteDir(target.getParent());
-            throw e;
-        }
-        log.info("workspace {} 安装 SkillHub 技能 {}（{}，{} 个文件，{} KB）", ws, skillId, inst.version, inst.fileCount, inst.sizeBytes / 1024);
-        return inst;
     }
 
     /** 平台展示名（市场里的名称）优先；详情拿不到时退回 SKILL.md 的 # 标题 */
@@ -202,7 +206,7 @@ public class SkillHubInstallService {
 
     // ---------- 包校验与解压 ----------
 
-    record Extracted(Path root, String slug, String name, String title, String description, String version, int files) {}
+    record Extracted(Path tempDir, Path root, String slug, String name, String title, String description, String version, int files) {}
 
     /** 解压到临时目录并校验；任何不合法都抛 400。返回临时目录（调用方负责删除） */
     Extracted extract(byte[] zip, long skillId) {
@@ -278,7 +282,7 @@ public class SkillHubInstallService {
         if (!root.startsWith(tmp)) { deleteDir(tmp); throw ApiException.validation("技能包结构不正确"); }
         // version 从 front matter 读不到就留空
         String version = frontField(text, "version");
-        return new Extracted(root, meta.rawName(), meta.rawName(), title, meta.description(), version, count);
+        return new Extracted(tmp, root, meta.rawName(), meta.rawName(), title, meta.description(), version, count);
     }
 
     private static String frontField(String md, String key) {

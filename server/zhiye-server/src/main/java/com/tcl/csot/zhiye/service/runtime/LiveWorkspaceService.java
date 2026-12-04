@@ -234,12 +234,12 @@ public class LiveWorkspaceService {
         ProcessBuilder pb = new ProcessBuilder("sh", "-c", cmd);
         pb.directory(dir.toFile());
         Map<String, String> env = pb.environment();
+        // 严格采用最小白名单初始化子进程环境，防止读取宿主机/Pod 内数据库密码、云密钥或模型 API Key
+        initCleanEnv(env, dir);
         env.put("NO_COLOR", "1");
         env.put("CI", "1");
         LiveProc lp = running.get(appId);
         if (lp != null && lp.process.isAlive()) env.put("DEV_PORT", String.valueOf(lp.port));
-        // 清理敏感平台环境变量
-        env.keySet().removeIf(k -> k.startsWith("ZHIYE_") || k.contains("SECRET") || k.contains("TOKEN") || k.contains("PASSWORD") || k.contains("API_KEY"));
 
         Process proc = pb.start();
         CompletableFuture<String> outF = CompletableFuture.supplyAsync(() -> readStreamCapped(proc.getInputStream(), 32 * 1024));
@@ -654,6 +654,8 @@ public class LiveWorkspaceService {
         pb.directory(workDir.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
+        // 严格清空继承自 zhiye-api 的平台敏感环境变量，仅保留运行所需白名单变量
+        initCleanEnv(env, dir);
         env.put("PORT", String.valueOf(port));
         env.put("HOST", "127.0.0.1");
         env.put("DATA_DIR", dir.resolve("data").toString());
@@ -696,6 +698,34 @@ public class LiveWorkspaceService {
         // 超时但进程存活也返回，日志流继续输出
         if (proc.isAlive()) return new LiveProc(proc, port, mode);
         throw new IllegalStateException("活体开发服务监听超时");
+    }
+
+    private static void initCleanEnv(Map<String, String> env, Path workDir) {
+        String path = env.get("PATH");
+        String lang = env.get("LANG");
+        String tz = env.get("TZ");
+        String nodeEnv = env.get("NODE_ENV");
+        String sysRoot = env.get("SYSTEMROOT");
+        String comSpec = env.get("COMSPEC");
+        String winDir = env.get("WINDIR");
+        String pathExt = env.get("PATHEXT");
+        env.clear();
+        if (path != null && !path.isBlank()) env.put("PATH", path);
+        env.put("LANG", (lang != null && !lang.isBlank()) ? lang : "en_US.UTF-8");
+        env.put("LC_ALL", "en_US.UTF-8");
+        if (tz != null && !tz.isBlank()) env.put("TZ", tz);
+        if (nodeEnv != null && !nodeEnv.isBlank()) env.put("NODE_ENV", nodeEnv);
+        String dirStr = workDir.toAbsolutePath().toString();
+        env.put("HOME", dirStr);
+        env.put("TMPDIR", dirStr);
+        env.put("TMP", dirStr);
+        env.put("TEMP", dirStr);
+        if (File.pathSeparatorChar == ';') {
+            if (sysRoot != null) env.put("SYSTEMROOT", sysRoot);
+            if (comSpec != null) env.put("COMSPEC", comSpec);
+            if (winDir != null) env.put("WINDIR", winDir);
+            if (pathExt != null) env.put("PATHEXT", pathExt);
+        }
     }
 
     private Path sharedLogFile(String appId) {

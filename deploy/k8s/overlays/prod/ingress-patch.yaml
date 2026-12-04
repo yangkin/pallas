@@ -24,6 +24,12 @@ spec:
           - path: /llm
             pathType: Prefix
             backend: { service: { name: zhiye-site, port: { number: 8083 } } }
+          - path: /internal
+            pathType: Prefix
+            backend: { service: { name: zhiye-site, port: { number: 8083 } } }
+          - path: /fnapi
+            pathType: Prefix
+            backend: { service: { name: zhiye-site, port: { number: 8083 } } }
           - path: /
             pathType: Prefix
             backend: { service: { name: zhiye-api, port: { number: 8080 } } }

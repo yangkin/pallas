@@ -203,15 +203,27 @@ public class FeishuConnectorController {
 
     // ==================== 公域飞书直接控制面 Webhooks & 管理端模拟器 ====================
 
-    /** 公域飞书事件订阅 Webhook（url_verification + im.message.receive_v1 @Pallas 指令）。 */
+    /** 公域飞书事件订阅 Webhook（必须先过 Verification Token / X-Lark-Signature 验签，再处理握手与指令）。 */
     @PostMapping("/api/webhooks/feishu/events")
-    public Map<String, Object> feishuEvents(@RequestBody(required = false) JsonNode payload) {
+    public Map<String, Object> feishuEvents(@RequestHeader(value = "X-Lark-Request-Timestamp", required = false) String timestamp,
+                                            @RequestHeader(value = "X-Lark-Request-Nonce", required = false) String nonce,
+                                            @RequestHeader(value = "X-Lark-Signature", required = false) String signature,
+                                            @RequestHeader(value = "X-Feishu-Verification-Token", required = false) String headerToken,
+                                            @RequestBody(required = false) String rawBody) {
+        JsonNode payload = (rawBody == null || rawBody.isBlank()) ? Json.obj() : Json.read(rawBody);
+        feishu.verifyPublicWebhook(rawBody, payload, timestamp, nonce, signature, headerToken);
         return feishu.handleFeishuEvent(payload, null);
     }
 
-    /** 公域飞书交互式卡片按钮回调（批准上线 / 驳回）。 */
+    /** 公域飞书交互式卡片按钮回调（必须先过 Verification Token / X-Lark-Signature 验签，再批准上线或驳回）。 */
     @PostMapping("/api/webhooks/feishu/card-action")
-    public Map<String, Object> feishuCardAction(@RequestBody(required = false) JsonNode payload) {
+    public Map<String, Object> feishuCardAction(@RequestHeader(value = "X-Lark-Request-Timestamp", required = false) String timestamp,
+                                                @RequestHeader(value = "X-Lark-Request-Nonce", required = false) String nonce,
+                                                @RequestHeader(value = "X-Lark-Signature", required = false) String signature,
+                                                @RequestHeader(value = "X-Feishu-Verification-Token", required = false) String headerToken,
+                                                @RequestBody(required = false) String rawBody) {
+        JsonNode payload = (rawBody == null || rawBody.isBlank()) ? Json.obj() : Json.read(rawBody);
+        feishu.verifyPublicWebhook(rawBody, payload, timestamp, nonce, signature, headerToken);
         return feishu.handleCardAction(payload);
     }
 

@@ -30,8 +30,14 @@ spec:
           - path: /t/
             pathType: Prefix
             backend: { service: { name: zhiye-site, port: { number: 8083 } } }
-          # 模型网关只给集群内的沙箱用，不对外暴露：/llm 转给 site（site 没有这个路由，返回 404）
+          # 模型网关与集群内部控制面只给集群内沙箱/服务用，不对外暴露：转给 site（返回 404，配合 InternalEndpointFilter 双重拦截）
           - path: /llm
+            pathType: Prefix
+            backend: { service: { name: zhiye-site, port: { number: 8083 } } }
+          - path: /internal
+            pathType: Prefix
+            backend: { service: { name: zhiye-site, port: { number: 8083 } } }
+          - path: /fnapi
             pathType: Prefix
             backend: { service: { name: zhiye-site, port: { number: 8083 } } }
           - path: /

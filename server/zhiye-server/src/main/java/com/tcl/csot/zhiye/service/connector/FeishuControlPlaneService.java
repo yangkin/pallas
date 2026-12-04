@@ -15,9 +15,14 @@ import com.tcl.csot.zhiye.util.Ids;
 import com.tcl.csot.zhiye.util.Json;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.*;
 
 /**
@@ -44,6 +49,10 @@ public class FeishuControlPlaneService {
     private final MessageRepository messages;
     private final MonolithServiceManager monolith;
     private final EnterpriseConnectorService connectors;
+    @Value("${zhiye.feishu.webhook.verification-token:}")
+    private String webhookVerificationToken = "";
+    @Value("${zhiye.feishu.webhook.encrypt-key:}")
+    private String webhookEncryptKey = "";
 
     public FeishuControlPlaneService(JdbcClient jdbc, AppRepository apps, AppService appService,
                                      TaskService tasks, MessageRepository messages,
@@ -55,6 +64,57 @@ public class FeishuControlPlaneService {
         this.messages = messages;
         this.monolith = monolith;
         this.connectors = connectors;
+    }
+
+    /**
+     * 公网飞书控制面 Webhook 严格鉴权（Fail-Closed）：
+     * - 未配置 ZHIYE_FEISHU_WEBHOOK_TOKEN / ZHIYE_FEISHU_WEBHOOK_ENCRYPT_KEY 时一律拒绝（401），禁止匿名触发任务或发布应用；
+     * - 支持飞书官方 X-Lark-Signature（SHA-256(timestamp + nonce + encryptKey + rawBody)，±5 分钟防重放）
+     *   与飞书 Verification Token（header.token / token / X-Feishu-Verification-Token），全部常量时间比对。
+     */
+    public void verifyPublicWebhook(String rawBody, JsonNode payload, String timestamp, String nonce,
+                                    String signature, String headerToken) {
+        String expectedToken = webhookVerificationToken == null ? "" : webhookVerificationToken.trim();
+        String expectedEncryptKey = webhookEncryptKey == null ? "" : webhookEncryptKey.trim();
+        if (expectedToken.isEmpty() && expectedEncryptKey.isEmpty()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "FEISHU_WEBHOOK_UNCONFIGURED",
+                    "未配置飞书控制面 Webhook 校验令牌（zhiye.feishu.webhook.verification-token / encrypt-key），已拒绝公网回调");
+        }
+        boolean verified = false;
+        if (!expectedEncryptKey.isEmpty() && signature != null && !signature.isBlank()
+                && timestamp != null && !timestamp.isBlank() && nonce != null && !nonce.isBlank()) {
+            try {
+                long ts = Long.parseLong(timestamp.trim());
+                long nowSec = Instant.now().getEpochSecond();
+                if (Math.abs(nowSec - ts) <= 300L) {
+                    String toHash = timestamp.trim() + nonce.trim() + expectedEncryptKey + (rawBody == null ? "" : rawBody);
+                    byte[] digest = MessageDigest.getInstance("SHA-256").digest(toHash.getBytes(StandardCharsets.UTF_8));
+                    String expectedSig = HexFormat.of().formatHex(digest);
+                    verified = MessageDigest.isEqual(
+                            expectedSig.getBytes(StandardCharsets.UTF_8),
+                            signature.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) {
+                verified = false;
+            }
+        }
+        if (!verified && !expectedToken.isEmpty()) {
+            String supplied = "";
+            if (payload != null) {
+                supplied = payload.path("header").path("token").asText("");
+                if (supplied.isBlank()) supplied = payload.path("token").asText("");
+            }
+            if (supplied.isBlank() && headerToken != null) supplied = headerToken.trim();
+            if (!supplied.isBlank()) {
+                verified = MessageDigest.isEqual(
+                        expectedToken.getBytes(StandardCharsets.UTF_8),
+                        supplied.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        if (!verified) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_FEISHU_WEBHOOK",
+                    "飞书控制面 Webhook 签名或 Verification Token 校验失败");
+        }
     }
 
     /** 处理公域飞书事件订阅回调（含 url_verification 握手与 im.message.receive_v1 消息指令）。 */
@@ -201,6 +261,9 @@ public class FeishuControlPlaneService {
                 .param(sessionId)
                 .query((rs, i) -> new Sess(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6)))
                 .optional().orElseThrow(() -> ApiException.notFound("飞书控制面会话"));
+        if (!"ready_for_approval".equals(s.cardStatus())) {
+            throw ApiException.conflict("SESSION_ALREADY_HANDLED", "该审批卡片已处理（当前状态：" + s.cardStatus() + "），请勿重复操作");
+        }
 
         if ("reject".equals(action)) {
             String msg = "已由 " + operator + " 在飞书卡片驳回本次发布。";

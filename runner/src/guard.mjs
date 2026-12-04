@@ -249,7 +249,14 @@ function isAllowedReadTarget(cwd, raw, opts = {}) {
       return true
     }
   }
-  return isInside(path.resolve(cwd), abs) && isInside(root, real)
+  if (!isInside(path.resolve(cwd), abs) || !isInside(root, real)) return false
+  const rel = path.relative(path.resolve(cwd), abs).split(path.sep)
+  const base = rel[rel.length - 1] || ''
+  if (/^\.env/i.test(base) || rel.includes('.pi')) return false
+  const realRel = path.relative(root, real).split(path.sep)
+  const realBase = realRel[realRel.length - 1] || ''
+  if (/^\.env/i.test(realBase) || realRel.includes('.pi')) return false
+  return true
 }
 
 function checkSearchAndWalkPaths(cwd, name, args, opts = {}) {

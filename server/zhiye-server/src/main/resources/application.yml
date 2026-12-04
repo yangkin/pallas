@@ -163,3 +163,6 @@ zhiye:
       accounts-base: ${ZHIYE_FEISHU_OAUTH_ACCOUNTS_BASE:https://passport.feishu.cn}
       starclaw-url: ${ZHIYE_STARCLAW_URL:http://metis.csot.tcl.com/fivestar-front/x-claw}
       allow-loopback-for-test: ${ZHIYE_FEISHU_OAUTH_ALLOW_LOOPBACK_FOR_TEST:false}
+    webhook:
+      verification-token: ${ZHIYE_FEISHU_WEBHOOK_TOKEN:}
+      encrypt-key: ${ZHIYE_FEISHU_WEBHOOK_ENCRYPT_KEY:}

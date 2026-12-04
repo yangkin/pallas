@@ -60,7 +60,10 @@ public class EnterpriseConnectorService {
     private final ServiceCrypto crypto;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private FeishuOAuthService feishuOAuth;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
+    private final HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(8))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
     private final ConcurrentHashMap<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CachedToken> fallbackIdentityCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
@@ -399,6 +402,12 @@ public class EnterpriseConnectorService {
         String kind = normalized.path("kind").asText("feishu_bot").trim().toLowerCase(Locale.ROOT);
         ObjectNode cfg = normalized.has("config") && normalized.get("config").isObject()
                 ? (ObjectNode) normalized.get("config") : Json.obj();
+        // 普通工作空间严禁通过 config.allowedHosts 拓宽 SSRF 白名单
+        cfg.remove("allowedHosts");
+        String userApiBase = cfg.path("apiBase").asText("").trim();
+        if (!userApiBase.isEmpty()) {
+            validateOutboundUrl(userApiBase, Json.obj(), allowLoopbackForTest);
+        }
         String bitableUrl = normalized.path("bitableUrl").asText("").trim();
         if (!bitableUrl.isEmpty()) {
             cfg.put("bitableUrl", bitableUrl);
@@ -409,10 +418,11 @@ public class EnterpriseConnectorService {
             cfg.put("authMode", normalizeBitableAuthMode(cfg.path("authMode").asText("")));
             normalized.set("config", cfg);
         }
-        // 统一使用真实公域飞书直连模式（live），若填写了 Webhook URL 则立即做 SSRF 白名单校验
+        normalized.set("config", cfg);
+        // 统一使用真实公域飞书直连模式（live），若填写了 Webhook URL 则严格按默认飞书白名单做 SSRF 校验
         String wh = normalized.path("secrets").path("webhookUrl").asText("").trim();
         if (!wh.isEmpty()) {
-            validateOutboundUrl(wh, normalized.path("config"), allowLoopbackForTest);
+            validateOutboundUrl(wh, Json.obj(), allowLoopbackForTest);
         }
         normalized.put("mode", "live");
         return upsert(ws, normalized);
@@ -957,10 +967,16 @@ public class EnterpriseConnectorService {
             }
         }
 
+        boolean existingIsPlatformGlobal = existing != null && (existing.workspaceId() == null || !ws.equals(existing.workspaceId()));
         ObjectNode cfg = existing != null && existing.config() != null && existing.config().isObject()
                 ? (ObjectNode) existing.config().deepCopy() : Json.obj();
         if (b.has("config") && b.get("config").isObject()) {
-            b.get("config").fields().forEachRemaining(e -> cfg.set(e.getKey(), e.getValue()));
+            b.get("config").fields().forEachRemaining(e -> {
+                // 普通工作空间探测绝不允许通过请求注入 allowedHosts 或篡改平台全局连接器的 apiBase/appId（防 SSRF 与全局密钥窃取）
+                if ("allowedHosts".equals(e.getKey())) return;
+                if (existingIsPlatformGlobal && ("apiBase".equals(e.getKey()) || "appId".equals(e.getKey()))) return;
+                cfg.set(e.getKey(), e.getValue());
+            });
         }
         String bitableUrl = firstNonBlank(b.path("bitableUrl").asText(""), cfg.path("bitableUrl").asText(""));
         if (!bitableUrl.isEmpty()) {
@@ -972,10 +988,18 @@ public class EnterpriseConnectorService {
         cfg.put("authMode", authMode);
         if (b.has("useWorkspaceApp")) cfg.put("useWorkspaceApp", b.path("useWorkspaceApp").asBoolean(false));
         if (b.has("fallbackToUserOAuth")) cfg.put("fallbackToUserOAuth", b.path("fallbackToUserOAuth").asBoolean(false));
-        String appId = firstNonBlank(b.path("appId").asText(""), cfg.path("appId").asText(""));
-        if (!appId.isEmpty()) cfg.put("appId", appId);
-        String apiBaseOverride = firstNonBlank(b.path("apiBase").asText(""), cfg.path("apiBase").asText(""));
-        if (!apiBaseOverride.isEmpty()) cfg.put("apiBase", apiBaseOverride);
+        String reqAppId = b.path("appId").asText("").trim();
+        if (!existingIsPlatformGlobal && !reqAppId.isEmpty()) {
+            cfg.put("appId", reqAppId);
+        }
+        String reqApiBase = firstNonBlank(b.path("apiBase").asText(""), b.path("config").path("apiBase").asText("")).trim();
+        if (!reqApiBase.isEmpty()) {
+            if (existingIsPlatformGlobal) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "CONNECTOR_READONLY", "不允许覆盖平台全局连接器的 apiBase");
+            }
+            validateOutboundUrl(reqApiBase, Json.obj(), allowLoopbackForTest);
+            cfg.put("apiBase", reqApiBase);
+        }
         String explicitTable = firstNonBlank(b.path("tableId").asText(""), cfg.path("tableId").asText(""), cfg.path("bitableTableId").asText(""));
         if (!explicitTable.isEmpty()) {
             cfg.put("tableId", explicitTable);
@@ -1595,27 +1619,43 @@ public class EnterpriseConnectorService {
             if (!"https".equals(scheme) && !"http".equals(scheme)) {
                 throw ApiException.validation("SSRF 拦截：仅允许 HTTP/HTTPS 协议");
             }
-            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            String rawHost = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            String host = rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.substring(1, rawHost.length() - 1) : rawHost;
             if (host.isEmpty()) throw ApiException.validation("非法目标 URL");
-            // 严禁访问云元数据地址；非测试模式严禁访问本机回环地址
-            if (host.equals("169.254.169.254")) {
-                throw ApiException.validation("SSRF 安全拦截：禁止访问元数据地址 " + host);
+            // 严禁访问云元数据与链路本地地址（无论 allowedHosts 如何配置均绝对禁止）
+            if (host.equals("169.254.169.254") || host.startsWith("169.254.") || host.equals("100.100.100.200")
+                    || host.equals("0.0.0.0") || host.equals("::") || host.startsWith("fe80:")
+                    || host.equals("metadata.google.internal")) {
+                throw ApiException.validation("SSRF 安全拦截：禁止访问元数据或受限地址 " + host);
             }
-            boolean isLoopback = host.equals("localhost") || host.startsWith("127.") || host.equals("::1");
+            boolean isLoopback = host.equals("localhost") || host.endsWith(".localhost")
+                    || host.startsWith("127.") || host.equals("::1") || host.startsWith("::ffff:127.");
             if (isLoopback) {
                 if (allowLoopback) return;
                 throw ApiException.validation("SSRF 安全拦截：禁止访问元数据或回环地址 " + host);
             }
+            if (DEFAULT_FEISHU_HOSTS.contains(host)) {
+                return;
+            }
             Set<String> allowed = new HashSet<>(DEFAULT_FEISHU_HOSTS);
             if (config != null && config.has("allowedHosts") && config.get("allowedHosts").isArray()) {
-                config.get("allowedHosts").forEach(h -> allowed.add(h.asText("").trim().toLowerCase(Locale.ROOT)));
+                config.get("allowedHosts").forEach(h -> {
+                    String clean = h.asText("").trim().toLowerCase(Locale.ROOT);
+                    if (!clean.isEmpty()) allowed.add(clean);
+                });
             }
             if (!allowed.contains(host)) {
-                InetAddress addr = InetAddress.getByName(host);
-                if (addr.isLinkLocalAddress() || addr.isLoopbackAddress() || addr.isAnyLocalAddress()) {
-                    throw ApiException.validation("SSRF 安全拦截：目标域名解析到受限地址");
-                }
                 throw ApiException.validation("SSRF 白名单拦截：主机 " + host + " 未在允许列表（默认允许 open.feishu.cn / open.larksuite.com）");
+            }
+            // 即便命中管理员配置的 allowedHosts，仍必须解析全部 DNS 记录，防止 DNS 指向元数据 / 链路本地 / 回环地址
+            InetAddress[] addrs = InetAddress.getAllByName(host);
+            for (InetAddress addr : addrs) {
+                byte[] b = addr.getAddress();
+                boolean aliyunMeta = b.length == 4 && (b[0] & 0xff) == 100 && (b[1] & 0xff) == 100 && (b[2] & 0xff) == 100 && (b[3] & 0xff) == 200;
+                if (addr.isLinkLocalAddress() || addr.isAnyLocalAddress() || addr.isMulticastAddress() || aliyunMeta
+                        || (!allowLoopback && addr.isLoopbackAddress())) {
+                    throw ApiException.validation("SSRF 安全拦截：目标域名解析到受限地址 " + host);
+                }
             }
         } catch (ApiException e) {
             throw e;

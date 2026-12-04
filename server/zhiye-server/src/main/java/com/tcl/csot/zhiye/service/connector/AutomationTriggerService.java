@@ -141,8 +141,17 @@ public class AutomationTriggerService {
         String generatedSecret = null;
         String whEnc = null;
         if (!isNew) {
-            whEnc = jdbc.sql("select webhook_secret_enc from app_trigger where id = ? and app_id = ?")
-                    .params(id, app.id()).query(String.class).optional().orElse(null);
+            record ExistingTrigger(String appId, String whEnc) {}
+            Optional<ExistingTrigger> existing = jdbc.sql("select app_id, webhook_secret_enc from app_trigger where id = ?")
+                    .param(id)
+                    .query((rs, i) -> new ExistingTrigger(rs.getString(1), rs.getString(2)))
+                    .optional();
+            if (existing.isPresent()) {
+                if (!app.id().equals(existing.get().appId())) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "TRIGGER_FORBIDDEN", "无权修改其他应用的自动化触发器");
+                }
+                whEnc = existing.get().whEnc();
+            }
         }
         String providedSecret = body.path("webhookSecret").asText("").trim();
         if (!providedSecret.isEmpty()) {
@@ -152,7 +161,7 @@ public class AutomationTriggerService {
             whEnc = crypto.encrypt(generatedSecret);
         }
 
-        jdbc.sql("""
+        int affected = jdbc.sql("""
                 insert into app_trigger
                   (id, app_id, workspace_id, name, kind, enabled, cron_expr, table_name, webhook_secret_enc, action_type, action_config, updated_at)
                 values (?,?,?,?,?,?,?,?,?,?,?::jsonb,now())
@@ -166,7 +175,11 @@ public class AutomationTriggerService {
                        action_type = excluded.action_type,
                        action_config = excluded.action_config,
                        updated_at = now()
+                 where app_trigger.app_id = excluded.app_id
                 """).params(id, app.id(), ws, name, kind, enabled, cronExpr, tableName, whEnc, actionType, Json.write(actionConfig)).update();
+        if (affected == 0) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "TRIGGER_FORBIDDEN", "无权修改其他应用的自动化触发器");
+        }
 
         TriggerRow saved = findById(id).orElseThrow();
         Map<String, Object> view = new LinkedHashMap<>(toView(saved));

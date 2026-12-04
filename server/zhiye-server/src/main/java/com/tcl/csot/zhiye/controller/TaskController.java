@@ -130,7 +130,11 @@ public class TaskController {
                     .build();
         }
         String rel = uri.length() > base.length() + 1 ? uri.substring(base.length() + 1) : "";
-        rel = java.net.URLDecoder.decode(rel, java.nio.charset.StandardCharsets.UTF_8);
+        try {
+            rel = com.tcl.csot.zhiye.filter.SiteFilter.decodeUriPath(rel);
+        } catch (IllegalArgumentException badEscape) {
+            return ResponseEntity.badRequest().build();
+        }
         if (rel.isEmpty() || rel.endsWith("/")) rel = rel + "index.html";
 
         Path root = resolveDraftPreviewRoot(dp);
@@ -154,6 +158,7 @@ public class TaskController {
                 .contentType(MediaType.parseMediaType(draftMime(rel)))
                 .header("Cache-Control", "no-store")
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-downloads allow-modals")
                 .header("Access-Control-Allow-Origin", "*")
                 .header("Cross-Origin-Resource-Policy", "cross-origin")
                 .body(body);

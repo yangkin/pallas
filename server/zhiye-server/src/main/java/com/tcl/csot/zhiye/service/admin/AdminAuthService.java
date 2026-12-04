@@ -45,7 +45,7 @@ public class AdminAuthService {
                             @Value("${zhiye.admin.token:}") String adminToken) {
         this.jdbc = jdbc;
         this.auth = auth;
-        this.allowLoginNames = parseSet(allowLoginNamesRaw);
+        this.allowLoginNames = parseLowerSet(allowLoginNamesRaw);
         this.allowWorkspaces = parseSet(allowWorkspacesRaw);
         this.adminToken = clean(adminToken);
     }
@@ -56,7 +56,7 @@ public class AdminAuthService {
 
     public boolean isAllowlistedLogin(String loginName) {
         String cleanLogin = clean(loginName);
-        return cleanLogin != null && allowLoginNames.contains(cleanLogin);
+        return cleanLogin != null && allowLoginNames.contains(cleanLogin.toLowerCase(java.util.Locale.ROOT));
     }
 
     public String currentUserId(HttpServletRequest req) {
@@ -74,7 +74,7 @@ public class AdminAuthService {
     public boolean isAdmin(SsoUser user, String currentWs) {
         if (auth.ssoEnabled()) {
             if (user == null) return false;
-            if (allowLoginNames.contains(user.loginName())) return true;
+            if (isAllowlistedLogin(user.loginName())) return true;
             return "admin".equalsIgnoreCase(jdbc.sql("select role from app_user where id = ?")
                     .param(user.id()).query(String.class).optional().orElse("user"));
         }
@@ -190,6 +190,15 @@ public class AdminAuthService {
     private static String formatSsoActor(SsoUser user) {
         String display = user.realName() != null && !user.realName().isBlank() ? user.realName().trim() : user.loginName();
         return display + " (" + user.loginName() + ")";
+    }
+
+    private static Set<String> parseLowerSet(String raw) {
+        if (raw == null || raw.isBlank()) return Set.of();
+        return Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(s -> s.toLowerCase(java.util.Locale.ROOT))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private static Set<String> parseSet(String raw) {

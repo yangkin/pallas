@@ -973,8 +973,20 @@ public class CloudService {
         params.add(d.asText());
         params.add(id);
         if (filter != null) { where.append(" and ").append(filter); params.add(who.userId()); }
-        if (body.has("min")) { where.append(" and coalesce(").append(q).append(", 0) + ?::numeric >= ?::numeric"); params.add(d.asText()); params.add(body.get("min").asText()); }
-        if (body.has("max")) { where.append(" and coalesce(").append(q).append(", 0) + ?::numeric <= ?::numeric"); params.add(d.asText()); params.add(body.get("max").asText()); }
+        if (body.hasNonNull("min")) {
+            JsonNode minNode = body.get("min");
+            if (!minNode.isNumber()) throw ApiException.validation("min 要是数字");
+            where.append(" and coalesce(").append(q).append(", 0) + ?::numeric >= ?::numeric");
+            params.add(d.asText());
+            params.add(minNode.asText());
+        }
+        if (body.hasNonNull("max")) {
+            JsonNode maxNode = body.get("max");
+            if (!maxNode.isNumber()) throw ApiException.validation("max 要是数字");
+            where.append(" and coalesce(").append(q).append(", 0) + ?::numeric <= ?::numeric");
+            params.add(d.asText());
+            params.add(maxNode.asText());
+        }
         List<Map<String, Object>> rows = jdbc.sql("update " + qt(c, table) + " set " + q + " = coalesce(" + q + ", 0) + ?::" + types.get(col)
                         + ", updated_at = now()" + where + " returning *")
                 .params(params.toArray()).query((rs, i) -> rowToMap(rs)).list();

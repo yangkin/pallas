@@ -54,11 +54,19 @@ public class ImportController {
     public ResponseEntity<byte[]> content(@PathVariable String id,
                                           @RequestParam(defaultValue = "false") boolean download) throws Exception {
         var c = assets.content(principal.workspaceId(), id);
-        var disp = (download ? ContentDisposition.attachment() : ContentDisposition.inline())
+        boolean forceAttachment = download || requiresAttachment(c.name(), c.mime());
+        var disp = (forceAttachment ? ContentDisposition.attachment() : ContentDisposition.inline())
                 .filename(c.name(), StandardCharsets.UTF_8).build().toString();
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(c.mime()))
                 .header(HttpHeaders.CONTENT_DISPOSITION, disp)
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
                 .body(c.data());
+    }
+
+    private static boolean requiresAttachment(String name, String mime) {
+        if (com.tcl.csot.zhiye.service.cloud.CloudService.requiresAttachmentDisposition(name)) return true;
+        String m = mime == null ? "" : mime.toLowerCase(java.util.Locale.ROOT);
+        return m.contains("html") || m.contains("svg") || m.contains("xml") || m.contains("javascript");
     }
 }
