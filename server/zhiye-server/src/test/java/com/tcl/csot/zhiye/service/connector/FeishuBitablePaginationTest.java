@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * 飞书多维表格分页透传测试：云端表播种函数依赖 page_token 翻页，
  * 服务端必须把 pageToken/page_token 拼进飞书 records 接口，否则函数会反复请求第一页直到超时。
  */
-@SpringBootTest(properties = {"zhiye.connectors.allow-loopback-for-test=true"})
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_feishu_bitable", "spring.flyway.schemas=ctx_feishu_bitable",
+        "zhiye.connectors.allow-loopback-for-test=true"
+})
 @ActiveProfiles({"api", "site", "test"})
 class FeishuBitablePaginationTest {
 

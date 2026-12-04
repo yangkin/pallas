@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 3) 管理治理面：全平台 Schema 巡检排行、工作空间与单应用配额优先级覆写、一键限写/解封及审计日志留痕。
  */
 @TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_dbquota", "spring.flyway.schemas=ctx_dbquota",
         "zhiye.admin.token=test-db-quota-token",
         "zhiye.database-quota.cloud-max-rows-per-table=4",
         "zhiye.database-quota.cloud-max-row-bytes=2048",

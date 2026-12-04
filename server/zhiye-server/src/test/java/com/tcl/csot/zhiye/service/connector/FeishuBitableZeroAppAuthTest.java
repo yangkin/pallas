@@ -44,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 以及普通网页运行态 /cloud/{appId}/feishu/bitable/* 安全锁全链路集成测试。
  */
 @SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_feishu_oauth", "spring.flyway.schemas=ctx_feishu_oauth",
         "zhiye.connectors.allow-loopback-for-test=true",
         "zhiye.feishu.oauth.allow-loopback-for-test=true"
 })

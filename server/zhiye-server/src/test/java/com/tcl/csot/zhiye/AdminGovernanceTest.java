@@ -31,7 +31,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** 平台管理侧治理与运维接口测试：配额覆盖/生效/重置、应用下线/删除/恢复、任务强停/重跑、社区精选/下架、反馈分诊、限流清理、审计日志及管理员白名单校验。 */
-@TestPropertySource(properties = "zhiye.admin.token=test-admin-token")
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_admin", "spring.flyway.schemas=ctx_admin",
+        "zhiye.admin.token=test-admin-token"
+})
 class AdminGovernanceTest extends IntegrationTest {
     private static final Map<String, String> ADMIN_HEADERS = Map.of("X-Zhiye-Admin-Token", "test-admin-token");
     @Autowired JdbcClient jdbc;

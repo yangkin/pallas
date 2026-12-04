@@ -18,7 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 显式开启步数检查点确认（zhiye.task.continue-checkpoint-enabled=true）时的兼容测试。
  * 默认方案 B（无中途弹框确认，达到硬上限自动暂停并可重试）见 HardTurnLimitTest。
  */
-@TestPropertySource(properties = "zhiye.task.continue-checkpoint-enabled=true")
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_continue", "spring.flyway.schemas=ctx_continue",
+        "zhiye.task.continue-checkpoint-enabled=true"
+})
 class ContinueCheckpointTest extends IntegrationTest {
     @Autowired JdbcClient jdbc;
 

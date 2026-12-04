@@ -16,7 +16,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 动态帮助文档与小织知识库（DB 单一事实来源）+ 个人工作空间长期记忆（跨工作空间隔离 + 自动学习）集成测试。
  */
-@TestPropertySource(properties = "zhiye.admin.token=test-admin-token")
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_admin", "spring.flyway.schemas=ctx_admin",
+        "zhiye.admin.token=test-admin-token"
+})
 class HelpKnowledgeAndMemoryTest extends IntegrationTest {
     private static final Map<String, String> ADMIN_HEADERS = Map.of("X-Zhiye-Admin-Token", "test-admin-token");
 

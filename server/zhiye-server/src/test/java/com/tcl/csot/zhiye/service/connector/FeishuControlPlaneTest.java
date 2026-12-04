@@ -26,7 +26,12 @@ import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_feishu_cp", "spring.flyway.schemas=ctx_feishu_cp"
+        }
+)
 @ActiveProfiles({"api", "test"})
 class FeishuControlPlaneTest {
 

@@ -20,7 +20,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这里直接按「另一个实例」的做法写信号（和 TaskController 的远端分支一致），看任务能不能收到。
  * 说明：中途步数确认卡默认关闭（见 HardTurnLimitTest），本类显式开启检查点以覆盖跨实例信号转发。
  */
-@TestPropertySource(properties = "zhiye.task.continue-checkpoint-enabled=true")
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_continue", "spring.flyway.schemas=ctx_continue",
+        "zhiye.task.continue-checkpoint-enabled=true"
+})
 class TaskSignalRelayTest extends IntegrationTest {
     @Autowired JdbcClient jdbc;
     @Autowired TaskRepository taskRepo;

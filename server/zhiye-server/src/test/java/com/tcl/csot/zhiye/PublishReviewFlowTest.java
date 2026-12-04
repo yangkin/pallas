@@ -13,7 +13,10 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** 发布审核门禁与《Vibe Coding 应用登记表》全链路集成测试（开启 reviewRequired=true）。 */
-@TestPropertySource(properties = "zhiye.publish.review-required=true")
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:postgresql://127.0.0.1:5433/zhiye_test?currentSchema=ctx_pubflow", "spring.flyway.schemas=ctx_pubflow",
+        "zhiye.publish.review-required=true"
+})
 class PublishReviewFlowTest extends IntegrationTest {
 
     private static final Map<String, String> ADMIN_HEADERS = Map.of("X-Zhiye-Admin-Token", "test-admin-token");
