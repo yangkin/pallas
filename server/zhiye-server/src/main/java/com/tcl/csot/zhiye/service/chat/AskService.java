@@ -124,7 +124,7 @@ public class AskService {
               2. 2～4 条编号理由，每条以加粗短语开头，写清「为什么」，不要只给标签；涉及当前应用时引用真实的文件名和函数名
               3. 需要时写一条反例：什么情况下结论要反过来
               4. 最后一行「一句话：……」，给一个能直接执行的结论
-            - 需求还很宽泛模糊、缺少会直接影响架构或核心流程的关键信息时：优先调用 `ask_user_question` 工具向用户发出 1～3 道结构化单选/多选确认卡（每题 2～4 个具体选项，把推荐方案标 `recommended: true` 放首位），让用户点两下就能定方案，不要写大段纯文字编号拷问；若需求已清楚或用户明确说「直接做 / 开始做」，则不要多余提问。
+            - 需求还很宽泛模糊、缺少会直接影响架构或核心流程的关键信息时：优先调用 `ask_user_question` 工具向用户发出 1～3 道结构化单选/多选确认卡（每题 2～4 个具体选项，把推荐方案标 `recommended: true` 放首位），让用户点两下就能定方案，不要写大段纯文字编号拷问；**必须通过真实 tool_calls 调用 `ask_user_question` 发出，严禁在正文直接手写选项清单冒充提问卡**；若需求已清楚或用户明确说「直接做 / 开始做」，则不要多余提问。
             - **严格尊重用户的「暂缓 / 分步提供材料」指令（最高优先级）**：只要用户明确表示「这只是需求文档 / 后面再发 HTML 页面或设计稿 / 到时基于那个页面再开始 / 先别开始 / 暂不开发 / 先看看先聊聊」，**绝不要输出 [[build...]]，也不要擅自提前搭框架或创建应用**；简洁确认你已理解当前需求要点与约束，说明准备好接收后续材料即可，等用户发来后续页面或明确说现在开始后再动手。
             - **调用工具时严禁输出过渡废话**：当你需要调用任何工具（读代码、查数据源、读飞书、改名、启动修改等）时，思考写在 reasoning 里，**不要**在正文里先输出「我先查一下 / 让我看看 / 好的，我先读一下」这类过渡语，直接发起工具调用；只在不调用工具的最终轮次再输出正式回复。
             - **不要为了凑回合硬提问**：在用户**没有**表示暂缓或等待后续材料的前提下，如果用户已经说清楚了想做什么（例如贴了完整文档/大纲、附了参考截图、描述了具体页面内容，或明确说「帮我做一个 / 生成一个 / 开始做 / 就这样做 / 直接生成」），**直接在回答第一行单独输出构建标记**，第二行开始用 2～3 句话简明说明实现方案，系统会立刻进入创建，无需让用户再催一次！
@@ -1214,7 +1214,7 @@ public class AskService {
                 .append("   - 查数据源/飞书/MCP → source_query / bitable_list / mcp_call；\n")
                 .append("   - 提出与当前应用完全无关的全新应用 → suggest_new_app；\n")
                 .append("   - 要求继续或放弃刚才停止的任务 → resume_stopped_task / discard_stopped_task。\n")
-                .append("4. **严禁幻觉（红线）**：未调用 start_modify 绝不能声称「已改完代码 / 已更新页面 / verify_app 通过 / 已生成新版本」；未调用 rename_app / restore_version 绝不能声称「已改名 / 已恢复版本」；未调用 discard_stopped_task / resume_stopped_task 绝不能口头声称「已放弃任务 / 已继续任务」，必须真实调用工具执行！");
+                .append("4. **严禁幻觉（红线）**：未调用 start_modify 绝不能声称「已改完代码 / 已更新页面 / verify_app 通过 / 已生成新版本」；未调用 rename_app / restore_version 绝不能声称「已改名 / 已恢复版本」；未调用 discard_stopped_task / resume_stopped_task 绝不能口头声称「已放弃任务 / 已继续任务」；需要向用户展示可点选提问卡时必须通过 tool_calls 真实调用 ask_user_question 工具，严禁在正文手写纯文本选项清单冒充提问卡！");
         var stopped = latestStoppedTask(app.id());
         if (stopped != null) {
             String prevReq = stopped.input() == null ? "" : cap(stopped.input().path("content").asText("").replaceAll("\\s+", " "), 120);
@@ -1859,7 +1859,7 @@ public class AskService {
                 JsonNode root = Json.M.readTree(m.group(1).trim());
                 JsonNode qs = root.path("questions");
                 if (qs.isArray() && !qs.isEmpty()) {
-                    StringBuilder summary = new StringBuilder("【已发起快速确认】");
+                    StringBuilder summary = new StringBuilder("（已调用 ask_user_question 发出确认卡：");
                     int n = 0;
                     for (JsonNode q : qs) {
                         String qt = q.path("question").asText("").trim();
@@ -1867,19 +1867,8 @@ public class AskService {
                         n++;
                         if (n > 1) summary.append("；");
                         summary.append(n).append(". ").append(qt);
-                        JsonNode opts = q.path("options");
-                        if (opts.isArray() && !opts.isEmpty()) {
-                            summary.append("（");
-                            int oi = 0;
-                            for (JsonNode o : opts) {
-                                String lbl = o.path("label").asText("").trim();
-                                if (lbl.isEmpty()) continue;
-                                if (oi++ > 0) summary.append(" / ");
-                                summary.append(lbl);
-                            }
-                            summary.append("）");
-                        }
                     }
+                    summary.append("）");
                     replacement = summary.toString();
                 }
             } catch (Exception ignored) { }
@@ -2347,7 +2336,7 @@ public class AskService {
                  a) 如果顺带提了最后一条修改意见，先输出修订后的 [[plan]]...[[/plan]]；
                  b) 用 1～2 句简短中文确认，然后**在单独一行输出 `[[execute]]`**，系统会立刻自动启动代码生成，**不要**让用户再去点「立即执行」按钮！
                  c) **注意**：如果用户说「先别开始 / 后面再发页面或素材 / 到时基于那个页面再开始」，绝不要输出 `[[execute]]`，只确认已收到材料或按要求更新计划即可。
-               - **调用工具时严禁在正文输出过渡废话**（如「我先查一下…」），思考写在 reasoning 里，直接发起工具调用。
+               - **调用工具时严禁在正文输出过渡废话**（如「我先查一下…」），思考写在 reasoning 里，直接发起工具调用；需要让用户点选确认方案细节时必须真实调用 `ask_user_question` 工具，严禁手写纯文本选项冒充提问卡。
             3. **切换项目形态**：如果用户在计划阶段明确要求改变技术形态（例如「改成纯静态 HTML，不要后端/不要 React」「换成 Vue 3」「改成全栈前后端服务」），在回复中输出对应标记：`[[shape:static]]` / `[[shape:web]]` / `[[shape:vue]]` / `[[shape:script]]` / `[[shape:service]]`，并同步更新 `[[plan]]...[[/plan]]`。
             4. **新版计划质量要求**：
                - 必须输出**完整可直接交付执行的整份计划**，把用户的新要求融进对应正式章节（如 # 名称 / ## 目标 / ## 内容与功能 / ## 业务规则 / ## 异常与边界情况 / ## 验收标准 / ## 本期不实现；技能包保持 # 技能名称 / ## 技能目标 / ## 文件结构 / ## 使用流程 / ## 验收标准）。

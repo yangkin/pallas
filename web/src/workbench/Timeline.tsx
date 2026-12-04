@@ -7,7 +7,7 @@ import { Markdown, splitNext } from '../lib/markdown';
 
 
 const TOOL_ICON: Record<string, string> = {
-  write: '✦', edit: '✎', read: '☰', bash: '>_', ls: '☰', grep: '⌕', find: '⌕',
+  write: '✦', edit: '✎', multi_edit: '✎', read: '☰', bash: '>_', ls: '☰', grep: '⌕', find: '⌕',
   find_files: '⌕', grep_files: '⌕', verify_app: '✓', service_runtime_inspect: '◉',
   typecheck_diagnostics: '⚡', browser_test: '▶', test_endpoint: '⇄', code_symbols: '◈',
   inspect_source: '⛁', inspect_bitable: '⛁', install_package: '⊞', mcp_list: '◇', mcp_call: '◇',
@@ -98,7 +98,7 @@ const CHECK_TOOLS = new Set(['typecheck_diagnostics', 'browser_test', 'test_endp
 const PROBE_TOOLS = new Set(['inspect_source', 'inspect_bitable', 'service_runtime_inspect', 'mcp_list', 'mcp_call']);
 
 function groupLabel(list: ToolItem[]) {
-  const files = list.filter((t) => t.name === 'write' || t.name === 'edit');
+  const files = list.filter((t) => t.name === 'write' || t.name === 'edit' || t.name === 'multi_edit');
   const { created, edited, added, removed } = fileStats(files);
   const readItems = list.filter((t) => READ_TOOLS.has(t.name));
   const reads = readItems.length;
@@ -214,7 +214,7 @@ function LiveActivityBar({ stream, items }: { stream: TaskStreamState; items: Ti
 export function Timeline({ stream, finished, summaryOnly = false }: Props) {
   const tools = useMemo(() => new Map(stream.tools.map((t) => [t.id, t])), [stream.tools]);
   const items = stream.timeline.filter((x) => !(finished && x.kind === 'thinking'));
-  const fileSteps = stream.tools.filter((t) => t.state === 'end' && (t.name === 'write' || t.name === 'edit'));
+  const fileSteps = stream.tools.filter((t) => t.state === 'end' && (t.name === 'write' || t.name === 'edit' || t.name === 'multi_edit'));
   const stepCount = stream.tools.filter((t) => t.name !== 'todo_write').length;
   const [showSteps, setShowSteps] = useState(false);
 

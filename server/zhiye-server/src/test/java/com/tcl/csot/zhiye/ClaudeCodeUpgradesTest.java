@@ -69,13 +69,14 @@ class ClaudeCodeUpgradesTest extends IntegrationTest {
         assertThat(parsed.get(0).path("options").get(1).path("recommended").asBoolean()).isFalse();
         assertThat(parsed.get(1).path("options")).hasSize(3);
 
-        // 历史归一化会把原始 JSON 协议块压成可读中文摘要
+        // 历史归一化会把原始 JSON 协议块压成精炼摘要（不拼选项清单、明确指向 ask_user_question 工具，防止后续轮次纯文本模仿）
         String summary = AskService.summarizeQuestionsBlock(formatted);
         assertThat(summary)
                 .doesNotContain("[[questions]]")
-                .contains("【已发起快速确认】")
-                .contains("希望以什么形态交付？")
-                .contains("交互式看板 / Word 报告导出");
+                .doesNotContain("【已发起快速确认】")
+                .doesNotContain("交互式看板 / Word 报告导出")
+                .contains("已调用 ask_user_question 发出确认卡")
+                .contains("希望以什么形态交付？");
 
         List<JsonNode> history = List.of(
                 Json.obj().put("role", "user").put("content", "帮我做一个汇报工具"),
@@ -85,7 +86,7 @@ class ClaudeCodeUpgradesTest extends IntegrationTest {
         assertThat(normalized).hasSize(2);
         assertThat(normalized.get(1).path("content").asText())
                 .doesNotContain("[[questions]]")
-                .contains("【已发起快速确认】");
+                .contains("已调用 ask_user_question 发出确认卡");
 
         // 非法参数（选项不足 2 个）返回 null
         JsonNode invalid = Json.M.readTree("{\"questions\":[{\"question\":\"只有一个选项\",\"options\":[\"A\"]}]}");
