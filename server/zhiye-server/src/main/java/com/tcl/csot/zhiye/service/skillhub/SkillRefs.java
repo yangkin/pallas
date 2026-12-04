@@ -27,9 +27,19 @@ import java.util.*;
 @Service
 public class SkillRefs {
     public static final int MAX_SKILLS = 5;
+    public static final String BUILTIN_PREFIX = "builtin:";
     /** 落盘给编码智能体只读目录的总预算（8 MB）：足够容纳含 scripts/ + references/ + assets/ 组件库的完整技能包 */
     public static final int MAX_TOTAL_BYTES = 8 * 1024 * 1024;
     private static final int MAX_SINGLE_FILE_BYTES = 1024 * 1024;
+
+    public static boolean isBuiltinId(String id) {
+        return id != null && id.startsWith(BUILTIN_PREFIX)
+                && SkillMeta.VALID_NAME.matcher(id.substring(BUILTIN_PREFIX.length())).matches();
+    }
+
+    public static String builtinName(String id) {
+        return isBuiltinId(id) ? id.substring(BUILTIN_PREFIX.length()) : null;
+    }
 
     public record Placed(String name, Path dir) {}
 
@@ -70,12 +80,12 @@ public class SkillRefs {
     }
 
     /**
-     * 前端「技能 → 内置技能」精选展示清单：
-     * 仅向业务用户展示真正高价值、可直观理解的领域/能力型技能（屏蔽底层路由、表单、脚手架等内部工程规范）；
-     * 完整 builtinCatalog() 仍全部向编码智能体静默开放，不影响任何生成质量与既有测试。
+     * 前端「技能 → 内置技能」高频高收益精选清单（按命中率与价值排序）：
+     * 用户既可依赖系统自动命中加载，也可点击任意一项强制挂载（builtin:<name>）。
      */
     private static final List<String> USER_FACING_BUILTIN_ORDER = List.of(
             "frontend-design-system",
+            "forms-and-tables",
             "charts-dashboard",
             "docx-report-export",
             "pptx-slide-deck",
@@ -83,8 +93,7 @@ public class SkillRefs {
             "excel-import-export",
             "feishu-ecosystem",
             "mfg-spc-quality-closed-loop",
-            "skill-creator",
-            "zhiye-deploy-preflight"
+            "skill-creator"
     );
 
     /** 给前端展示的精选内置技能：name、标题（SKILL.md 第一个 # 标题）、说明 */
@@ -158,13 +167,92 @@ public class SkillRefs {
 
     public static String catalogInstruction(List<Builtin> builtins) {
         if (builtins.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder("\n\n## 可用技能（按需加载）\n下面是 Pallas 内置的技能，任务涉及其中的场景时，先用 read 读取对应的 SKILL.md 再动手；不相关的不用读：\n");
+        StringBuilder sb = new StringBuilder("\n\n## 其他可用内置技能（按需加载）\n如后续需要用到以下补充技能，可用 `read` 读取对应 `SKILL.md`；不相关不用读：\n");
         for (Builtin b : builtins) sb.append("- ").append(b.name()).append("：").append(b.description()).append("（")
                 .append(b.dir().resolve("SKILL.md").toString().replace('\\', '/')).append("）\n");
         return sb.toString();
     }
 
-    /** 校验 skillAppIds：最多 MAX_SKILLS 个；「开发skill」应用要属于当前工作空间且已生成，SkillHub 安装（hub_ 前缀）要属于当前工作空间 */
+    private static final java.util.regex.Pattern RE_VISUAL = java.util.regex.Pattern.compile("(?i)视觉|风格|主题|美化|配色|布局|改版|设计|高级感|大屏|排版|界面优化|ui|ux");
+    private static final java.util.regex.Pattern RE_EXCEL_DASH = java.util.regex.Pattern.compile("(?i)(excel|xlsx|csv).*(看板|分析|报表|图表|大屏)|(看板|分析|报表).*(excel|xlsx|csv)");
+    private static final java.util.regex.Pattern RE_EXCEL_IO = java.util.regex.Pattern.compile("(?i)excel|xlsx|csv|导入表格|导出表格|导出.*表");
+    private static final java.util.regex.Pattern RE_DOCX = java.util.regex.Pattern.compile("(?i)word|docx|打印.*pdf|导出.*pdf|报告.*导出|8d|评审单|对账单|周报|月报|验收报告|公文");
+    private static final java.util.regex.Pattern RE_PPTX = java.util.regex.Pattern.compile("(?i)ppt|pptx|幻灯片|演示|述职|复盘|路演|宣讲|汇报页");
+    private static final java.util.regex.Pattern RE_CHARTS = java.util.regex.Pattern.compile("(?i)看板|大屏|驾驶舱|图表|折线|柱状|饼图|面积图|趋势|统计|kpi|指标卡|报表|分析|可视化");
+    private static final java.util.regex.Pattern RE_FORMS = java.util.regex.Pattern.compile("(?i)台账|表单|审批|申请|登记|录入|列表|管理系统|工作台|crud|工单|排班|库存|索赔|巡检|明细|筛选");
+    private static final java.util.regex.Pattern RE_MFG = java.util.regex.Pattern.compile("(?i)良率|spc|cpk|fab|产线|晶圆|面板|机台|点检|8d|mes|oee|缺陷|制程|华星|良率异常");
+    private static final java.util.regex.Pattern RE_FEISHU = java.util.regex.Pattern.compile("(?i)飞书|feishu|多维表格|bitable|机器人|群通知|飞书卡片");
+    private static final java.util.regex.Pattern RE_SPRING = java.util.regex.Pattern.compile("(?i)spring\\s*boot|springboot|java.*后端|maven");
+
+    /**
+     * 高命中率内置技能自动匹配器：按项目形态、上传附件与用户需求精准挑选 1～2 个收益最高的内置技能直接内联生效，
+     * 避免被动软提示导致模型跳过读取，同时不塞入无关规范浪费 Token。
+     */
+    public static List<String> autoMatchBuiltinSkills(String text, String projectKind, List<String> assetPaths, boolean isGenerate) {
+        String kind = projectKind == null ? "template" : projectKind;
+        if ("skill".equals(kind)) return List.of("skill-creator");
+        if ("script".equals(kind)) return List.of("python-js-automation-scripts");
+
+        String probe = text == null ? "" : text;
+        boolean hasSpreadsheet = assetPaths != null && assetPaths.stream()
+                .anyMatch(p -> p != null && (p.toLowerCase(Locale.ROOT).endsWith(".xlsx") || p.toLowerCase(Locale.ROOT).endsWith(".csv")));
+
+        LinkedHashSet<String> domain = new LinkedHashSet<>();
+        if (hasSpreadsheet || RE_EXCEL_DASH.matcher(probe).find()) domain.add("excel-csv-to-dashboard");
+        if (RE_MFG.matcher(probe).find()) domain.add("mfg-spc-quality-closed-loop");
+        if (RE_PPTX.matcher(probe).find()) domain.add("pptx-slide-deck");
+        if (RE_DOCX.matcher(probe).find()) domain.add("docx-report-export");
+        if (RE_FEISHU.matcher(probe).find()) domain.add("feishu-ecosystem");
+        if ("service".equals(kind) && RE_SPRING.matcher(probe).find()) domain.add("vue-springboot-enterprise");
+        if (!"static".equals(kind) && !"vue".equals(kind) && RE_CHARTS.matcher(probe).find()) domain.add("charts-dashboard");
+        if (!"static".equals(kind) && RE_FORMS.matcher(probe).find()) domain.add("forms-and-tables");
+        if (!domain.contains("excel-csv-to-dashboard") && RE_EXCEL_IO.matcher(probe).find()) domain.add("excel-import-export");
+
+        LinkedHashSet<String> picked = new LinkedHashSet<>();
+        // 首次生成网页类应用或明确要求视觉/改版时，必装 frontend-design-system 显著抬升首屏设计完成度
+        boolean wantVisual = isGenerate || RE_VISUAL.matcher(probe).find();
+        for (String d : domain) {
+            if (picked.size() >= (wantVisual ? 1 : 2)) break;
+            picked.add(d);
+        }
+        if (wantVisual && picked.size() < 2) {
+            picked.add("frontend-design-system");
+        }
+        // 若首次生成且没命中具体垂类，再补一个最通用的高收益交互基线
+        if (isGenerate && picked.size() < 2 && !"static".equals(kind)) {
+            if (!picked.contains("forms-and-tables") && !picked.contains("charts-dashboard")) {
+                picked.add("forms-and-tables");
+            }
+        }
+        return List.copyOf(picked);
+    }
+
+    /** 将自动命中的高频内置技能精炼内联到编码指令中（单技能最多 3200 字，总计最多 6000 字），确保 100% 生效且省去额外 read 轮次。 */
+    public String inlinedBuiltinInstruction(List<Builtin> autoLoaded) {
+        if (autoLoaded == null || autoLoaded.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("\n\n## 已自动加载的高频内置技能（直接遵循，无需再用 read 重复读取以下 SKILL.md）\n");
+        int budget = 6000;
+        for (Builtin b : autoLoaded) {
+            if (budget <= 200) break;
+            String md = readBuiltin(b.name(), "SKILL.md");
+            if (md == null || md.isBlank()) continue;
+            // 去掉 frontmatter 节省 Token
+            String body = md.replaceFirst("(?s)^---\\r?\\n.*?\\r?\\n---\\r?\\n*", "").trim();
+            int cap = Math.min(3200, budget);
+            if (body.length() > cap) body = body.substring(0, cap) + "\n…（详细扩展见 " + b.dir().resolve("SKILL.md").toString().replace('\\', '/') + "）";
+            budget -= body.length();
+            sb.append("\n### [内置技能：").append(b.name()).append("]\n").append(body).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public String builtinTitle(String name) {
+        String md = readBuiltin(name, "SKILL.md");
+        if (md == null) return name;
+        return md.lines().filter(l -> l.startsWith("# ")).map(l -> l.substring(2).trim()).findFirst().orElse(name);
+    }
+
+    /** 校验 skillAppIds：最多 MAX_SKILLS 个；支持「开发skill」应用、SkillHub 安装（hub_ 前缀）与平台内置技能（builtin: 前缀） */
     public List<String> validate(String ws, JsonNode ids) {
         if (ids == null || ids.isNull()) return List.of();
         if (!ids.isArray()) throw ApiException.validation("skillAppIds 必须是数组");
@@ -172,7 +260,10 @@ public class SkillRefs {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         for (JsonNode n : ids) {
             String id = n.asText("");
-            if (SkillHubInstallService.isHubId(id)) {
+            if (isBuiltinId(id)) {
+                String bName = builtinName(id);
+                if (readBuiltin(bName, "SKILL.md") == null) throw ApiException.validation("引用的内置技能不存在：" + bName);
+            } else if (SkillHubInstallService.isHubId(id)) {
                 if (installs == null || installs.find(ws, id).isEmpty()) throw ApiException.validation("引用的 SkillHub 技能不存在或已卸载");
             } else {
                 AppRow app = apps.find(ws, id).filter(a -> a.visible() && a.isSkill())
@@ -188,18 +279,28 @@ public class SkillRefs {
         return validate(ws, ids == null ? null : com.tcl.csot.zhiye.util.Json.M.valueToTree(ids));
     }
 
-    /** 解析引用的技能（应用 + SkillHub 安装），供问答 / 计划使用 */
+    /** 解析引用的技能（应用 + SkillHub 安装 + 内置技能），供问答 / 计划使用 */
     public List<Resolved> resolveAll(String ws, List<String> skillAppIds) {
         List<String> ids = normalizeIds(skillAppIds);
         if (ids.isEmpty()) return List.of();
         List<Resolved> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String id : ids) {
-            Resolved r = SkillHubInstallService.isHubId(id) ? resolveHub(ws, id) : resolveApp(id);
+            Resolved r = isBuiltinId(id) ? resolveBuiltin(builtinName(id))
+                    : SkillHubInstallService.isHubId(id) ? resolveHub(ws, id) : resolveApp(id);
             if (r == null || !seen.add(r.name())) continue;
             out.add(r);
         }
         return out;
+    }
+
+    private Resolved resolveBuiltin(String name) {
+        if (name == null) return null;
+        String md = readBuiltin(name, "SKILL.md");
+        if (md == null) return null;
+        SkillMeta meta = SkillMeta.parse(md);
+        Path dir = props.rootPath().resolve("packages/builtin-skills").resolve(name).normalize();
+        return new Resolved(name, meta.description() != null ? meta.description() : "", md, dir, null);
     }
 
     private static List<String> normalizeIds(List<String> ids) {
@@ -304,7 +405,9 @@ public class SkillRefs {
         Set<String> seen = new HashSet<>();
         for (String id : ids) {
             Resolved r;
-            if (SkillHubInstallService.isHubId(id)) {
+            if (isBuiltinId(id)) {
+                r = resolveBuiltin(builtinName(id));
+            } else if (SkillHubInstallService.isHubId(id)) {
                 r = installs == null ? null : installs.findAny(id).map(i -> {
                     Path dir = i.existingDir(props, i.workspaceId());
                     String md = readText(dir.resolve("SKILL.md"), 128 * 1024);
@@ -367,7 +470,8 @@ public class SkillRefs {
         if (all.isEmpty()) return List.of();
         List<String> out = new ArrayList<>(all.size());
         for (Resolved r : all) {
-            String title = r.appId() != null ? apps.findById(r.appId()).map(AppRow::name).orElse(r.name()) : r.name();
+            String title = r.appId() != null ? apps.findById(r.appId()).map(AppRow::name).orElse(r.name())
+                    : (r.dir() != null && r.dir().startsWith(props.rootPath().resolve("packages/builtin-skills").normalize()) ? builtinTitle(r.name()) : r.name());
             out.add(title);
         }
         return out;

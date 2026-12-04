@@ -5,13 +5,15 @@ interface Props {
   todos: TodoItem[];
   /** 任务是否还在进行（结束后折叠成一行汇总） */
   running: boolean;
+  /** 任务当前阶段说明（当待办项全部勾选但后端仍在校验/保存时，避免待办栏与真实阶段割裂） */
+  phaseLabel?: string;
 }
 
 /**
  * 生成中的「待办」面板：贴在输入框上方，显示当前第几项、总进度，可折叠。
  * 数据来自 runner 的 todo 事件（tool: todo_write），不是从 agent 文字里猜的。
  */
-export function TodoPanel({ todos, running }: Props) {
+export function TodoPanel({ todos, running, phaseLabel }: Props) {
   // 和 meoo 一样默认收成输入框上方的一颗胶囊（当前项 + n/m），点开看完整清单；工作台左栏窄，摊开会挡住消息
   const [open, setOpen] = useState(false);
   const done = todos.filter((t) => t.status === 'completed').length;
@@ -21,7 +23,10 @@ export function TodoPanel({ todos, running }: Props) {
   // 只在进行中显示：结束后任务卡片里已有文件改动汇总，面板不再占位
   if (total === 0 || !running) return null;
 
-  const header = open ? `待办 · ${current?.content ?? '正在收尾'}` : `待办 · ${current ? truncate(current.content, 18) : '正在收尾'}`;
+  const fallbackLabel = phaseLabel?.trim() || '正在校验并保存版本';
+  const activeText = current ? current.content : fallbackLabel;
+  const prefix = current ? '待办 · ' : '待办已完 · ';
+  const header = open ? `${prefix}${activeText}` : `${prefix}${truncate(activeText, 18)}`;
 
   return (
     <div className={'todo-panel' + (open ? ' open' : '')} aria-label="待办">

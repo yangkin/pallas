@@ -42,7 +42,7 @@ const TEMPLATE = `
   - CSV：papaparse（\`Papa.parse(text, { header: true })\`）
   - 单页面应用不需要引入路由；能用 Tailwind 和原生元素实现的就不要额外引库。
 - 不要读取 node_modules 里的大量文件，模板已经配置好。
-- 完成后优先调用 \`typecheck_diagnostics\`（内部自动执行 \`tsc\` 与模板规范检查）自查类型错误，无需再用 bash 重复跑 \`npx tsc\`，有错就修直到 0 报错。`
+- 排错时可按需调用 \`typecheck_diagnostics\`；收尾交付前统一调用一次 \`verify_app\`（已包含类型检查、构建、冒烟与 1920 宽屏截图自检），无需重复运行 \`npx tsc\` 或在通过后再额外调用 \`screenshot\`。`
 
 const VUE = `
 ## 项目结构（Vite 7 + Vue 3.5 + TypeScript 5.9 + Tailwind CSS 4）
@@ -60,7 +60,7 @@ const VUE = `
   - CSV：papaparse（\`Papa.parse(text, { header: true })\`）
   - 单页面应用不需要引入路由；能用 Tailwind 和原生元素实现的就不要额外引库。
 - 不要读取 node_modules 里的大量文件，模板已经配置好。
-- 完成后优先调用 \`typecheck_diagnostics\`（内部自动执行 \`vue-tsc\` 与模板规范检查）自查类型错误，无需再用 bash 重复跑 \`npx vue-tsc\`，有错就修直到 0 报错。`
+- 排错时可按需调用 \`typecheck_diagnostics\`；收尾交付前统一调用一次 \`verify_app\`（已包含 vue-tsc、构建、冒烟与 1920 宽屏截图自检），无需重复运行 \`npx vue-tsc\` 或在通过后再额外调用 \`screenshot\`。`
 
 const SCRIPT = `
 ## 项目结构（无页面 Python / Node.js 数据处理与命令行脚本项目）

@@ -262,7 +262,8 @@ export type TaskEventType =
   | 'thinking_delta'
   | 'thinking_end'
   | 'steer'
-  | 'confirm';
+  | 'confirm'
+  | 'draft_preview';
 
 /** agent 请求用户确认的操作（启用云服务 / 步数检查点继续 / 关键方案选择） */
 export interface ConfirmRequest {
@@ -290,7 +291,8 @@ export type StepDetail =
   | { kind: 'edit'; path: string; added?: number; removed?: number; diff?: string; truncated?: boolean; error?: string }
   | { kind: 'read'; path: string; lines?: number; error?: string }
   | { kind: 'bash'; command: string; exitCode?: number | null; output?: string; truncated?: boolean; blocked?: boolean }
-  | { kind: 'verify'; ok?: boolean; checks?: (VerifyCheck & { durationMs?: number })[] }
+  | { kind: 'verify'; ok?: boolean; checks?: (VerifyCheck & { durationMs?: number })[]; imageUrl?: string }
+  | { kind: 'screenshot'; ok?: boolean; imageUrl?: string; device?: string; route?: string; issues?: string[]; error?: string }
   | { kind: 'tool_output'; tool?: string; ok?: boolean; output?: string; durationMs?: number; truncated?: boolean };
 
 /** GET /api/apps/{id}/versions/{vid}/changes */

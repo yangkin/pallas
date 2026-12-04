@@ -308,7 +308,7 @@ async function verifyStatic(cwd, env) {
     return { ok: true, detail: '' }
   })
   checks.push(publish)
-  checks.push(preview.ok ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), { chromePath: env.ZHIYE_CHROME_PATH })) : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
+  checks.push(preview.ok ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), { captureShot: true, chromePath: env.ZHIYE_CHROME_PATH })) : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
   return { checks, editable: true }
 }
 

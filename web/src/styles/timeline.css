@@ -338,3 +338,29 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .studio-main .chat-scroll{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 36px),transparent)}
 /* 悬浮层盖住的高度留给最后一条消息：留白在 ChatPanel 里按悬浮层实际高度算（ResizeObserver） */
 
+/* 自查真实截图预览与全屏灯箱 */
+.tl-shot{display:grid;gap:8px}
+.tl-verify-wrap{display:grid;gap:8px}
+.tl-shot-card{display:block;width:100%;padding:0;border:1px solid var(--st-line);border-radius:10px;background:#fff;overflow:hidden;cursor:zoom-in;text-align:left;transition:border-color .15s,box-shadow .15s}
+.tl-shot-card:hover{border-color:#93c5fd;box-shadow:0 4px 16px rgba(22,93,255,.12)}
+.tl-shot-card img{display:block;width:100%;max-height:220px;object-fit:cover;object-position:top center;background:#f8fafc}
+.tl-shot-card.is-compact img{max-height:160px}
+.tl-shot-cap{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;font-size:11.5px;color:var(--st-muted);background:var(--st-raised);border-top:1px solid var(--st-line)}
+.tl-shot-cap em{font-style:normal;color:#165dff;font-weight:500}
+.tl-shot-issues{margin:0;padding:0 0 0 16px;font-size:12px;color:var(--st-danger);display:grid;gap:3px}
+.tl-shot-lightbox{position:fixed;inset:0;z-index:1200;background:rgba(15,23,42,.72);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:24px}
+.tl-shot-lightbox-inner{max-width:min(1360px,94vw);max-height:92vh;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.35);display:flex;flex-direction:column}
+.tl-shot-lightbox-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #e5e7eb;font-size:13px;font-weight:500;color:#111827}
+.tl-shot-lightbox-head button{border:0;background:transparent;width:28px;height:28px;border-radius:8px;cursor:pointer;font-size:14px;color:#4b5563}
+.tl-shot-lightbox-head button:hover{background:#f3f4f6;color:#111827}
+.tl-shot-lightbox-inner img{display:block;max-width:100%;max-height:calc(92vh - 50px);object-fit:contain;background:#0f172a}
+
+/* 方案 A 实时草稿预览状态胶囊 */
+.preview-live-pill{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:12;display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:rgba(15,23,42,.82);color:#fff;font-size:12px;font-weight:500;backdrop-filter:blur(6px);box-shadow:0 4px 16px rgba(15,23,42,.18);pointer-events:none}
+.preview-live-dot{width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.28)}
+.skill-picker-builtin li.is-clickable{cursor:pointer;transition:background .14s}
+.skill-picker-builtin li.is-clickable:hover{background:#f3f6ff}
+.skill-picker-builtin li.is-selected{background:#eef4ff}
+.skill-picker-auto.is-picked{background:#165dff!important;color:#fff!important}
+
+

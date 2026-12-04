@@ -181,7 +181,8 @@ export function ChatPage() {
   const rememberedSkillsRef = useRef<Map<string, string>>(new Map());
   for (const s of skills) if (s.id && s.name) rememberedSkillsRef.current.set(s.id, s.name);
   const mySkills = useMySkills(messages.some((m) => m.skillAppIds?.length) || skills.length > 0);
-  const skillNames = buildSkillNameMap(meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
+  const builtinSkillSources = (meta?.builtinSkills ?? []).map((b) => ({ id: `builtin:${b.name}`, title: b.title, name: b.name }));
+  const skillNames = buildSkillNameMap(builtinSkillSources, meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
   const skillBtn = useRef<HTMLButtonElement>(null);
   const ecoBtn = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);

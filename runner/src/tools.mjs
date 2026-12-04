@@ -225,7 +225,14 @@ export function createVerifyExtension({ cwd, projectKind, env = process.env, run
           ...(skipped ? { skipped: true } : {}),
           ...(detail ? { detail: String(detail).slice(0, 1000) } : {}),
         }))
-        return { content, details: { ok: !!res.ok, checks: compactChecks } }
+        return {
+          content,
+          details: {
+            ok: !!res.ok,
+            checks: compactChecks,
+            ...(shot ? { screenshotBase64: shot, screenshotMime: 'image/jpeg' } : {}),
+          },
+        }
       },
     })
   }

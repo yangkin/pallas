@@ -5,7 +5,7 @@ import { api, errorMessage, newIdempotencyKey } from '../api/client';
 import { api as convApi } from '../api/conversation';
 import { qk, useMessages, useMeta } from '../api/queries';
 import type { TaskStreamState } from '../api/sse';
-import { isScriptApp, isServiceApp, type AppDetail, type ElementContext, type Message, type QueuedMessage, type Task, type Version } from '../api/types';
+import { isScriptApp, isServiceApp, isTerminal, type AppDetail, type ElementContext, type Message, type QueuedMessage, type Task, type Version } from '../api/types';
 import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
@@ -329,7 +329,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     chatSkills.length > 0 ||
     (asking?.skills.length ?? 0) > 0;
   const mySkills = useMySkills(hasAnySkillRefs);
-  const skillNames = buildSkillNameMap(meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
+  const builtinSkillSources = (meta?.builtinSkills ?? []).map((b) => ({ id: `builtin:${b.name}`, title: b.title, name: b.name }));
+  const skillNames = buildSkillNameMap(builtinSkillSources, meta?.hubSkills, mySkills.data, rememberedSkillsRef.current);
   // 数据源绑定在应用上：选中即绑定，之后的修改、预览和发布站点都能调用
   const appSources = useQuery({ queryKey: qk.appSources(app.id), queryFn: () => api.appSources(app.id), enabled: !skill });
   const boundSources = appSources.data ?? [];
@@ -1447,7 +1448,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             onAnswer={(accept) => void answerCloud(accept)}
           />
         ) : null}
-        <TodoPanel todos={stream.todos} running={!!runningTaskId} />
+        <TodoPanel
+          todos={stream.todos}
+          running={!!runningTaskId || (!!stream.taskId && !!stream.status && !isTerminal(stream.status))}
+          phaseLabel={stream.phaseLabel}
+        />
         {runningTaskId && queued.length ? (
           <section className={`queued-card${queueOpen ? ' open' : ''}`} aria-label="待发送消息">
             <button type="button" className="queued-head" aria-expanded={queueOpen} onClick={() => setQueueOpen((open) => !open)}>

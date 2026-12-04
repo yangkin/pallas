@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, errorMessage } from '../api/client';
 import type { TaskStreamState, TimelineItem, ToolItem } from '../api/sse';
 import type { StepDetail, Task } from '../api/types';
@@ -370,13 +371,20 @@ function ThinkingRow({ item, taskId }: { item: Extract<TimelineItem, { kind: 'th
 }
 
 function StepRow({ tool, taskId }: { tool: ToolItem; taskId: string | null }) {
-  const [open, setOpen] = useState(false);
+  const initialShotOpen = tool.name === 'screenshot' && typeof tool.detail === 'object' && tool.detail?.kind === 'screenshot' && !!tool.detail.imageUrl;
+  const [open, setOpen] = useState(initialShotOpen);
   const [detail, setDetail] = useState<StepDetail | string | null>(tool.detail ?? null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const state = tool.state === 'start' ? 'run' : tool.ok === false ? 'bad' : 'ok';
   const hasDetail = !!tool.detail || !!tool.detailOmitted;
   const d = (detail ?? tool.detail ?? null) as StepDetail | string | null;
+
+  useEffect(() => {
+    if (tool.name === 'screenshot' && typeof tool.detail === 'object' && tool.detail?.kind === 'screenshot' && tool.detail.imageUrl) {
+      setOpen(true);
+    }
+  }, [tool.name, tool.detail]);
 
   const toggle = async () => {
     const next = !open;
@@ -500,27 +508,49 @@ function DetailView({ d }: { d: StepDetail | string | null }) {
           {d.lines ? <small>{d.lines} 行</small> : null}
         </div>
       );
+    case 'screenshot':
+      return (
+        <div className="tl-shot">
+          {d.imageUrl ? (
+            <ShotImage src={d.imageUrl} caption={[d.device, d.route].filter(Boolean).join(' · ') || '页面截图自查'} />
+          ) : (
+            <p className="inline-error">{d.error || '未能生成页面截图'}</p>
+          )}
+          {d.issues && d.issues.length > 0 ? (
+            <ul className="tl-shot-issues">
+              {d.issues.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      );
     case 'verify': {
       const checks = Array.isArray(d.checks) ? d.checks : [];
-      if (!checks.length) return <p className="muted-note">{d.ok === false ? '自检未通过，无详细检查项。' : '自检已通过。'}</p>;
+      if (!checks.length && !d.imageUrl) return <p className="muted-note">{d.ok === false ? '自检未通过，无详细检查项。' : '自检已通过。'}</p>;
       return (
-        <div className="tl-verify tl-verify-inline">
-          {checks.map((c, idx) => (
-            <div key={`${c.name}-${idx}`} className={`tl-step ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} title={c.detail}>
-              <span className={`tl-mark ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} aria-hidden="true">
-                {c.skipped ? '–' : c.ok ? '✓' : '×'}
-              </span>
-              <span className="tl-step-text">
-                {c.name}
-                {c.durationMs && c.durationMs >= 100 ? <small className="tl-dur"> ({(c.durationMs / 1000).toFixed(1)}s)</small> : null}
-              </span>
-              {c.skipped ? (
-                <small className="tl-check-detail">已跳过</small>
-              ) : c.detail ? (
-                <small className="tl-check-detail">{c.detail}</small>
-              ) : null}
+        <div className="tl-verify-wrap">
+          {checks.length ? (
+            <div className="tl-verify tl-verify-inline">
+              {checks.map((c, idx) => (
+                <div key={`${c.name}-${idx}`} className={`tl-step ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} title={c.detail}>
+                  <span className={`tl-mark ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} aria-hidden="true">
+                    {c.skipped ? '–' : c.ok ? '✓' : '×'}
+                  </span>
+                  <span className="tl-step-text">
+                    {c.name}
+                    {c.durationMs && c.durationMs >= 100 ? <small className="tl-dur"> ({(c.durationMs / 1000).toFixed(1)}s)</small> : null}
+                  </span>
+                  {c.skipped ? (
+                    <small className="tl-check-detail">已跳过</small>
+                  ) : c.detail ? (
+                    <small className="tl-check-detail">{c.detail}</small>
+                  ) : null}
+                </div>
+              ))}
             </div>
-          ))}
+          ) : null}
+          {d.imageUrl ? <ShotImage src={d.imageUrl} caption="宽屏冒烟自查截图" compact /> : null}
         </div>
       );
     }
@@ -549,5 +579,50 @@ export function DiffView({ diff }: { diff: string }) {
         </span>
       ))}
     </pre>
+  );
+}
+
+/** 自查真实截图预览（支持点击放大全屏查看，不展示 DOM 文字墙） */
+function ShotImage({ src, caption, compact = false }: { src: string; caption: string; compact?: boolean }) {
+  const [zoomed, setZoomed] = useState(false);
+  useEffect(() => {
+    if (!zoomed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomed(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [zoomed]);
+  return (
+    <>
+      <button
+        type="button"
+        className={`tl-shot-card${compact ? ' is-compact' : ''}`}
+        title="点击放大查看高清截图"
+        onClick={() => setZoomed(true)}
+      >
+        <img src={src} alt={caption} loading="lazy" />
+        <span className="tl-shot-cap">
+          {caption}
+          <em>点击放大</em>
+        </span>
+      </button>
+      {zoomed
+        ? createPortal(
+            <div className="tl-shot-lightbox" role="dialog" aria-label={caption} onClick={() => setZoomed(false)}>
+              <div className="tl-shot-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+                <div className="tl-shot-lightbox-head">
+                  <span>{caption}</span>
+                  <button type="button" onClick={() => setZoomed(false)} aria-label="关闭大图">
+                    ✕
+                  </button>
+                </div>
+                <img src={src} alt={caption} />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }

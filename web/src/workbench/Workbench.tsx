@@ -400,6 +400,19 @@ function Workbench({ id }: { id: string }) {
     [id, invalidate, qc],
   );
   const stream = useTaskStream(taskId, onFinished, { historical: isHistoricalTask });
+  // 方案 A 实时草稿预览：任务执行中一旦产出可渲染预览（静态页写入 / 前端轻量增量构建），右侧立即呈现并随进度自动刷新
+  const liveDraft =
+    !previewVersion &&
+    !isHistoricalTask &&
+    !skill &&
+    !script &&
+    !service &&
+    !!stream.draftPreview &&
+    (!stream.status || !isTerminal(stream.status));
+  const displayFrameSrc = liveDraft ? `${stream.draftPreview!.url}?_rev=${stream.draftPreview!.rev}` : frameSrc;
+  const displayFrameKey = liveDraft
+    ? `draft:${stream.draftPreview!.url}:${stream.draftPreview!.rev}#${refreshKey}`
+    : frameKey;
 
   // 写文件 / 改文件的工具调用结束时刷新文件树（只读已有版本的文件；没有版本时显示生成中）
   const writesDone = stream.tools.filter((t) => t.state === 'end' && /write|edit|create|patch|写|改|创建|修改|新建/i.test(t.name + ' ' + t.summary)).length;
@@ -1101,18 +1114,23 @@ function Workbench({ id }: { id: string }) {
                     </div>
                     <small className="mixed-preview-hint">HTTP 站点可能被浏览器标记为“不安全”，不影响内部调试。</small>
                   </div>
-                ) : frameSrc ? (
+                ) : displayFrameSrc ? (
                   <>
-                    {frameLoading ? (
+                    {liveDraft ? (
+                      <div className="preview-live-pill" role="status" aria-live="polite">
+                        <span className="preview-live-dot" aria-hidden="true" />
+                        实时预览中 · 随编写进度自动刷新
+                      </div>
+                    ) : frameLoading ? (
                       <div className="ze-mode-tip" role="status" aria-live="polite" style={{ top: 10, bottom: 'auto', opacity: 0.9 }}>
                         正在加载最新预览…
                       </div>
                     ) : null}
                     <div className="preview-viewport-shell" style={vp.shellStyle}>
                       <iframe
-                        key={frameKey!}
+                        key={displayFrameKey!}
                         ref={frameRef}
-                        src={frameSrc}
+                        src={displayFrameSrc}
                         data-preview
                         className={vp.isScaled ? 'preview-frame-scaled' : undefined}
                         style={vp.frameStyle}
@@ -1173,7 +1191,7 @@ function Workbench({ id }: { id: string }) {
                     onApply={manualApply}
                   />
                 ) : null}
-                {frameSrc ? null : app.phase === 'planning' || app.phase === 'plan' ? (
+                {displayFrameSrc ? null : app.phase === 'planning' || app.phase === 'plan' ? (
                   <div className="preview-empty preview-empty-pet">
                     <Pet size={150} sleeping bubble={app.phase === 'planning' ? '计划写好就叫醒我～' : '确认计划我就开工～'} />
                     <h3>下一步，让想法成真。</h3>

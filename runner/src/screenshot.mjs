@@ -227,6 +227,7 @@ export async function takeScreenshot(cwd, { projectKind = 'template', route = ''
     const shot = await page.screenshot({ type: 'jpeg', quality: 70, fullPage: false, ...(fullPage ? { clip: { x: 0, y: 0, width: dev.viewport.width, height: Math.min(info?.height || dev.viewport.height, 2400) }, fullPage: true } : {}) })
     await ctx.close().catch(() => {})
     const lines = [`截图（${dev.label}${r ? '，' + r : ''}）`]
+    const allIssues = []
     if (info) {
       lines.push(`标题：${info.title || '（无）'}；页面高度 ${info.height}px`)
       if (info.headings.length) lines.push(`标题文字：${info.headings.join(' / ')}`)
@@ -244,12 +245,25 @@ export async function takeScreenshot(cwd, { projectKind = 'template', route = ''
         if (msg) issues.push(msg)
       }
       if (!info.text) issues.push('页面没有任何可见文字（可能是空白页）')
+      allIssues.push(...issues)
       lines.push(issues.length ? `⚠ 布局问题：\n- ${issues.join('\n- ')}` : '没有检测到横向溢出或文字截断。')
       lines.push(`可见文字（前 1500 字）：\n${info.text}`)
     }
-    if (errors.length) lines.push(`⚠ 报错：\n- ${[...new Set(errors)].slice(0, 8).join('\n- ')}`)
+    const uniqErrors = [...new Set(errors)].slice(0, 8)
+    if (uniqErrors.length) {
+      allIssues.push(...uniqErrors)
+      lines.push(`⚠ 报错：\n- ${uniqErrors.join('\n- ')}`)
+    }
     lines.push('（本地截图里没有 Pallas 云服务、数据源和 AI——页面显示对应的空态或提示是正常的。）')
-    return { ok: true, text: lines.join('\n'), image: shot.toString('base64'), mimeType: 'image/jpeg' }
+    return {
+      ok: true,
+      text: lines.join('\n'),
+      image: shot.toString('base64'),
+      mimeType: 'image/jpeg',
+      device: dev.label,
+      route: r,
+      issues: allIssues,
+    }
   } catch (e) {
     return { ok: false, text: `截图失败：${String(e.message).split('\n')[0]}` }
   } finally {

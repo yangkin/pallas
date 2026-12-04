@@ -34,7 +34,8 @@ public class AnonymousWorkspaceFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        return !uri.startsWith("/api/") || uri.startsWith("/api/webhooks/");
+        return !uri.startsWith("/api/") || uri.startsWith("/api/webhooks/")
+                || (uri.startsWith("/api/tasks/") && uri.contains("/draft-preview/"));
     }
 
     @Override

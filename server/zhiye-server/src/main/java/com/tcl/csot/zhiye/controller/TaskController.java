@@ -47,11 +47,14 @@ public class TaskController {
     private final com.tcl.csot.zhiye.repository.MessageRepository messages;
     private final com.tcl.csot.zhiye.config.ZhiyeProperties props;
     private final com.tcl.csot.zhiye.repository.TaskRepository taskRepo;
+    private final com.tcl.csot.zhiye.storage.ObjectStore store;
 
     public TaskController(TaskService tasks, TaskEventRepository eventRepo, TaskEvents events, Views views, CurrentPrincipal principal,
                           com.tcl.csot.zhiye.repository.AppRepository apps, TaskSignals signals, com.tcl.csot.zhiye.repository.MessageRepository messages,
-                          com.tcl.csot.zhiye.config.ZhiyeProperties props, com.tcl.csot.zhiye.repository.TaskRepository taskRepo) {
+                          com.tcl.csot.zhiye.config.ZhiyeProperties props, com.tcl.csot.zhiye.repository.TaskRepository taskRepo,
+                          com.tcl.csot.zhiye.storage.ObjectStore store) {
         this.taskRepo = taskRepo;
+        this.store = store;
         this.signals = signals;
         this.messages = messages;
         this.props = props;
@@ -90,6 +93,96 @@ public class TaskController {
         } else m.put("detail", e.payload().get("detail"));
         m.put("detailTruncated", e.payload().path("detailTruncated").asBoolean(false));
         return m;
+    }
+
+    private static final java.util.regex.Pattern SHOT_ID_RE = java.util.regex.Pattern.compile("^[a-zA-Z0-9_-]{4,48}$");
+
+    /** 任务自查截图真实图片（由 screenshot / verify_app 落盘至 ObjectStore，时间线直接展示图片而非纯文字） */
+    @GetMapping("/{id}/shots/{shotId}")
+    public ResponseEntity<byte[]> screenshot(@PathVariable String id, @PathVariable String shotId) throws Exception {
+        TaskRow t = tasks.get(principal.workspaceId(), id);
+        if (shotId == null || !SHOT_ID_RE.matcher(shotId).matches()) throw ApiException.notFound("截图");
+        byte[] data = store.getBytes("task-shots/" + t.id() + "/" + shotId + ".jpg")
+                .orElseThrow(() -> ApiException.notFound("截图"));
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_JPEG)
+                .header("Cache-Control", "private, max-age=86400")
+                .body(data);
+    }
+
+    /**
+     * 方案 A 实时草稿预览（任务执行期间生效，采用随机任务令牌鉴权，兼容无 allow-same-origin 沙箱 iframe，任务结束立即失效）。
+     */
+    @GetMapping(value = {"/{id}/draft-preview/{token}", "/{id}/draft-preview/{token}/", "/{id}/draft-preview/{token}/**"})
+    public ResponseEntity<byte[]> draftPreview(@PathVariable String id, @PathVariable String token,
+                                               jakarta.servlet.http.HttpServletRequest req) throws Exception {
+        TaskSignals.DraftPreview dp = signals.draftPreview(id, token);
+        if (dp == null || !Files.isDirectory(dp.workspace())) {
+            return ResponseEntity.notFound().build();
+        }
+        String uri = req.getRequestURI();
+        String base = "/api/tasks/" + id + "/draft-preview/" + token;
+        if (uri.equals(base)) {
+            String qs = req.getQueryString();
+            return ResponseEntity.status(302)
+                    .header("Location", base + "/" + (qs != null && !qs.isBlank() ? "?" + qs : ""))
+                    .build();
+        }
+        String rel = uri.length() > base.length() + 1 ? uri.substring(base.length() + 1) : "";
+        rel = java.net.URLDecoder.decode(rel, java.nio.charset.StandardCharsets.UTF_8);
+        if (rel.isEmpty() || rel.endsWith("/")) rel = rel + "index.html";
+
+        Path root = resolveDraftPreviewRoot(dp);
+        if (root == null) return ResponseEntity.notFound().build();
+        for (String seg : rel.split("/")) {
+            if (seg.equals("..") || LIVE_SKIP.contains(seg) || seg.toLowerCase(Locale.ROOT).startsWith(".env")) {
+                return ResponseEntity.status(403).build();
+            }
+        }
+        Path target = root.resolve(rel).normalize();
+        Path realRoot = root.toRealPath();
+        if (!Files.isRegularFile(target)) {
+            return ResponseEntity.notFound().build();
+        }
+        Path realTarget = target.toRealPath();
+        if (!realTarget.startsWith(realRoot)) {
+            return ResponseEntity.status(403).build();
+        }
+        byte[] body = Files.readAllBytes(realTarget);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(draftMime(rel)))
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(body);
+    }
+
+    private static Path resolveDraftPreviewRoot(TaskSignals.DraftPreview dp) {
+        if ("static".equals(dp.projectKind())) {
+            return Files.isRegularFile(dp.workspace().resolve("index.html")) ? dp.workspace() : null;
+        }
+        for (String sub : List.of(".zhiye/dist-live", ".zhiye/dist-preview", ".zhiye/dist-shot")) {
+            Path cand = dp.workspace().resolve(sub);
+            if (Files.isRegularFile(cand.resolve("index.html"))) return cand;
+        }
+        return null;
+    }
+
+    private static String draftMime(String rel) {
+        String p = rel.toLowerCase(Locale.ROOT);
+        if (p.endsWith(".html") || p.endsWith(".htm")) return "text/html;charset=UTF-8";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "text/javascript;charset=UTF-8";
+        if (p.endsWith(".css")) return "text/css;charset=UTF-8";
+        if (p.endsWith(".json") || p.endsWith(".map")) return "application/json;charset=UTF-8";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".gif")) return "image/gif";
+        if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".ico")) return "image/x-icon";
+        if (p.endsWith(".woff2")) return "font/woff2";
+        if (p.endsWith(".woff")) return "font/woff";
+        if (p.endsWith(".ttf")) return "font/ttf";
+        return "application/octet-stream";
     }
 
     /** 对话中途补充要求：只在 agent 正在编写时可用，其余情况 409 */

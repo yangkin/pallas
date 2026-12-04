@@ -198,7 +198,16 @@ export function stepDetail(cwd, toolName, args = {}, snap, result, isError) {
       const ran = checks.filter((c) => !c.skipped)
       const passed = ran.filter((c) => c.ok).length
       const counts = ran.length ? ` · ${passed}/${ran.length} 通过` : ''
-      return { detail: { kind: 'verify', ok, checks }, counts }
+      const shot = typeof result?.details?.screenshotBase64 === 'string' && result.details.screenshotBase64 ? result.details.screenshotBase64 : ''
+      return {
+        detail: {
+          kind: 'verify',
+          ok,
+          checks,
+          ...(shot ? { screenshotBase64: shot, screenshotMime: result?.details?.screenshotMime || 'image/jpeg' } : {}),
+        },
+        counts,
+      }
     }
     case 'typecheck_diagnostics': {
       const ok = !isError && result?.details?.ok !== false
@@ -238,8 +247,28 @@ export function stepDetail(cwd, toolName, args = {}, snap, result, isError) {
         counts,
       }
     }
+    case 'screenshot': {
+      const ok = !isError && result?.details?.ok !== false
+      const img = typeof result?.details?.image === 'string' && result.details.image ? result.details.image : ''
+      const mimeType = result?.details?.mimeType || 'image/jpeg'
+      const device = String(result?.details?.device || (args.device === 'wide' ? '宽屏 1920×1080' : '桌面 1280×800'))
+      const route = String(result?.details?.route || args.route || '')
+      const issues = Array.isArray(result?.details?.issues)
+        ? result.details.issues.slice(0, 6).map((x) => sanitizeText(cwd, String(x)).slice(0, 200))
+        : []
+      const detail = {
+        kind: 'screenshot',
+        ok,
+        device,
+        ...(route ? { route } : {}),
+        ...(img ? { imageBase64: img, mimeType } : {}),
+        ...(issues.length ? { issues } : {}),
+        ...(!img ? { error: sanitizeText(cwd, resultText(result)).slice(0, 400) } : {}),
+      }
+      const counts = !ok ? ' · 截图失败' : issues.length ? ` · ${issues.length} 项待优化` : ''
+      return { detail, counts }
+    }
     case 'install_package':
-    case 'screenshot':
     case 'mcp_list':
     case 'mcp_call':
     case 'inspect_source':
@@ -519,7 +548,16 @@ export function createScreenshotExtension({ cwd, projectKind, env = process.env,
         const vision = Array.isArray(ctx?.model?.input) ? ctx.model.input.includes('image') : true
         const content = [{ type: 'text', text: r.text + (r.image && !vision ? '\n（当前模型不能看图，请根据上面的文字摘要判断）' : '') }]
         if (r.image && vision) content.push({ type: 'image', data: r.image, mimeType: r.mimeType })
-        return { content, details: { ok: r.ok } }
+        return {
+          content,
+          details: {
+            ok: r.ok,
+            ...(r.image ? { image: r.image, mimeType: r.mimeType || 'image/jpeg' } : {}),
+            device: r.device || (params?.device === 'wide' ? '宽屏 1920×1080' : '桌面 1280×800'),
+            route: r.route || String(params?.route || ''),
+            issues: Array.isArray(r.issues) ? r.issues : [],
+          },
+        }
       },
     })
   }

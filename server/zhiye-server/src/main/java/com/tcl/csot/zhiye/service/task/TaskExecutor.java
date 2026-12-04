@@ -298,12 +298,15 @@ public class TaskExecutor {
     private void phase(TaskContext ctx, String status, String label, int progress) throws TaskContext.Cancelled, TaskContext.Fail {
         ctx.checkCancelled();
         flushText(ctx, true);
-        if (!tasks.advance(ctx.id(), status, label, progress)) {
+        int effProg = Math.max(ctx.lastProgress, Math.max(0, Math.min(99, progress)));
+        ctx.lastProgress = effProg;
+        ctx.lastPhaseLabel = label;
+        if (!tasks.advance(ctx.id(), status, label, effProg)) {
             String s = tasks.status(ctx.id());
             if ("CANCELLING".equals(s)) { ctx.cancelRequested = true; throw new TaskContext.Cancelled(); }
             throw new TaskContext.Fail("worker_lost", "任务状态已改变（" + s + "）");
         }
-        events.status(ctx.id(), status, label, progress);
+        events.status(ctx.id(), status, label, effProg);
     }
 
     /** 用户停止任务时保存「任务中断前自动保存」版本；失败只记日志，不影响停止流程。 */
@@ -562,6 +565,11 @@ public class TaskExecutor {
         } else {
             prepareWorkspace(ctx, app, baseCommit(app, t.baseVersionId()));
         }
+        ctx.projectKind = app.projectKind();
+        if (!app.noPreview() && !app.isService() && ctx.workspace != null) {
+            ctx.draftToken = UUID.randomUUID().toString().replace("-", "");
+            signals.registerDraftPreview(ctx.id(), ctx.draftToken, app.projectKind(), ctx.workspace);
+        }
         // 之前的任务已经保存过手动修改（重试 / 继续）：不再写回草稿
         if (input.has("manualVersionId")) { ctx.draftApplied = true; ctx.manualVersionNumber = input.path("manualVersionNumber").asInt(0); }
         List<String> msgAssets = Json.M.convertValue(input.path("assetIds").isArray() ? input.get("assetIds") : Json.M.createArrayNode(),
@@ -672,17 +680,14 @@ public class TaskExecutor {
                 events.emit(ctx.id(), "tool", Map.of("id", "fn-logs", "name", "read", "summary", "读取云函数报错日志", "state", "end", "ok", true));
             }
         }
+        Set<String> taken = new HashSet<>();
+        for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
         if (app.isSkill()) {
-            // 「开发 skill」模式自动挂载 skill-creator 元技能，指导高质量 SKILL.md 与目录分层
-            Set<String> taken = new HashSet<>();
-            for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
+            // 「开发 skill」模式自动挂载并内联 skill-creator 元技能
             for (var b : skillRefs.builtinCatalog()) {
                 if (!"skill-creator".equals(b.rawName())) taken.add(b.rawName());
             }
-            instruction += com.tcl.csot.zhiye.service.skillhub.SkillRefs.catalogInstruction(skillRefs.placeBuiltin(ctx.agentDir, taken));
         } else if (app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
-            Set<String> taken = new HashSet<>();
-            for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
             taken.add("skill-creator");
             // 按项目形态过滤不相关的内置技能，让编码智能体只看到高相关精品技能
             if (app.isScript()) {
@@ -691,7 +696,6 @@ public class TaskExecutor {
                         "frontend-design-system", "pptx-slide-deck",
                         "vue-springboot-enterprise", "zhiye-deploy-preflight"));
             } else if ("static".equals(app.projectKind())) {
-                // 纯静态 HTML 页面：保留 enterprise-ui-craft / frontend-design-system / docx-report-export / pptx-slide-deck / excel-csv-to-dashboard，屏蔽 React/Vue/后端/云函数技能
                 taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
                         "app-ai", "data-sources", "forms-and-tables", "vue-springboot-enterprise",
                         "python-js-automation-scripts", "zhiye-deploy-preflight"));
@@ -703,7 +707,30 @@ public class TaskExecutor {
             } else {
                 taken.addAll(List.of("fullstack-app", "vue-springboot-enterprise", "python-js-automation-scripts"));
             }
-            instruction += com.tcl.csot.zhiye.service.skillhub.SkillRefs.catalogInstruction(skillRefs.placeBuiltin(ctx.agentDir, taken));
+        }
+        if (app.isSkill() || app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
+            List<com.tcl.csot.zhiye.service.skillhub.SkillRefs.Builtin> placedBuiltins = skillRefs.placeBuiltin(ctx.agentDir, taken);
+            String matchProbe = (modify ? input.path("content").asText("") : Objects.toString(app.prompt(), ""))
+                    + "\n" + Objects.toString(app.planDoc(), "");
+            List<String> allAssetPaths = modify ? assetPaths(ctx, app, msgAssets) : assetPaths(ctx, app, app.assetIds());
+            List<String> autoNames = com.tcl.csot.zhiye.service.skillhub.SkillRefs.autoMatchBuiltinSkills(
+                    matchProbe, app.projectKind(), allAssetPaths, !modify);
+            Set<String> autoSet = new LinkedHashSet<>(autoNames);
+            List<com.tcl.csot.zhiye.service.skillhub.SkillRefs.Builtin> autoLoaded = new ArrayList<>();
+            List<com.tcl.csot.zhiye.service.skillhub.SkillRefs.Builtin> lazyBuiltins = new ArrayList<>();
+            for (var b : placedBuiltins) {
+                if (autoSet.contains(b.name())) autoLoaded.add(b);
+                else lazyBuiltins.add(b);
+            }
+            if (!autoLoaded.isEmpty()) {
+                instruction += skillRefs.inlinedBuiltinInstruction(autoLoaded);
+                String loadedNames = autoLoaded.stream()
+                        .map(b -> skillRefs.builtinTitle(b.name()))
+                        .reduce((a, b) -> a + "、" + b).orElse("");
+                events.emit(ctx.id(), "tool", Map.of("id", "builtin-skills", "name", "skill",
+                        "summary", "自动加载内置技能 · " + loadedNames, "state", "end", "ok", true));
+            }
+            instruction += com.tcl.csot.zhiye.service.skillhub.SkillRefs.catalogInstruction(lazyBuiltins);
         }
         if (memories != null) {
             String memSection = memories.promptSection(app.workspaceId());
@@ -733,7 +760,7 @@ public class TaskExecutor {
         JsonNode passed = null;
         List<String> fixes = new ArrayList<>();
         for (int round = 0; ; round++) {
-            phase(ctx, "VERIFYING", verifyPhaseLabel(app.projectKind()), 70);
+            phase(ctx, "VERIFYING", verifyPhaseLabel(app.projectKind()), Math.max(ctx.lastProgress, 78 + round * 3));
             JsonNode baseVerify;
             if (round == 0 && canReuseAgentVerify(ctx, app)) {
                 ObjectNode reused = Json.obj().put("ok", true);
@@ -751,10 +778,15 @@ public class TaskExecutor {
                 baseVerify = verify(ctx, app, round);
             }
             JsonNode v = withFunctionCheck(ctx, withSchemaCheck(ctx, baseVerify));
-            if (v.path("ok").asBoolean(false)) { passed = v; break; }
+            if (v.path("ok").asBoolean(false)) {
+                completeSystemTodo(ctx, "修复校验发现的问题并复检");
+                passed = v;
+                break;
+            }
             if (round >= fixRounds)
                 throw new TaskContext.Fail("VERIFY_FAILED", "校验未通过（已修复 " + fixRounds + " 轮）：" + failedSummary(v));
-            phase(ctx, "RUNNING", "校验未通过，正在修复（第 " + (round + 1) + " 轮）", 50);
+            appendOrUpdateSystemTodo(ctx, "修复校验发现的问题并复检", "in_progress");
+            phase(ctx, "RUNNING", "校验未通过，正在自动修复（第 " + (round + 1) + " 轮）", Math.max(ctx.lastProgress, 80 + round * 3));
             String fixSummary = prompt(ctx, Prompts.fix(v.path("checks"), round + 1, app.projectKind()));
             if (fixSummary != null && !fixSummary.isBlank()) fixes.add(fixSummary.trim());
         }
@@ -797,12 +829,12 @@ public class TaskExecutor {
                         : "独立 QA 发现 " + defectCnt + " 处阻断问题（" + qaScore + " 分），自动打回修复"));
                 if (qaOk || qaRound >= maxQa) break;
 
-                phase(ctx, "RUNNING", "正在根据独立 QA 实测缺陷自动修复（第 " + qaRound + " 轮）", 76);
+                phase(ctx, "RUNNING", "正在根据独立 QA 实测缺陷自动修复（第 " + qaRound + " 轮）", Math.max(ctx.lastProgress, 84));
                 String qaFix = prompt(ctx, formatQaFixPrompt(qaVerdict, qaRound));
                 if (qaFix != null && !qaFix.isBlank()) fixes.add(qaFix.trim());
 
                 // 修复后重新走一次构建与冒烟门禁
-                phase(ctx, "VERIFYING", "QA 修复后重新校验构建与冒烟", 80);
+                phase(ctx, "VERIFYING", "QA 修复后重新校验构建与冒烟", Math.max(ctx.lastProgress, 87));
                 JsonNode recheck = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app, fixRounds + qaRound)));
                 if (recheck.path("ok").asBoolean(false)) passed = recheck;
             }
@@ -1906,7 +1938,9 @@ public class TaskExecutor {
         }
         ArrayNode checks = v.path("checks").isArray() ? (ArrayNode) v.get("checks") : Json.M.createArrayNode();
         String shot = extractAndStripScreenshot(checks);
-        if (round == 0 && shot != null && app != null && (app.isTemplateLike() || app.isService() || "static".equals(app.projectKind())) && visualCritique != null && v.path("ok").asBoolean(false)) {
+        if (round == 0 && shot != null && app != null && props.task().visualCritiqueEnabled()
+                && (app.isTemplateLike() || app.isService() || "static".equals(app.projectKind()))
+                && visualCritique != null && v.path("ok").asBoolean(false)) {
             Optional<String> issue = visualCritique.review(ctx.id(), app, shot);
             if (issue.isPresent()) {
                 if (v.isObject()) ((ObjectNode) v).put("ok", false);
@@ -2214,7 +2248,7 @@ public class TaskExecutor {
                     boolean ok = ev.path("ok").asBoolean(false) && ev.path("detail").path("ok").asBoolean(false);
                     ctx.freshVerifyOk = ok;
                     ctx.freshVerifyChecks = ok && ev.path("detail").has("checks") ? ev.path("detail").get("checks") : null;
-                } else if ("write".equals(toolName) || "edit".equals(toolName) || "bash".equals(toolName)
+                } else if ("write".equals(toolName) || "edit".equals(toolName) || "multi_edit".equals(toolName) || "bash".equals(toolName)
                         || "install_package".equals(toolName) || "enable_cloud".equals(toolName)) {
                     ctx.freshVerifyOk = false;
                     ctx.freshVerifyChecks = null;
@@ -2225,26 +2259,210 @@ public class TaskExecutor {
                 p.put("summary", ev.path("summary").asText());
                 p.put("state", toolState);
                 if (ev.has("ok")) p.set("ok", ev.get("ok"));
-                if (ev.hasNonNull("detail")) capDetail(p, ev.get("detail"));
+                if (ev.hasNonNull("detail")) {
+                    JsonNode sanitized = persistToolScreenshot(ctx, ev.get("detail"));
+                    capDetail(p, sanitized);
+                }
                 events.emit(ctx.id(), "tool", p);
+                if ("end".equals(toolState) && ev.path("ok").asBoolean(true)) {
+                    maybeTriggerDraftPreview(ctx, toolName);
+                }
             }
             case "confirm" -> { flushText(ctx, true); onConfirmEvent(ctx, ev); }
             case "todo" -> {
                 flushText(ctx, true);
-                JsonNode items = ev.path("items").isArray() ? ev.get("items") : Json.M.createArrayNode();
+                ArrayNode items = ev.path("items").isArray() ? (ArrayNode) ev.get("items").deepCopy() : Json.M.createArrayNode();
+                ctx.currentTodos = items;
                 jdbc.sql("update task set todos = ?::jsonb where id = ?").params(Json.write(items), ctx.id()).update();
                 events.emit(ctx.id(), "todo", Map.of("items", items));
+                syncProgressFromTodos(ctx, items);
             }
             case "log" -> events.emit(ctx.id(), "log", Map.of("line", ev.path("line").asText()));
             case "turn" -> {
                 int n = ev.path("n").asInt(0);
                 if ("RUNNING".equals(tasks.status(ctx.id()))) {
-                    int prog = Math.min(65, 20 + n * 3);
-                    jdbc.sql("update task set progress = greatest(progress, ?) where id = ? and status = 'RUNNING'").params(prog, ctx.id()).update();
+                    boolean hasTodos = ctx.currentTodos != null && !ctx.currentTodos.isEmpty();
+                    int candidate = hasTodos ? Math.min(72, ctx.lastProgress + (n % 2 == 0 ? 1 : 0)) : Math.min(68, 20 + n * 4);
+                    advanceRunningProgress(ctx, candidate);
                 }
             }
             default -> events.emit(ctx.id(), "log", Map.of("line", ev.toString()));
         }
+    }
+
+    /** 按待办项完成比例实时推进 RUNNING 进度（15%～72% 严格单调递增），确保进度数字与待办完全一致。 */
+    private void syncProgressFromTodos(TaskContext ctx, ArrayNode items) {
+        if (items == null || items.isEmpty() || !"RUNNING".equals(tasks.status(ctx.id()))) return;
+        int total = items.size();
+        int done = 0;
+        int inProgress = 0;
+        for (JsonNode it : items) {
+            String st = it.path("status").asText("");
+            if ("completed".equals(st)) done++;
+            else if ("in_progress".equals(st)) inProgress++;
+        }
+        double ratio = Math.min(1.0, (done + (inProgress > 0 ? 0.35 : 0.0)) / total);
+        int candidate = 15 + (int) Math.round(57.0 * ratio);
+        advanceRunningProgress(ctx, Math.min(72, candidate));
+    }
+
+    private void advanceRunningProgress(TaskContext ctx, int candidate) {
+        int next = Math.max(ctx.lastProgress, Math.min(95, candidate));
+        if (next <= ctx.lastProgress) return;
+        ctx.lastProgress = next;
+        jdbc.sql("update task set progress = greatest(progress, ?) where id = ? and status = 'RUNNING'")
+                .params(next, ctx.id()).update();
+        events.status(ctx.id(), "RUNNING", ctx.lastPhaseLabel, next);
+    }
+
+    /** 后端校验打回修复时同步补一条系统待办，避免界面出现「待办全勾完却仍在继续改代码测试」的割裂感。 */
+    private void appendOrUpdateSystemTodo(TaskContext ctx, String content, String status) {
+        ArrayNode items = ctx.currentTodos == null ? Json.M.createArrayNode() : (ArrayNode) ctx.currentTodos.deepCopy();
+        if (items.isEmpty()) return;
+        boolean found = false;
+        for (JsonNode it : items) {
+            if (it instanceof ObjectNode o) {
+                if (content.equals(o.path("content").asText(""))) {
+                    o.put("status", status);
+                    found = true;
+                } else if ("in_progress".equals(status) && "in_progress".equals(o.path("status").asText(""))) {
+                    o.put("status", "completed");
+                }
+            }
+        }
+        if (!found) {
+            items.addObject().put("content", content).put("status", status);
+        }
+        ctx.currentTodos = items;
+        jdbc.sql("update task set todos = ?::jsonb where id = ?").params(Json.write(items), ctx.id()).update();
+        events.emit(ctx.id(), "todo", Map.of("items", items));
+    }
+
+    private void completeSystemTodo(TaskContext ctx, String content) {
+        if (ctx.currentTodos == null || ctx.currentTodos.isEmpty()) return;
+        ArrayNode items = (ArrayNode) ctx.currentTodos.deepCopy();
+        boolean changed = false;
+        for (JsonNode it : items) {
+            if (it instanceof ObjectNode o && content.equals(o.path("content").asText("")) && !"completed".equals(o.path("status").asText(""))) {
+                o.put("status", "completed");
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        ctx.currentTodos = items;
+        jdbc.sql("update task set todos = ?::jsonb where id = ?").params(Json.write(items), ctx.id()).update();
+        events.emit(ctx.id(), "todo", Map.of("items", items));
+    }
+
+    /** 将 screenshot / verify_app 工具返回的内嵌截图 base64 落盘到 ObjectStore，替换为轻量 imageUrl 避免撑爆事件表。 */
+    private JsonNode persistToolScreenshot(TaskContext ctx, JsonNode detail) {
+        if (detail == null || !detail.isObject()) return detail;
+        String keyField = detail.hasNonNull("imageBase64") ? "imageBase64"
+                : detail.hasNonNull("screenshotBase64") ? "screenshotBase64" : null;
+        if (keyField == null) return detail;
+        ObjectNode copy = detail.deepCopy();
+        String b64 = copy.path(keyField).asText("");
+        copy.remove("imageBase64");
+        copy.remove("screenshotBase64");
+        copy.remove("mimeType");
+        copy.remove("screenshotMime");
+        if (b64.isBlank()) return copy;
+        try {
+            byte[] bytes = Base64.getDecoder().decode(b64);
+            if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+                String shotId = com.tcl.csot.zhiye.util.Ids.newId("sh");
+                store.put("task-shots/" + ctx.id() + "/" + shotId + ".jpg", bytes);
+                copy.put("imageUrl", "/api/tasks/" + ctx.id() + "/shots/" + shotId);
+            }
+        } catch (Exception e) {
+            log.debug("保存任务截图失败 task={}：{}", ctx.id(), e.getMessage());
+        }
+        return copy;
+    }
+
+    /** 方案 A 实时草稿预览：静态页写完即秒刷，React/Vue 应用异步单飞轻量构建 .zhiye/dist-live 成功后推 draft_preview 事件。 */
+    private void maybeTriggerDraftPreview(TaskContext ctx, String toolName) {
+        if (ctx.draftToken == null || ctx.workspace == null || ctx.cancelRequested) return;
+        String kind = ctx.projectKind == null ? "template" : ctx.projectKind;
+        boolean fileEdit = "write".equals(toolName) || "edit".equals(toolName) || "multi_edit".equals(toolName);
+        boolean verified = "verify_app".equals(toolName) || "screenshot".equals(toolName);
+        if (!fileEdit && !verified) return;
+
+        if ("static".equals(kind)) {
+            if (!Files.isRegularFile(ctx.workspace.resolve("index.html"))) return;
+            long now = System.currentTimeMillis();
+            if (!verified && now - ctx.lastDraftEmitMs < 1000) return;
+            ctx.lastDraftEmitMs = now;
+            emitDraftPreview(ctx);
+            return;
+        }
+        if (!"template".equals(kind) && !"vue".equals(kind) && !"vite".equals(kind)) return;
+        if (verified) {
+            if (Files.isRegularFile(ctx.workspace.resolve(".zhiye/dist-preview/index.html"))
+                    || Files.isRegularFile(ctx.workspace.resolve(".zhiye/dist-shot/index.html"))) {
+                emitDraftPreview(ctx);
+            }
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - ctx.lastDraftEmitMs < 2500) {
+            ctx.liveBuildQueued = true;
+            return;
+        }
+        ctx.lastDraftEmitMs = now;
+        scheduleLiveViteBuild(ctx);
+    }
+
+    private void emitDraftPreview(TaskContext ctx) {
+        if (ctx.cancelRequested || ctx.draftToken == null) return;
+        int rev = ++ctx.draftPreviewRev;
+        String url = "/api/tasks/" + ctx.id() + "/draft-preview/" + ctx.draftToken + "/";
+        events.emit(ctx.id(), "draft_preview", Map.of("url", url, "rev", rev));
+    }
+
+    private void scheduleLiveViteBuild(TaskContext ctx) {
+        if (!ctx.liveBuildRunning.compareAndSet(false, true)) {
+            ctx.liveBuildQueued = true;
+            return;
+        }
+        Path wsDir = ctx.workspace;
+        Path viteBin = wsDir == null ? null : wsDir.resolve("node_modules/vite/bin/vite.js");
+        if (viteBin == null || !Files.isRegularFile(viteBin)) {
+            ctx.liveBuildRunning.set(false);
+            return;
+        }
+        Threads.start("live-preview-" + ctx.id(), () -> {
+            try {
+                if (ctx.cancelRequested || signals.draftPreview(ctx.id(), ctx.draftToken) == null) return;
+                ProcessBuilder pb = new ProcessBuilder(
+                        props.nodeBinary(), viteBin.toString(),
+                        "build", "--mode", "preview", "--base", "./", "--outDir", ".zhiye/dist-live",
+                        "--emptyOutDir", "--configLoader", "native", "--minify", "false", "--logLevel", "silent");
+                pb.directory(wsDir.toFile());
+                pb.environment().put("NODE_ENV", "production");
+                pb.environment().put("ZHIYE_LOC_PLUGIN", "");
+                pb.environment().put("CI", "1");
+                pb.redirectErrorStream(true);
+                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                Process proc = pb.start();
+                boolean done = proc.waitFor(25, java.util.concurrent.TimeUnit.SECONDS);
+                if (!done) { proc.destroyForcibly(); return; }
+                if (proc.exitValue() == 0 && !ctx.cancelRequested
+                        && signals.draftPreview(ctx.id(), ctx.draftToken) != null
+                        && Files.isRegularFile(wsDir.resolve(".zhiye/dist-live/index.html"))) {
+                    emitDraftPreview(ctx);
+                }
+            } catch (Exception ignored) {
+                // 半成品源码编译不过属于正常现象：静默保留上一帧可用预览，不打断编码
+            } finally {
+                ctx.liveBuildRunning.set(false);
+                if (ctx.liveBuildQueued && !ctx.cancelRequested && signals.draftPreview(ctx.id(), ctx.draftToken) != null) {
+                    ctx.liveBuildQueued = false;
+                    ctx.lastDraftEmitMs = System.currentTimeMillis();
+                    scheduleLiveViteBuild(ctx);
+                }
+            }
+        });
     }
 
     static final int THINKING_MAX_CHARS = 200_000;

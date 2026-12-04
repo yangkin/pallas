@@ -76,7 +76,7 @@ public final class Prompts {
         sb.append(com.tcl.csot.zhiye.constants.Capabilities.GENERATE);
         sb.append("- 若需求存在影响架构或业务规则的关键歧义（如审批流分支、口径取舍），可调用 `request_confirm`（`kind: \"choice\"`）给用户 2～3 个清晰选项确认后再继续；普通细节请直接合理决策，不要频繁打断\n");
         sb.append("- 写完核心代码后，简要维护 `docs/PROJECT_NOTES.md`（≤40 行，记录关键目录、数据表/状态约定、特殊业务规则），方便后续多轮迭代保持一致\n");
-        sb.append("- 收尾总结之前，务必先调用 `verify_app` 工具做完整构建与冒烟自检（有错就自己修好再复检），并调用 `screenshot`（`device: \"wide\"`）确认桌面宽屏效果\n");
+        sb.append("- 收尾总结之前，调用一次 `verify_app` 完成类型检查、构建、冒烟及 1920 宽屏截图自检（有错就自己修好再复检；`verify_app` 已附带真实宽屏截图，通过后**不要**重复调用 `screenshot`，仅在排查多页面子路由或复杂视觉错位时按需调用）\n");
         sb.append(GENERATE_SUMMARY);
         return sb.toString();
     }
@@ -95,7 +95,7 @@ public final class Prompts {
                 ## 交付要求
                 - 直接编写根目录的 `index.html`、`styles.css`、`app.js`（或拆分子页 HTML / 样式表），静态资源放在 `assets/` 下用 `./assets/...` 相对路径引用
                 - 不要创建 `package.json`、`server/` 或启动任何 Node.js 后端进程；面向桌面宽屏与移动端自适应排版，视觉精致克制
-                - 收尾总结之前，务必先调用 `verify_app` 检查 HTML/CSS/JS 无报错，并调用 `screenshot`（`device: "wide"`）确认最终视觉效果
+                - 收尾总结之前，调用一次 `verify_app` 检查 HTML/CSS/JS 无报错并完成 1920 宽屏截图自检（通过后无需重复调用 `screenshot`）
                 """);
         sb.append(com.tcl.csot.zhiye.constants.Capabilities.GENERATE);
         sb.append(GENERATE_SUMMARY);
@@ -213,11 +213,11 @@ public final class Prompts {
             sb.append("\n只修改这个元素，除非要求明确涉及其他部分。\n\n");
         }
         String verifyHint = switch (kind) {
-            case "service" -> "- 如涉及排查运行异常、环境变量或表结构，先调用 `service_runtime_inspect` 查看真实运行日志与配置；改完后调用 `verify_app` 确认前后端构建、后端起服与 `/api/health` 通过";
-            case "vue" -> "- 改完后调用 `verify_app`（执行 vue-tsc、构建与冒烟自检）并用 `screenshot` 确认效果";
+            case "service" -> "- 如涉及排查运行异常、环境变量或表结构，先调用 `service_runtime_inspect` 查看真实运行日志与配置；改完后调用一次 `verify_app` 确认前后端构建、后端起服与 `/api/health` 通过";
+            case "vue" -> "- 改完后调用一次 `verify_app`（已包含 vue-tsc、构建、冒烟与宽屏截图自检），无需重复调用 `screenshot`";
             case "script" -> "- 改完后调用 `verify_app` 并用小样例数据实跑脚本确认无误";
-            case "static" -> "- 改完后调用 `verify_app` 并用 `screenshot` 确认无控制台报错与排版异常";
-            default -> "- 改完后调用 `verify_app`（执行类型检查、构建与冒烟自检），涉及界面变动时用 `screenshot` 复核";
+            case "static" -> "- 改完后调用一次 `verify_app`（已包含冒烟与宽屏截图自检），无需重复调用 `screenshot`";
+            default -> "- 改完后调用一次 `verify_app`（已包含类型检查、构建、冒烟与宽屏截图自检），无需再重复调用 `typecheck_diagnostics` 或 `screenshot`";
         };
         sb.append("## 要求\n")
                 .append("- 优先使用 `find_files` / `grep_files` 精准定位目标文件，保持无关功能与交互不变；不要修改依赖，不要启动长期进程\n")

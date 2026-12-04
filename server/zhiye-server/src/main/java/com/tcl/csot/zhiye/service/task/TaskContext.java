@@ -31,6 +31,17 @@ class TaskContext {
     int manualVersionNumber;
     boolean ownsDirs = true;
     int turns;
+    /** 当前已发出的单调递增进度（0..100）与阶段文案，保证不倒退且与待办同步 */
+    volatile int lastProgress = 5;
+    volatile String lastPhaseLabel = "正在准备工作区";
+    volatile com.fasterxml.jackson.databind.node.ArrayNode currentTodos;
+    /** 任务级临时草稿预览令牌与版本号（方案 A 实时预览，任务结束立即失效） */
+    volatile String projectKind;
+    volatile String draftToken;
+    volatile int draftPreviewRev;
+    final java.util.concurrent.atomic.AtomicBoolean liveBuildRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+    volatile boolean liveBuildQueued;
+    volatile long lastDraftEmitMs;
     /** 编码代理刚调过 verify_app 且通过、之后未再修改文件，服务端可直接复用该次校验结果避免重复构建 */
     volatile boolean freshVerifyOk;
     volatile com.fasterxml.jackson.databind.JsonNode freshVerifyChecks;

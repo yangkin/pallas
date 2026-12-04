@@ -13,6 +13,9 @@ public class TaskSignals {
     private final Map<String, java.util.function.Function<String, Boolean>> steerHandlers = new ConcurrentHashMap<>();
     private final Map<String, java.nio.file.Path> workspaces = new ConcurrentHashMap<>();
 
+    public record DraftPreview(String token, String projectKind, java.nio.file.Path workspace) {}
+    private final Map<String, DraftPreview> draftPreviews = new ConcurrentHashMap<>();
+
     public void onSteer(String taskId, java.util.function.Function<String, Boolean> handler) { steerHandlers.put(taskId, handler); }
 
     /** 交给正在执行该任务的 agent；不在 agent 阶段时返回 false */
@@ -43,9 +46,26 @@ public class TaskSignals {
 
     public java.nio.file.Path workspace(String taskId) { return workspaces.get(taskId); }
 
+    public void registerDraftPreview(String taskId, String token, String projectKind, java.nio.file.Path workspace) {
+        if (taskId != null && token != null && workspace != null) {
+            draftPreviews.put(taskId, new DraftPreview(token, projectKind == null ? "template" : projectKind, workspace));
+        }
+    }
+
+    public DraftPreview draftPreview(String taskId, String token) {
+        if (taskId == null || token == null || token.isBlank()) return null;
+        DraftPreview dp = draftPreviews.get(taskId);
+        if (dp == null || !java.security.MessageDigest.isEqual(
+                dp.token().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                token.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            return null;
+        }
+        return dp;
+    }
+
     public void onCancel(String taskId, Runnable handler) { cancelHandlers.put(taskId, handler); }
 
-    public void remove(String taskId) { cancelHandlers.remove(taskId); steerHandlers.remove(taskId); confirmHandlers.remove(taskId); workspaces.remove(taskId); }
+    public void remove(String taskId) { cancelHandlers.remove(taskId); steerHandlers.remove(taskId); confirmHandlers.remove(taskId); workspaces.remove(taskId); draftPreviews.remove(taskId); }
 
     public boolean signalCancel(String taskId) {
         Runnable r = cancelHandlers.get(taskId);

@@ -47,10 +47,13 @@ public record ZhiyeProperties(
                        @DefaultValue("30") int continueWaitMinutes,
                        /** 沙箱（k8s Pod / OpenSandbox）的最长存活时间：一个任务可以多次「继续」，这里只兜底防止资源泄漏 */
                        @DefaultValue("8") int sandboxMaxHours,
-                       @DefaultValue("3") int verifyFixRounds,
-                       @DefaultValue("true") boolean qaGateEnabled,
-                       @DefaultValue("2") int qaMaxRounds,
-                       @DefaultValue("12") int qaMaxTurns,
+                       @DefaultValue("2") int verifyFixRounds,
+                       /** 默认关闭重型独立对抗式 QA 子智能体（避免每次生成多跑 10～24 轮测试消耗大量时间与 Token）；高要求场景可通过环境变量开启 */
+                       @DefaultValue("false") boolean qaGateEnabled,
+                       @DefaultValue("1") int qaMaxRounds,
+                       @DefaultValue("8") int qaMaxTurns,
+                       /** 默认关闭二次独立多模态视觉评审（verify_app 已内含 1920 宽屏截图自查与确定性布局检测，避免重复烧图和误打回） */
+                       @DefaultValue("false") boolean visualCritiqueEnabled,
                        @DefaultValue("30") int leaseSeconds,
                        // 不设任务级 token 上限：单次任务由时长和步数上限兜底，额度由五星AI岛按人控制
                        @DefaultValue("500") long pollMillis) {}

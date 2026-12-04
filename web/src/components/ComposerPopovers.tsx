@@ -235,19 +235,42 @@ export function SkillPicker({ open, anchor, picked, mentionQuery, onPick, onClos
       {tab === 'mine' ? <div className="skill-picker-count">已添加 {picked.length} 项技能</div> : null}
       {tab === 'builtin' ? (
         <ul className="skill-picker-list skill-picker-builtin" aria-label="内置技能">
-          <li className="skill-picker-note">Pallas 会根据需求自动加载，无需手动添加</li>
+          <li className="skill-picker-note">系统按需求自动命中加载，也可点击任意一项强制启用</li>
           {builtin
             .filter((b) => !query || b.title.toLowerCase().includes(query) || b.name.includes(query))
-            .map((b) => (
-              <li key={b.name} title={b.description}>
-                <Icon name="spark" />
-                <span>
-                  <b>{b.title}</b>
-                  <small>{b.description}</small>
-                </span>
-                <em className="skill-picker-auto">自动</em>
-              </li>
-            ))}
+            .map((b) => {
+              const bid = `builtin:${b.name}`;
+              const selected = picked.some((p) => p.id === bid);
+              return (
+                <li
+                  key={b.name}
+                  className={`is-clickable${selected ? ' is-selected' : ''}`}
+                  title={b.description}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (selected) return toast('该内置技能已添加到本轮。');
+                    if (picked.length >= MAX_SKILLS) return toast(`最多添加 ${MAX_SKILLS} 个技能。`);
+                    onPick({ id: bid, name: b.title });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (selected) return toast('该内置技能已添加到本轮。');
+                      if (picked.length >= MAX_SKILLS) return toast(`最多添加 ${MAX_SKILLS} 个技能。`);
+                      onPick({ id: bid, name: b.title });
+                    }
+                  }}
+                >
+                  <Icon name="spark" />
+                  <span>
+                    <b>{b.title}</b>
+                    <small>{b.description}</small>
+                  </span>
+                  <em className={`skill-picker-auto${selected ? ' is-picked' : ''}`}>{selected ? '已选' : '自动'}</em>
+                </li>
+              );
+            })}
         </ul>
       ) : null}
       <ul className="skill-picker-list" role="listbox" aria-label="我的技能" hidden={tab !== 'mine'}>
