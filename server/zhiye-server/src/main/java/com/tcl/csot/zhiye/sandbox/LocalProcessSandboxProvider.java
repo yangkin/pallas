@@ -127,6 +127,7 @@ public class LocalProcessSandboxProvider implements SandboxProvider {
             env.put("PATH", String.join(":", pathParts));
         }
         env.put("LANG", "en_US.UTF-8");
+        env.put("ZHIYE_ALLOW_NET", spec.allowNet() ? "1" : "0");
         if (spec.allowNet()) {
             env.put("ALLOW_NET", "1");
             // 导入任务安装依赖：共享 npm 缓存，可用 ZHIYE_NPM_REGISTRY 指定镜像

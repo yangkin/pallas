@@ -153,40 +153,84 @@ public class GatewayController {
             error(res, 502, "server_error", "MODEL_ERROR", "模型服务暂不可用：" + e.getMessage());
             return;
         }
-        res.setStatus(up.statusCode());
-        res.setContentType(up.headers().firstValue("content-type").orElse(stream ? "text/event-stream" : "application/json"));
-        if (stream) res.setHeader("Cache-Control", "no-cache");
         OutputStream out = res.getOutputStream();
         JsonNode lastUsage = null;
         String errBody = null;
         String streamErr = null;
+        int respStatus = up.statusCode();
         try (InputStream in = up.body()) {
             if (stream && up.statusCode() < 400) {
-                byte[] buf = new byte[8192];
-                ByteArrayOutputStream line = new ByteArrayOutputStream();
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    out.flush();
-                    for (int i = 0; i < n; i++) {
-                        if (buf[i] == '\n') {
-                            JsonNode u = usageFromLine(line.toString(StandardCharsets.UTF_8));
-                            if (u != null) lastUsage = u;
-                            line.reset();
-                        } else line.write(buf[i]);
+                res.setStatus(up.statusCode());
+                res.setContentType(up.headers().firstValue("content-type").orElse("text/event-stream"));
+                res.setHeader("Cache-Control", "no-cache");
+                long idleTimeoutMs = Math.max(15L, props.llm().streamIdleTimeoutSeconds()) * 1000L;
+                var lastChunkNs = new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+                var timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+                var streamDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+                Thread watchdog = com.tcl.csot.zhiye.util.Threads.start("gw-idle-" + tid, () -> {
+                    while (!streamDone.get()) {
+                        try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
+                        if (streamDone.get()) return;
+                        long idleMs = (System.nanoTime() - lastChunkNs.get()) / 1_000_000L;
+                        if (idleMs >= idleTimeoutMs) {
+                            timedOut.set(true);
+                            try { in.close(); } catch (IOException ignored) { }
+                            return;
+                        }
                     }
+                });
+                try {
+                    byte[] buf = new byte[8192];
+                    ByteArrayOutputStream line = new ByteArrayOutputStream();
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        lastChunkNs.set(System.nanoTime());
+                        out.write(buf, 0, n);
+                        out.flush();
+                        for (int i = 0; i < n; i++) {
+                            if (buf[i] == '\n') {
+                                JsonNode u = usageFromLine(line.toString(StandardCharsets.UTF_8));
+                                if (u != null) lastUsage = u;
+                                line.reset();
+                            } else line.write(buf[i]);
+                        }
+                    }
+                    JsonNode u = usageFromLine(line.toString(StandardCharsets.UTF_8));
+                    if (u != null) lastUsage = u;
+                    if (timedOut.get()) {
+                        throw new IOException("上游模型流式响应空闲超时（超过 " + props.llm().streamIdleTimeoutSeconds() + " 秒无新数据）");
+                    }
+                } catch (IOException ioe) {
+                    if (timedOut.get()) {
+                        throw new IOException("上游模型流式响应空闲超时（超过 " + props.llm().streamIdleTimeoutSeconds() + " 秒无新数据）", ioe);
+                    }
+                    throw ioe;
+                } finally {
+                    streamDone.set(true);
+                    watchdog.interrupt();
                 }
-                JsonNode u = usageFromLine(line.toString(StandardCharsets.UTF_8));
-                if (u != null) lastUsage = u;
             } else {
                 byte[] all = in.readAllBytes();
-                out.write(all);
                 if (up.statusCode() < 400) {
+                    res.setStatus(up.statusCode());
+                    res.setContentType(up.headers().firstValue("content-type").orElse("application/json"));
+                    out.write(all);
                     try { lastUsage = UsageService.findUsage(Json.M.readTree(all)); } catch (Exception ignored) { }
                 } else {
                     errBody = new String(all, 0, Math.min(all.length, 4000), StandardCharsets.UTF_8);
                     log.warn("上游模型错误 {}：{}", up.statusCode(), errBody.substring(0, Math.min(errBody.length(), 500)));
                     if (up.statusCode() == 401 && !route.local()) router.evict(route.account());
+                    if (isHardQuotaExhausted(up.statusCode(), errBody)) {
+                        // 长周期配额耗尽（如周额度 60M/60M）：改写为 402 + insufficient_quota，阻止 Pi SDK 无意义自动重试 3 次
+                        respStatus = 402;
+                        String detail = extractUpstreamErrorMessage(errBody);
+                        error(res, 402, "insufficient_quota", "PROVIDER_QUOTA",
+                                "quota exceeded (insufficient_quota): " + (detail.isBlank() ? errBody.substring(0, Math.min(errBody.length(), 300)) : detail));
+                    } else {
+                        res.setStatus(up.statusCode());
+                        res.setContentType(up.headers().firstValue("content-type").orElse("application/json"));
+                        out.write(all);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -196,15 +240,44 @@ public class GatewayController {
             if (lastUsage != null) usage.record(tid, route.provider(), model, lastUsage);
             if (platformLogs != null) {
                 int ms = (int) Math.max(0L, System.currentTimeMillis() - t0);
-                boolean ok = up.statusCode() < 400 && streamErr == null;
+                boolean ok = respStatus < 400 && streamErr == null;
                 String action = !ok ? (streamErr != null ? "GATEWAY_STREAM_BROKEN" : "GATEWAY_UPSTREAM_ERROR") : "GATEWAY_CHAT";
                 String summary = ok
-                        ? String.format("%s / %s · HTTP %d · %dms", route.provider(), model, up.statusCode(), ms)
-                        : String.format("%s / %s · 异常 HTTP %d · %s", route.provider(), model, up.statusCode(), streamErr != null ? streamErr : "上游报错");
+                        ? String.format("%s / %s · HTTP %d · %dms", route.provider(), model, respStatus, ms)
+                        : String.format("%s / %s · 异常 HTTP %d · %s", route.provider(), model, respStatus, streamErr != null ? streamErr : "上游报错");
                 platformLogs.record("llm_gateway", ok ? "INFO" : "ERROR", action, null, null, null, tid, ok,
-                        up.statusCode(), ms, summary, errBody != null ? errBody : streamErr,
+                        respStatus, ms, summary, errBody != null ? errBody : streamErr,
                         java.util.Map.of("provider", route.provider(), "model", model, "stream", stream, "local", route.local()));
             }
+        }
+    }
+
+    /** 判断上游错误是否属于不可通过秒级重试恢复的长周期配额耗尽（如周/日 Token 上限、账户余额不足），排除短时 TPM/RPM 限流。 */
+    public static boolean isHardQuotaExhausted(int status, String body) {
+        if (status == 402) return true;
+        if (status != 429 || body == null || body.isBlank()) return false;
+        String lower = body.toLowerCase(java.util.Locale.ROOT);
+        if (java.util.regex.Pattern.compile("per minute|\\btpm\\b|\\brpm\\b|requests per second").matcher(lower).find()) {
+            return false;
+        }
+        return lower.contains("token_limited")
+                || lower.contains("user token limit exceeded")
+                || lower.contains("resets every 1w")
+                || lower.contains("resets every 1d")
+                || lower.contains("insufficient_quota")
+                || lower.contains("quota exceeded")
+                || lower.contains("monthly usage limit")
+                || lower.contains("weekly usage limit");
+    }
+
+    private static String extractUpstreamErrorMessage(String body) {
+        try {
+            JsonNode n = Json.M.readTree(body);
+            String m = n.path("error").path("message").asText("");
+            if (m.isBlank()) m = n.path("message").asText("");
+            return m.trim();
+        } catch (Exception ignored) {
+            return "";
         }
     }
 

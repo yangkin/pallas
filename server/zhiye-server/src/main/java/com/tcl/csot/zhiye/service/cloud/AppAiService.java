@@ -84,6 +84,16 @@ public class AppAiService {
         // 五星模式下应用内 AI 记在应用作者的个人额度上（访问者可能未登录）
         String ws = jdbc.sql("select workspace_id from app where id = ?").param(appId).query(String.class).optional().orElse(null);
         com.tcl.csot.zhiye.service.llm.LlmRoute route = router.forWorkspace(ws, com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO);
+        JsonNode images = req.get("images");
+        boolean hasImages = images != null && images.isArray() && !images.isEmpty();
+        if (hasImages && !route.local() && !route.multimodal()) {
+            com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account());
+            if (vision != null) route = vision;
+        }
+        if (hasImages && !route.multimodal()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "AI_VISION_UNAVAILABLE",
+                    "当前未配置支持图片识别的多模态模型，请先在模型配置中启用视觉模型或改用纯文字输入");
+        }
         ObjectNode body = Json.obj();
         body.put("model", route.model());
         int maxTokens = req.path("maxTokens").asInt(1500);
@@ -99,8 +109,7 @@ public class AppAiService {
             out.addObject().put("role", role).put("content", content);
         }
         if (chars > MAX_CHARS) throw ApiException.validation("内容太长（最多 " + MAX_CHARS + " 字），请先截取要处理的部分");
-        JsonNode images = req.get("images");
-        if (images != null && images.isArray() && !images.isEmpty()) {
+        if (hasImages) {
             if (images.size() > MAX_IMAGES) throw ApiException.validation("一次最多 " + MAX_IMAGES + " 张图片");
             ObjectNode last = (ObjectNode) out.get(out.size() - 1);
             if (!"user".equals(last.path("role").asText())) throw ApiException.validation("带图片时最后一条消息要是 user");
@@ -125,6 +134,10 @@ public class AppAiService {
             try (InputStream in = res.body()) { text = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
             if (res.statusCode() >= 400) {
                 log.warn("应用内 AI 上游返回 {}：{}", res.statusCode(), text.length() > 300 ? text.substring(0, 300) : text);
+                if (res.statusCode() == 400 && text.toLowerCase(Locale.ROOT).contains("not a multimodal model")) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "AI_VISION_UNAVAILABLE",
+                            "当前模型不支持图片识别，请在模型配置中启用多模态模型或改用纯文字输入");
+                }
                 if ("PROVIDER_QUOTA".equals(com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), text)))
                     throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "AI_QUOTA_EXCEEDED", router.fivestar()
                             ? "应用作者的模型额度已用完，请稍后再试" : "模型服务配额已用完，请稍后再试");

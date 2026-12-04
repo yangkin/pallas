@@ -49,10 +49,27 @@ export function validatePackageRequest(pkgSpec, ecosystem = 'npm', env = process
   return { ok: true, name, spec: m[2] ? `${name}@${m[2]}` : name }
 }
 
+function listPreinstalledDeps(cwd) {
+  try {
+    const pkgPath = path.join(cwd, 'package.json')
+    if (!existsSync(pkgPath)) return ''
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    const deps = Object.keys(pkg.dependencies || {})
+    return deps.length ? deps.join(', ') : ''
+  } catch {
+    return ''
+  }
+}
+
 export async function installPackage(cwd, { packageName, ecosystem = 'npm', dev = false } = {}, env = process.env) {
   const eco = ecosystem === 'pip' ? 'pip' : 'npm'
   const v = validatePackageRequest(packageName, eco, env)
   if (!v.ok) return { ok: false, text: `拒绝安装：${v.reason}` }
+
+  const preinstalled = listPreinstalledDeps(cwd)
+  const offlineHint = preinstalled
+    ? `当前沙箱处于离线隔离模式，无法联网安装外部依赖，请勿再重试其他包名。当前模板已预装依赖：${preinstalled}，请直接复用已预装依赖或原生实现。`
+    : '当前沙箱处于离线隔离模式，无法联网安装外部依赖，请勿再重试其他包名，请直接复用已预装依赖或标准库实现。'
 
   if (eco === 'npm') {
     const pkgPath = path.join(cwd, 'package.json')
@@ -61,17 +78,20 @@ export async function installPackage(cwd, { packageName, ecosystem = 'npm', dev 
     if (existsSync(path.join(nmPath, v.name, 'package.json'))) {
       return { ok: true, text: `✓ 依赖 ${v.name} 已预装在 node_modules 中，可直接导入使用（无需重复安装）。` }
     }
+    if (env.ZHIYE_ALLOW_NET === '0') {
+      return { ok: false, offline: true, text: `无法安装 ${v.spec}：${offlineHint}` }
+    }
     let savedSymlinkTarget = null
     try {
       if (lstatSync(nmPath).isSymbolicLink()) savedSymlinkTarget = readlinkSync(nmPath)
     } catch {}
     const savedPkgJson = readFileSync(pkgPath, 'utf8')
 
-    const args = ['install', '--no-audit', '--no-fund', '--ignore-scripts']
+    const args = ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--fetch-retries=1', '--fetch-timeout=8000']
     if (dev) args.push('-D')
     if (env.ZHIYE_NPM_REGISTRY) args.push(`--registry=${env.ZHIYE_NPM_REGISTRY}`)
     args.push(v.spec)
-    const r = await run('npm', args, { cwd, env, timeoutMs: 90_000 })
+    const r = await run('npm', args, { cwd, env, timeoutMs: 25_000 })
     log(`install_package npm ${v.spec} code=${r.code}`)
     if (r.code !== 0) {
       // 关键保护：离线沙箱下 npm install 失败时会误删共享 node_modules 符号链接，必须自动恢复避免整个工作区构建瘫痪
@@ -89,28 +109,42 @@ export async function installPackage(cwd, { packageName, ecosystem = 'npm', dev 
       try {
         writeFileSync(pkgPath, savedPkgJson, 'utf8')
       } catch {}
-      return { ok: false, text: `安装 ${v.spec} 失败（退出码 ${r.code}；已自动恢复原有预装 node_modules，请直接复用已预装依赖）：\n${(r.out || '').slice(-1200)}` }
+      const out = String(r.out || '')
+      const isOffline = r.code === -1 || /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|ECONNRESET|network/i.test(out)
+      if (isOffline) {
+        return { ok: false, offline: true, text: `安装 ${v.spec} 超时/网络不可达（退出码 ${r.code}，已自动恢复预装 node_modules）。${offlineHint}` }
+      }
+      return { ok: false, text: `安装 ${v.spec} 失败（退出码 ${r.code}；已自动恢复原有预装 node_modules，请直接复用已预装依赖）：\n${out.slice(-1200)}` }
     }
     return { ok: true, text: `✓ 已安全安装 npm 依赖 ${v.spec}（已禁用 install scripts）` }
   }
 
-  const args = ['-m', 'pip', 'install', '--no-cache-dir']
+  if (env.ZHIYE_ALLOW_NET === '0') {
+    return { ok: false, offline: true, text: `无法安装 Python 依赖 ${v.name}：${offlineHint}` }
+  }
+  const args = ['-m', 'pip', 'install', '--no-cache-dir', '--retries', '1', '--timeout', '8']
   if (env.ZHIYE_PIP_INDEX_URL) args.push('-i', env.ZHIYE_PIP_INDEX_URL)
   args.push(v.name)
-  const r = await run('python3', args, { cwd, env, timeoutMs: 90_000 })
+  const r = await run('python3', args, { cwd, env, timeoutMs: 25_000 })
   log(`install_package pip ${v.name} code=${r.code}`)
   if (r.code !== 0) {
-    return { ok: false, text: `安装 Python 依赖 ${v.name} 失败（退出码 ${r.code}）：\n${(r.out || '').slice(-1200)}` }
+    const out = String(r.out || '')
+    const isOffline = r.code === -1 || /Temporary failure in name resolution|ConnectionError|ReadTimeoutError|NewConnectionError|Failed to establish/i.test(out)
+    if (isOffline) {
+      return { ok: false, offline: true, text: `安装 Python 依赖 ${v.name} 超时/网络不可达（退出码 ${r.code}）。${offlineHint}` }
+    }
+    return { ok: false, text: `安装 Python 依赖 ${v.name} 失败（退出码 ${r.code}）：\n${out.slice(-1200)}` }
   }
   return { ok: true, text: `✓ 已安装 Python 依赖 ${v.name}` }
 }
 
 export function createPackageInstallExtension({ cwd, projectKind, env = process.env }) {
+  let offlineTripped = false
   return (pi) => {
     pi.registerTool({
       name: 'install_package',
       label: '安装白名单依赖',
-      description: '从企业安全白名单按需安装成熟依赖包（如 echarts、zod、@tanstack/react-table、mermaid、qrcode、express、pg、fastapi 等）。npm 强制启用 --ignore-scripts 保障安全；未在白名单内的包会被拦截。',
+      description: '从企业安全白名单按需安装成熟依赖包（如 echarts、zod、@tanstack/react-table、mermaid、qrcode、express、pg、fastapi 等）。npm 强制启用 --ignore-scripts 保障安全；未在白名单内的包会被拦截。若返回离线提示，请勿重复尝试其他包名。',
       parameters: Type.Object({
         packageName: Type.String({ description: '包名或带版本规格，如 echarts、mermaid 或 zod@3' }),
         ecosystem: Type.Optional(Type.Union([Type.Literal('npm'), Type.Literal('pip')], { description: '包生态：npm（默认）或 pip' })),
@@ -120,8 +154,16 @@ export function createPackageInstallExtension({ cwd, projectKind, env = process.
         if (projectKind === 'skill' || projectKind === 'static') {
           return { content: [{ type: 'text', text: `${projectKind} 项目不支持安装第三方依赖包。` }], details: { ok: false } }
         }
+        if (offlineTripped) {
+          const preinstalled = listPreinstalledDeps(cwd)
+          return {
+            content: [{ type: 'text', text: `已熔断：本会话已确认沙箱无外网，跳过重复安装尝试。${preinstalled ? `请直接使用已预装依赖：${preinstalled}。` : '请直接复用已有依赖或原生实现。'}` }],
+            details: { ok: false, offline: true },
+          }
+        }
         const r = await installPackage(cwd, params || {}, env)
-        return { content: [{ type: 'text', text: r.text }], details: { ok: r.ok } }
+        if (r.offline) offlineTripped = true
+        return { content: [{ type: 'text', text: r.text }], details: { ok: r.ok, ...(r.offline ? { offline: true } : {}) } }
       },
     })
   }

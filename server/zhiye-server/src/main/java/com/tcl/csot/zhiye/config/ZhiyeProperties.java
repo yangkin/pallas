@@ -84,6 +84,8 @@ public record ZhiyeProperties(
                       @DefaultValue("kimi-coding") String provider,
                       @DefaultValue("3") int maxRetries,
                       @DefaultValue("1000") long retryBackoffMillis,
+                      /** 流式响应相邻分片最大静默超时（秒），避免上游假死拖满 10 分钟才重试 */
+                      @DefaultValue("120") int streamIdleTimeoutSeconds,
                       /** runner 访问网关的地址；为空时为 http://127.0.0.1:{实际端口}/llm/v1 */
                       String gatewayUrl) {}
 

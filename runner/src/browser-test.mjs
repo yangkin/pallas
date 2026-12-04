@@ -284,6 +284,7 @@ export async function runBrowserTest(cwd, params = {}, { projectKind = 'template
 }
 
 export function createBrowserTestExtension({ cwd, projectKind, env = process.env }) {
+  let callCount = 0
   return (pi) => {
     pi.registerTool({
       name: 'browser_test',
@@ -313,8 +314,10 @@ export function createBrowserTestExtension({ cwd, projectKind, env = process.env
         }), { minItems: 1, maxItems: 35 }),
       }),
       async execute(_id, params, _signal, _onUpdate, ctx) {
+        callCount++
         const r = await runBrowserTest(cwd, params || {}, { projectKind, env })
-        const content = [{ type: 'text', text: r.text }]
+        const budgetHint = callCount > 4 ? `\n（提示：本轮已执行 ${callCount} 次 browser_test，请把相关断言合并到单次调用中并尽快收敛验证。）` : ''
+        const content = [{ type: 'text', text: r.text + budgetHint }]
         const vision = Array.isArray(ctx?.model?.input) ? ctx.model.input.includes('image') : true
         if (r.image && vision) content.push({ type: 'image', data: r.image, mimeType: r.mimeType || 'image/jpeg' })
         return { content, details: { ok: r.ok, steps: r.stepsResults.length, consoleErrors: r.consoleErrors.length, failedRequests: r.failedRequests.length } }

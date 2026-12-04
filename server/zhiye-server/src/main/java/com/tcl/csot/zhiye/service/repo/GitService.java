@@ -346,19 +346,31 @@ public class GitService {
         deleteWithRetry(p);
     }
 
-    /** Windows 下文件可能被短暂锁住，JGit 对象也可能带只读属性；先清只读再重试，避免误伤主流程。 */
+    /** Windows 文件锁、JGit 只读 pack 文件及 K8s NFS 瞬时 .nfs* 占位文件均做清只读与退避重试。 */
     private static void deleteWithRetry(Path p) throws IOException {
         IOException last = null;
-        for (int attempt = 1; attempt <= 5; attempt++) {
-            try { Files.deleteIfExists(p); return; }
-            catch (IOException e) {
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            try {
+                Files.deleteIfExists(p);
+                return;
+            } catch (DirectoryNotEmptyException e) {
                 last = e;
+                try (Stream<Path> s = Files.list(p)) {
+                    for (Path c : s.toList()) deleteRecursively(c);
+                } catch (IOException ignored) {}
+                if (attempt < 6) {
+                    try { Thread.sleep(200L * attempt); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw e; }
+                }
+            } catch (IOException e) {
+                last = e;
+                try { p.toFile().setWritable(true); } catch (Exception ignored) {}
                 if (e instanceof AccessDeniedException) {
                     try { Files.setAttribute(p, "dos:readonly", false, LinkOption.NOFOLLOW_LINKS); }
                     catch (Exception ignored) {}
                 }
-                if (attempt < 5) {
-                    try { Thread.sleep(200); }
+                if (attempt < 6) {
+                    try { Thread.sleep(200L * attempt); }
                     catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw e; }
                 }
             }

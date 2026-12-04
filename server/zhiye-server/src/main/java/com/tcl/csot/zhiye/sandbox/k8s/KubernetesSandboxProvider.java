@@ -141,6 +141,7 @@ public class KubernetesSandboxProvider implements SandboxProvider {
         env.put("TMPDIR", "/tmp");
         env.put("PATH", "/usr/local/bin:/usr/bin:/bin");
         env.put("LANG", "C.UTF-8");
+        env.put("ZHIYE_ALLOW_NET", spec.allowNet() ? "1" : "0");
         if (spec.allowNet()) {
             env.put("ALLOW_NET", "1");
             env.put("npm_config_cache", "/tmp/npm-cache");

@@ -89,8 +89,8 @@ zhiye:
       reaper-grace-seconds: 120
       # 透传给沙箱里 runner 的额外环境变量；为空则不设置
       extra-env:
-        # 压低模型上下文窗口（如 256000），留空用模型内置窗口
-        ZHIYE_MODEL_CONTEXT_WINDOW: ${ZHIYE_MODEL_CONTEXT_WINDOW:}
+        # 压低模型上下文窗口（默认 220k，让 Pi 更早触发压缩控制单任务 Token 消耗）
+        ZHIYE_MODEL_CONTEXT_WINDOW: ${ZHIYE_MODEL_CONTEXT_WINDOW:220000}
     # 自研 Kubernetes 沙箱（回滚用，验证期结束后删除）
     k8s:
       namespace: ${ZHIYE_SANDBOX_NAMESPACE:zhiye-sandbox}

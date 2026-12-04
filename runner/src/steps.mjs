@@ -533,6 +533,7 @@ export class ThinkingStream {
 
 /** screenshot 工具：构建后用无头浏览器打开，返回截图（模型能看图时）和页面文字摘要 */
 export function createScreenshotExtension({ cwd, projectKind, env = process.env, shoot = takeScreenshot }) {
+  let callCount = 0
   return (pi) => {
     pi.registerTool({
       name: 'screenshot',
@@ -544,9 +545,11 @@ export function createScreenshotExtension({ cwd, projectKind, env = process.env,
         fullPage: Type.Optional(Type.Boolean({ description: '截整页（最长 2400px），默认只截首屏' })),
       }),
       async execute(_id, params, _signal, _onUpdate, ctx) {
+        callCount++
         const r = await shoot(cwd, { projectKind, route: params?.route, device: params?.device, fullPage: !!params?.fullPage }, env)
         const vision = Array.isArray(ctx?.model?.input) ? ctx.model.input.includes('image') : true
-        const content = [{ type: 'text', text: r.text + (r.image && !vision ? '\n（当前模型不能看图，请根据上面的文字摘要判断）' : '') }]
+        const budgetHint = callCount > 4 ? `\n（提示：本轮已执行 ${callCount} 次截图自查，请收敛修改并用 verify_app 一次性收口，避免重复截图消耗额度。）` : ''
+        const content = [{ type: 'text', text: r.text + (r.image && !vision ? '\n（当前模型不能看图，请根据上面的文字摘要判断）' : '') + budgetHint }]
         if (r.image && vision) content.push({ type: 'image', data: r.image, mimeType: r.mimeType })
         return {
           content,

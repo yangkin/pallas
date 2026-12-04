@@ -169,6 +169,7 @@ public class TaskExecutor {
             tokens.revoke(task.id());
             signals.remove(task.id());
             try { Files.deleteIfExists(props.runtimePath().resolve("draft-previews").resolve(task.id() + ".meta")); } catch (Exception ignored) {}
+            if (ctx.cleanupOnExit) cleanup(ctx);
             MDCish.clear();
         }
     }
@@ -352,7 +353,7 @@ public class TaskExecutor {
             savedVersion = snapshotInterrupted(ctx, t);
             tasks.saveCheckpoint(new TaskRepository.Checkpoint(t.id(), ctx.workspace.toString(),
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, ctx.draftApplied));
-        } else cleanup(ctx);
+        } else ctx.cleanupOnExit = true;
         boolean won = tasks.finish(t.id(), "CANCELLED", "已停止", currentProgress(t.id()), null, null, savedVersion, null);
         if (!won) return;
         taskService.afterTerminal(t, "CANCELLED", null, null);
@@ -373,7 +374,7 @@ public class TaskExecutor {
         if (keep) {
             tasks.saveCheckpoint(new TaskRepository.Checkpoint(t.id(), ctx.workspace.toString(),
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, ctx.draftApplied));
-        } else cleanup(ctx);
+        } else ctx.cleanupOnExit = true;
         // 先原子落终态，再执行 afterTerminal（以便排队消息 drainNext 能看到 current.terminal() == true 并可靠派发）
         boolean won = tasks.finish(t.id(), "FAILED", "失败", currentProgress(t.id()), code, message, null, null);
         if (!won) return;
@@ -386,14 +387,14 @@ public class TaskExecutor {
     private void succeed(TaskContext ctx, String versionId, JsonNode result) {
         boolean won = tasks.finish(ctx.id(), "SUCCEEDED", "已完成", 100, null, null, versionId, result);
         if (!won) {
-            cleanup(ctx);
+            ctx.cleanupOnExit = true;
             return;
         }
         taskService.afterTerminal(ctx.task, "SUCCEEDED", null, null);
         recordTaskMetric(ctx.task, "SUCCEEDED", null);
         events.emit(ctx.id(), "status", Map.of("status", "SUCCEEDED", "phaseLabel", "已完成", "progress", 100));
         events.emit(ctx.id(), "finished", taskService.finishedPayload("SUCCEEDED", versionId, null, null));
-        cleanup(ctx);
+        ctx.cleanupOnExit = true;
     }
 
     private void recordTaskMetric(TaskRow t, String status, String code) {

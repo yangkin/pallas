@@ -30,6 +30,8 @@ class TaskContext {
     /** 对话修改先保存的手动修改版本号（0 = 没有） */
     int manualVersionNumber;
     boolean ownsDirs = true;
+    /** 延迟到 finally（runner / 沙箱 Pod 关闭退出后）再删除工作区，避免 NFS .git/objects/pack 句柄未释放导致清理失败 */
+    boolean cleanupOnExit;
     int turns;
     /** 当前已发出的单调递增进度（0..100）与阶段文案，保证不倒退且与待办同步 */
     volatile int lastProgress = 5;

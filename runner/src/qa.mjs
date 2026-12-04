@@ -16,7 +16,7 @@ import { createBrowserTestExtension } from './browser-test.mjs'
 import { createEndpointTestExtension } from './endpoint-test.mjs'
 import { createCodeIntelExtension, generateArchitectureSummary } from './code-intel.mjs'
 import { createScreenshotExtension, toolSummary } from './steps.mjs'
-import { contextWindowOverride, modelDefFromEnv, writeModelsJson } from './agent.mjs'
+import { contextWindowOverride, modelDefFromEnv, resolveEffectiveContextWindow, writeModelsJson } from './agent.mjs'
 import { emitEvent, log, RunnerError } from './util.mjs'
 
 const QA_SYSTEM_PROMPT = `你是 Pallas 的**独立对抗式 QA 验收工程师（Independent QA Subagent）**。
@@ -113,7 +113,8 @@ export async function runQaReview(cmd, { cwd, env = process.env }) {
   await modelRuntime.setRuntimeApiKey(provider, token)
   let model = modelRuntime.getModel(provider, modelId)
   if (!model) throw new RunnerError('BAD_REQUEST', `QA 子智能体找不到模型 ${provider}/${modelId}`)
-  const wantContext = Number(cmd.model?.contextWindow || env.ZHIYE_MODEL_CONTEXT_WINDOW || 0)
+  const explicitContext = Number(cmd.model?.contextWindow || env.ZHIYE_MODEL_CONTEXT_WINDOW || 0)
+  const wantContext = resolveEffectiveContextWindow(model.contextWindow, explicitContext)
   if (wantContext > 0 && wantContext !== model.contextWindow) {
     writeModelsJson(qaDir, provider, gateway, contextWindowOverride(model, wantContext))
     modelRuntime = await createRuntime()

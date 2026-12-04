@@ -60,11 +60,13 @@ public class HttpRunnerSession implements RunnerSession {
     private final AtomicInteger commandSeq = new AtomicInteger();
     private final AtomicLong lastSeq = new AtomicLong(0);
     /** 首次建连前允许的事件起点；为 0 表示从头回放 */
+    private volatile boolean closing;
     private volatile boolean closed;
     private volatile boolean dead;
     private volatile String deathReason;
     private volatile InputStream sseBody;
-    private final Thread sseThread;
+    private final java.util.concurrent.atomic.AtomicBoolean sseStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile Thread sseThread;
 
     public HttpRunnerSession(String baseUrl, Map<String, String> extraHeaders, String token,
                              HttpRunnerBackend backend, Consumer<JsonNode> onEvent, PrintWriter logWriter) {
@@ -81,14 +83,19 @@ public class HttpRunnerSession implements RunnerSession {
         this.backend = backend;
         this.onEvent = onEvent;
         this.logWriter = logWriter;
-        this.sseThread = Threads.start("runner-sse", this::streamLoop);
+    }
+
+    private void ensureStreamStarted() {
+        if (!closed && !closing && sseStarted.compareAndSet(false, true)) {
+            this.sseThread = Threads.start("runner-sse", this::streamLoop);
+        }
     }
 
     private static String trimSlash(String s) { return s.endsWith("/") ? s.substring(0, s.length() - 1) : s; }
 
     // ---------------- 就绪与连接 ----------------
 
-    /** 等 runner 的 /v1/healthz 可用（沙箱启动、本地进程启动后调用）。 */
+    /** 等 runner 的 /v1/healthz 可用后再拉起 SSE 事件流，避免启动初期连续报 ConnectException(null) 刷屏。 */
     public void waitReady(Duration timeout) throws RunnerException.Died, InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         IOException last = null;
@@ -99,6 +106,7 @@ public class HttpRunnerSession implements RunnerSession {
                         HttpResponse.BodyHandlers.ofString());
                 if (res.statusCode() == 200) {
                     logLine("[java] runner 已就绪");
+                    ensureStreamStarted();
                     return;
                 }
                 last = new IOException("healthz 返回 " + res.statusCode());
@@ -107,7 +115,13 @@ public class HttpRunnerSession implements RunnerSession {
             }
             Thread.sleep(100);
         }
-        throw new RunnerException.Died("等待 runner 就绪超时" + (last == null ? "" : "：" + last.getMessage()));
+        throw new RunnerException.Died("等待 runner 就绪超时" + (last == null ? "" : "：" + formatIoError(last)));
+    }
+
+    private static String formatIoError(IOException e) {
+        if (e == null) return "unknown";
+        String m = e.getMessage();
+        return (m != null && !m.isBlank()) ? m : e.getClass().getSimpleName();
     }
 
     private HttpRequest.Builder request(String path, String bearer) {
@@ -143,11 +157,12 @@ public class HttpRunnerSession implements RunnerSession {
                 if (!closed) fail("连接被中断");
                 return;
             } catch (IOException e) {
-                if (closed) return;
+                if (closed || closing) return;
                 failures++;
-                logLine("[java] 事件流断开（" + e.getMessage() + "），尝试续传");
+                String reason = formatIoError(e);
+                logLine("[java] 事件流断开（" + reason + "），尝试续传");
                 if (failures > 20 || !backend.alive()) {
-                    fail("事件流无法恢复：" + e.getMessage());
+                    fail("事件流无法恢复：" + reason);
                     return;
                 }
                 try { Thread.sleep(Math.min(1000, 100L * failures)); } catch (InterruptedException ie) { return; }
@@ -204,7 +219,9 @@ public class HttpRunnerSession implements RunnerSession {
                 String cid = n.path("id").asText();
                 CompletableFuture<JsonNode> f = pending.remove(cid);
                 if (f != null) f.complete(n);
-                else logLine("[java] 收到无法匹配的回复：" + cid);
+                else if (!closing && !"shutdown".equals(cid) && !cid.startsWith("abort") && !cid.startsWith("steer") && !cid.startsWith("confirm")) {
+                    logLine("[java] 收到无法匹配的回复：" + cid);
+                }
             }
             case "event" -> {
                 try { onEvent.accept(n.path("event")); } catch (Exception e) { log.warn("处理 runner 事件失败", e); }
@@ -224,6 +241,7 @@ public class HttpRunnerSession implements RunnerSession {
     @Override
     public JsonNode call(String cmd, ObjectNode args, Duration timeout) throws RunnerException, InterruptedException {
         if (dead) throw new RunnerException.Died(deathReason);
+        ensureStreamStarted();
         String id = "c" + commandSeq.incrementAndGet();
         ObjectNode body = Json.obj();
         body.put("id", id);
@@ -314,6 +332,7 @@ public class HttpRunnerSession implements RunnerSession {
     @Override
     public void close() {
         if (closed) return;
+        closing = true;
         if (!dead && backend.alive()) {
             ObjectNode body = Json.obj();
             body.put("id", "shutdown");

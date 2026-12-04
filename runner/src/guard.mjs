@@ -88,15 +88,33 @@ export function checkReadPath(cwd, raw, { agentDir } = {}) {
 
 // ---------------- bash ----------------
 
-/** 粗略的 shell 分词：按 ; && || | & 换行 $( ` 分段，每段再按空白拆词（处理引号）。 */
+/** 粗略的 shell 分词：按 ; && || | & 换行 $( ` 分段，每段再按空白拆词（处理引号并跳过 heredoc 正文，避免误杀 Python open() / TS 泛型 / Markdown 文本）。 */
 export function splitCommands(cmd) {
   const segments = []
   let cur = []
   let word = ''
   let hasWord = false
   let quote = null
+  const pendingHeredocs = []
   const pushWord = () => { if (hasWord) cur.push(word); word = ''; hasWord = false }
   const pushSeg = (sep) => { pushWord(); if (cur.length) segments.push({ words: cur, sep }); cur = [] }
+  const skipPendingHeredocs = (pos) => {
+    // pos 当前指向 '\n'，逐个吞掉本行声明的 heredoc 内容直到对应结束标记行
+    let p = pos + 1
+    while (pendingHeredocs.length && p < cmd.length) {
+      const { delim, stripTabs } = pendingHeredocs.shift()
+      while (p < cmd.length) {
+        let nl = cmd.indexOf('\n', p)
+        if (nl === -1) nl = cmd.length
+        let line = cmd.slice(p, nl)
+        if (line.endsWith('\r')) line = line.slice(0, -1)
+        const cmp = stripTabs ? line.replace(/^\t+/, '') : line
+        p = nl < cmd.length ? nl + 1 : cmd.length
+        if (cmp === delim) break
+      }
+    }
+    return p - 1
+  }
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i]
     if (quote) {
@@ -108,8 +126,18 @@ export function splitCommands(cmd) {
     }
     if (c === "'" || c === '"') { quote = c; hasWord = true; continue }
     if (c === '\\' && i + 1 < cmd.length) { word += cmd[++i]; hasWord = true; continue }
-    if (c === '#' && !hasWord && (i === 0 || /\s/.test(cmd[i - 1]))) { while (i < cmd.length && cmd[i] !== '\n') i++; pushSeg('\n'); continue }
-    if (c === '\n' || c === ';') { pushSeg(c); continue }
+    if (c === '#' && !hasWord && (i === 0 || /\s/.test(cmd[i - 1]))) {
+      while (i < cmd.length && cmd[i] !== '\n') i++
+      pushSeg('\n')
+      if (i < cmd.length && cmd[i] === '\n' && pendingHeredocs.length) i = skipPendingHeredocs(i)
+      continue
+    }
+    if (c === '\n') {
+      pushSeg('\n')
+      if (pendingHeredocs.length) i = skipPendingHeredocs(i)
+      continue
+    }
+    if (c === ';') { pushSeg(c); continue }
     if (c === '&') {
       if (cmd[i + 1] === '&') { pushSeg('&&'); i++; continue }
       if (cmd[i - 1] === '>' || cmd[i + 1] === '>') { word += c; hasWord = true; continue } // 2>&1, &>
@@ -118,6 +146,36 @@ export function splitCommands(cmd) {
     if (c === '|') { if (cmd[i + 1] === '|') i++; pushSeg('|'); continue }
     if (c === '$' && cmd[i + 1] === '(') { pushSeg('$('); i++; continue }
     if (c === '`' || c === '(' || c === ')' || c === '{' && !hasWord || c === '}' && !hasWord) { pushSeg(c); continue }
+    if (c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
+      // Heredoc：<<EOF / <<'EOF' / <<"EOF" / <<-EOF
+      pushWord()
+      let op = '<<'
+      i += 2
+      let stripTabs = false
+      if (cmd[i] === '-') { op = '<<-'; stripTabs = true; i++ }
+      while (i < cmd.length && (cmd[i] === ' ' || cmd[i] === '\t')) i++
+      let delim = ''
+      let dq = null
+      while (i < cmd.length) {
+        const ch = cmd[i]
+        if (dq) {
+          if (ch === dq) { dq = null; i++; continue }
+          if (ch === '\\' && dq === '"' && i + 1 < cmd.length) { delim += cmd[i + 1]; i += 2; continue }
+          delim += ch; i++; continue
+        }
+        if (ch === "'" || ch === '"') { dq = ch; i++; continue }
+        if (ch === '\\' && i + 1 < cmd.length) { delim += cmd[i + 1]; i += 2; continue }
+        if (/[\s;|&<>()\n]/.test(ch)) break
+        delim += ch; i++
+      }
+      cur.push(op)
+      if (delim) {
+        cur.push(delim)
+        pendingHeredocs.push({ delim, stripTabs })
+      }
+      i-- // 外层 for 会再 ++
+      continue
+    }
     if (c === '>' || c === '<') {
       let op = c
       if (hasWord && /^(\d+|&)$/.test(word)) { op = word + c; word = ''; hasWord = false } else pushWord()
@@ -139,7 +197,8 @@ const CARGO_ALLOWED = new Set(['check', 'build', 'test', 'clippy', 'fmt', 'versi
 const DENO_ALLOWED = new Set(['check', 'test', 'fmt', 'lint', 'eval', 'version', '-V', '--version'])
 const PRIV_CMDS = new Set(['sudo', 'su', 'doas', 'chown', 'chroot', 'launchctl', 'systemctl', 'osascript', 'open'])
 const SERVER_CMDS = new Set(['serve', 'http-server', 'live-server', 'nodemon', 'pm2', 'forever', 'nohup', 'screen', 'tmux', 'webpack-dev-server', 'next', 'nuxt'])
-const GIT_READONLY = new Set(['status', 'diff', 'log', 'show', 'ls-files', 'grep', 'blame', 'rev-parse', 'branch', 'describe', 'shortlog', 'cat-file', 'ls-tree'])
+const GIT_READONLY = new Set(['status', 'diff', 'log', 'show', 'ls-files', 'grep', 'blame', 'rev-parse', 'rev-list', 'check-ignore', 'branch', 'describe', 'shortlog', 'cat-file', 'ls-tree'])
+const FORBIDDEN_HOST_PATHS = /(?:^|[\s'"`=(:,])(\/opt\/zhiye(?:\/|\b)|\/var\/lib\/zhiye(?:\/|\b)|\/etc\/(?:passwd|shadow|hosts)\b|\/proc\/1\/environ\b)/
 const NPM_ALLOWED = new Set(['run', 'run-script', 'test', 't', 'ls', 'list', 'view', 'version', '-v', '--version', 'help', 'config', 'pkg', 'explain', 'why', 'outdated', 'prefix', 'root', 'bin'])
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview', 'watch'])
 const WRAPPERS = new Set(['env', 'time', 'command', 'exec', 'xargs', 'nice', 'timeout', 'stdbuf', 'builtin'])
@@ -319,7 +378,10 @@ function dropRedirects(words) {
 /** 检查一条 bash 命令，返回原因或 null。 */
 export function checkBash(cwd, command, opts = {}) {
   if (typeof command !== 'string' || !command.trim()) return '命令为空'
-  if (/\bsudo\b/.test(command)) return '不允许使用 sudo'
+  const hostPathHit = FORBIDDEN_HOST_PATHS.exec(command)
+  if (hostPathHit && !isAllowedReadTarget(cwd, hostPathHit[1], opts)) {
+    return `不允许访问沙箱或宿主机内部路径：${hostPathHit[1]}（请仅访问当前工作区内的文件与已预装依赖）`
+  }
   const segments = splitCommands(command)
   for (let si = 0; si < segments.length; si++) {
     const seg = segments[si]
@@ -347,8 +409,10 @@ export function checkBash(cwd, command, opts = {}) {
     }
     if (SERVER_CMDS.has(name)) return `不允许启动长期运行的服务：${name}`
     if (name === 'git') {
-      const gsub = args.filter((a) => !a.startsWith('-'))[0]
-      if (!gsub || !GIT_READONLY.has(gsub)) return `不允许执行 git ${gsub ?? ''}：版本由 Pallas 管理，只能用只读的 git 命令（status/diff/log/show）`.replace(/\s+：/, '：')
+      const nonFlags = args.filter((a) => !a.startsWith('-'))
+      const gsub = nonFlags[0]
+      const stashReadonly = gsub === 'stash' && (nonFlags[1] === 'list' || nonFlags[1] === 'show')
+      if (!gsub || (!GIT_READONLY.has(gsub) && !stashReadonly)) return `不允许执行 git ${gsub ?? ''}：版本由 Pallas 管理，只能用只读的 git 命令（status/diff/log/show）`.replace(/\s+：/, '：')
       if (gsub === 'branch' && args.some((a) => a !== 'branch' && !a.startsWith('--list') && a !== '-a' && a !== '-v' && a !== '--show-current')) return '不允许修改 git 分支'
     }
     if (name === 'npm') {
@@ -405,7 +469,7 @@ export function checkBash(cwd, command, opts = {}) {
     }
     if (name === 'cd') {
       const t = args[0]
-      if (t && t !== '.' && !isInside(path.resolve(cwd), resolveToolPath(cwd, t))) return `不允许进入工作区以外的目录：${t}`
+      if (t && t !== '.' && !isAllowedReadTarget(cwd, t, opts)) return `不允许进入工作区以外的目录：${t}`
       if (!t) return '不允许进入工作区以外的目录：~'
     }
     const rSearch = checkSearchAndWalkPaths(cwd, name, args, opts)

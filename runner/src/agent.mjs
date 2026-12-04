@@ -22,10 +22,22 @@ import { createBoundedBashTool } from './safe-bash.mjs'
 export { toolSummary }
 import { emitEvent, log, RunnerError, classifyError } from './util.mjs'
 
+/** 默认上下文窗口上限（220k）：防止 1M 窗口迟迟不压缩导致单任务烧光周配额；可通过 ZHIYE_MODEL_CONTEXT_WINDOW 显式覆盖 */
+export const DEFAULT_MAX_CONTEXT_WINDOW = 220_000
+
+/** 计算生效上下文窗口：优先显式配置，否则把超大模型窗口自动钳制到 220k，小窗口模型保持原值 */
+export function resolveEffectiveContextWindow(modelContextWindow, explicitWindow = 0, cap = DEFAULT_MAX_CONTEXT_WINDOW) {
+  const exp = Number(explicitWindow || 0)
+  if (Number.isFinite(exp) && exp > 0) return exp
+  const base = Number(modelContextWindow || 0)
+  if (!Number.isFinite(base) || base <= 0) return cap
+  return Math.min(base, cap)
+}
+
 /**
  * 根据项目形态与环境上下文动态裁剪暴露给会话的工具清单，避免给静态页/技能包/无数据源项目塞入无关工具。
  */
-export function selectToolsForSession({ projectKind = 'template', agentDir = '' } = {}) {
+export function selectToolsForSession({ projectKind = 'template', agentDir = '', env = process.env } = {}) {
   const isSkill = projectKind === 'skill'
   const isScript = projectKind === 'script'
   const isStatic = projectKind === 'static'
@@ -37,7 +49,9 @@ export function selectToolsForSession({ projectKind = 'template', agentDir = '' 
   const enableSymbols = !isSkill && !isScript && !isStatic
   const withBrowser = ['template', 'vue', 'static', 'vite', 'service'].includes(projectKind)
   const withShot = ['template', 'vue', 'static', 'vite', 'service'].includes(projectKind)
-  const withPkg = ['template', 'vue', 'vite', 'service'].includes(projectKind)
+  // 网络隔离的离线沙箱（ZHIYE_ALLOW_NET=0）默认不暴露 install_package，避免反复 90s 超时卡死
+  const sandboxOffline = env?.ZHIYE_ALLOW_NET === '0'
+  const withPkg = !sandboxOffline && ['template', 'vue', 'vite', 'service'].includes(projectKind)
   const tools = [
     'read', 'write', 'edit', 'multi_edit', 'bash', 'todo_write', 'find_files', 'grep_files',
     ...(enableTypecheck ? ['typecheck_diagnostics'] : []),
@@ -153,9 +167,10 @@ export class Agent {
     await modelRuntime.setRuntimeApiKey(provider, token)
     let model = modelRuntime.getModel(provider, modelId)
     if (!model) throw new RunnerError('BAD_REQUEST', `找不到模型 ${provider}/${modelId}`)
-    // 部署侧可以压低上下文窗口（ZHIYE_MODEL_CONTEXT_WINDOW / init 命令里的 model.contextWindow），
-    // 例如把 1M 的内置窗口收到 256k，让 Pi 更早压缩、单次请求更省
-    const wantContext = Number(cmd.model?.contextWindow || env.ZHIYE_MODEL_CONTEXT_WINDOW || 0)
+    // 默认将超大上下文窗口（如 1M）自动压缩到 220k，让 Pi 更早触发上下文压缩控制单任务 Token 消耗；
+    // 仍支持通过 ZHIYE_MODEL_CONTEXT_WINDOW 或 init 命令里的 model.contextWindow 显式覆盖
+    const explicitContext = Number(cmd.model?.contextWindow || env.ZHIYE_MODEL_CONTEXT_WINDOW || 0)
+    const wantContext = resolveEffectiveContextWindow(model.contextWindow, explicitContext)
     if (wantContext > 0 && wantContext !== model.contextWindow) {
       writeModelsJson(agentDir, provider, gateway, contextWindowOverride(model, wantContext))
       modelRuntime = await createRuntime()
@@ -173,7 +188,7 @@ export class Agent {
       cacheWarming: 'off',
       quietStartup: true,
     })
-    const { tools: activeTools, flags } = selectToolsForSession({ projectKind: this.projectKind, agentDir })
+    const { tools: activeTools, flags } = selectToolsForSession({ projectKind: this.projectKind, agentDir, env })
     const { isService, hasMcp, hasBitable, hasSources, enableTypecheck, enableSymbols, withBrowser, withShot, withPkg } = flags
     const needCodeIntel = enableTypecheck || enableSymbols || hasSources
     const extensionFactories = [
