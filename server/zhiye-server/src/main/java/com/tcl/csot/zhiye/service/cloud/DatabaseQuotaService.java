@@ -45,10 +45,19 @@ public class DatabaseQuotaService {
     @Autowired(required = false)
     private ServiceDatabaseService serviceDb;
 
+    @Autowired(required = false)
+    private org.springframework.core.env.Environment springEnv;
+
     public DatabaseQuotaService(JdbcClient jdbc, ZhiyeProperties props, AppRepository apps) {
         this.jdbc = jdbc;
         this.props = props;
         this.apps = apps;
+    }
+
+    private boolean isSiteOnlyProcess() {
+        if (springEnv == null) return false;
+        List<String> profiles = Arrays.asList(springEnv.getActiveProfiles());
+        return profiles.contains("site") && !profiles.contains("api");
     }
 
     private record CachedLong(long value, long atMs) {}
@@ -308,6 +317,7 @@ public class DatabaseQuotaService {
             fixedDelayString = "${zhiye.database-quota.scan-interval-ms:120000}"
     )
     public void scheduledScan() {
+        if (isSiteOnlyProcess()) return;
         try {
             scanAllSchemas();
         } catch (Exception e) {

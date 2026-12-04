@@ -10,8 +10,12 @@ import com.tcl.csot.zhiye.service.runtime.ServiceCrypto;
 import com.tcl.csot.zhiye.util.Db;
 import com.tcl.csot.zhiye.util.Ids;
 import com.tcl.csot.zhiye.util.Json;
+import com.tcl.csot.zhiye.util.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -21,11 +25,11 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -54,6 +58,11 @@ public class AutomationTriggerService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private FunctionService functions;
+    @Autowired(required = false)
+    private Environment springEnv;
+    @Value("${zhiye.triggers.timezone:Asia/Shanghai}")
+    private String cronTimezone = "Asia/Shanghai";
+    private volatile Boolean siteOnlyOverride;
     private final ConcurrentHashMap<String, Long> lastCronMinute = new ConcurrentHashMap<>();
 
     public AutomationTriggerService(JdbcClient jdbc, AppRepository apps, ServiceCrypto crypto,
@@ -62,6 +71,29 @@ public class AutomationTriggerService {
         this.apps = apps;
         this.crypto = crypto;
         this.connectors = connectors;
+    }
+
+    boolean isSiteOnlyProcess() {
+        Boolean ov = siteOnlyOverride;
+        if (ov != null) return ov;
+        if (springEnv == null) return false;
+        List<String> profiles = Arrays.asList(springEnv.getActiveProfiles());
+        return profiles.contains("site") && !profiles.contains("api");
+    }
+
+    void setSiteOnlyOverrideForTest(Boolean override) {
+        this.siteOnlyOverride = override;
+    }
+
+    ZoneId cronZone() {
+        String tz = cronTimezone == null ? "" : cronTimezone.trim();
+        if (tz.isEmpty()) return ZoneId.of("Asia/Shanghai");
+        try {
+            return ZoneId.of(tz);
+        } catch (DateTimeException e) {
+            log.warn("无效的触发器时区配置 {}，回退到 Asia/Shanghai", tz);
+            return ZoneId.of("Asia/Shanghai");
+        }
     }
 
     // ==================== CRUD ====================
@@ -145,6 +177,7 @@ public class AutomationTriggerService {
     public void delete(String ws, String appId, String triggerId) {
         requireApp(ws, appId);
         jdbc.sql("delete from app_trigger where id = ? and app_id = ?").params(triggerId, appId).update();
+        lastCronMinute.remove(triggerId);
     }
 
     // ==================== 1. 手动测试执行 ====================
@@ -160,7 +193,7 @@ public class AutomationTriggerService {
 
     public Map<String, Object> handleWebhookTrigger(String triggerId, String tokenHeader, String sigHeader,
                                                     String rawBody, JsonNode payload) {
-        TriggerRow t = findById(triggerId).orElseThrow(() -> ApiException.notFound("自动化触发器"));
+        TriggerRow t = findActiveById(triggerId).orElseThrow(() -> ApiException.notFound("自动化触发器"));
         if (!"webhook".equals(t.kind())) throw ApiException.validation("该触发器不是 Webhook 类型");
         if (!t.enabled()) throw ApiException.conflict("TRIGGER_DISABLED", "该触发器已禁用");
         if (t.webhookSecretEnc() == null || t.webhookSecretEnc().isBlank()) {
@@ -186,8 +219,16 @@ public class AutomationTriggerService {
         if (appId == null || table == null) return;
         List<TriggerRow> matching;
         try {
-            matching = jdbc.sql("select * from app_trigger where app_id = ? and kind = ? and enabled = true and lower(table_name) = lower(?)")
-                    .params(appId, eventKind, table).query((rs, i) -> mapRow(rs)).list();
+            matching = jdbc.sql("""
+                    select t.*
+                      from app_trigger t
+                      join app a on a.id = t.app_id
+                     where t.app_id = ?
+                       and t.kind = ?
+                       and t.enabled = true
+                       and lower(t.table_name) = lower(?)
+                       and a.deleted_at is null
+                    """).params(appId, eventKind, table).query((rs, i) -> mapRow(rs)).list();
         } catch (Exception e) {
             return;
         }
@@ -195,7 +236,7 @@ public class AutomationTriggerService {
         Map<String, Object> evtPayload = Map.of("event", eventKind, "table", table, "row", row == null ? Map.of() : row);
         JsonNode payloadNode = Json.read(Json.write(evtPayload));
         for (TriggerRow t : matching) {
-            CompletableFuture.runAsync(() -> {
+            Threads.start("trigger-db-" + t.id(), () -> {
                 try {
                     executeTrigger(t, eventKind + ":" + table, payloadNode);
                 } catch (Exception ex) {
@@ -207,29 +248,83 @@ public class AutomationTriggerService {
 
     // ==================== 4. Cron 定时调度器 ====================
 
-    @Scheduled(fixedDelayString = "${zhiye.triggers.cron-poll-ms:30000}")
+    @Scheduled(fixedDelayString = "${zhiye.triggers.cron-poll-ms:15000}")
     public void pollCronTriggers() {
+        pollCronTriggersAt(ZonedDateTime.now(cronZone()));
+    }
+
+    /**
+     * 执行指定时间点的 Cron 触发器扫描：
+     * - 仅控制面 api 进程执行（site-only 进程直接跳过）
+     * - 过滤已软删除应用（app.deleted_at is null）
+     * - 通过 PostgreSQL 原子条件更新 last_cron_minute 抢占当前分钟执行权，保证多副本并发与重启后每分钟至多触发一次
+     */
+    int pollCronTriggersAt(ZonedDateTime now) {
+        if (isSiteOnlyProcess()) return 0;
         List<TriggerRow> crons;
         try {
-            crons = jdbc.sql("select * from app_trigger where kind = 'cron' and enabled = true")
-                    .query((rs, i) -> mapRow(rs)).list();
+            crons = jdbc.sql("""
+                    select t.*
+                      from app_trigger t
+                      join app a on a.id = t.app_id
+                     where t.kind = 'cron'
+                       and t.enabled = true
+                       and a.deleted_at is null
+                    """).query((rs, i) -> mapRow(rs)).list();
         } catch (Exception e) {
-            return;
+            log.warn("扫描 Cron 触发器失败: {}", e.getMessage());
+            return 0;
         }
-        ZonedDateTime now = ZonedDateTime.now(ZoneId.systemDefault());
-        long minuteKey = now.toEpochSecond() / 60L;
+        if (lastCronMinute.size() > crons.size() + 128) {
+            Set<String> activeIds = new HashSet<>(crons.size());
+            for (TriggerRow t : crons) activeIds.add(t.id());
+            lastCronMinute.keySet().retainAll(activeIds);
+        }
+        ZoneId zone = cronZone();
+        ZonedDateTime evalTime = now.withZoneSameInstant(zone);
+        long minuteKey = Math.floorDiv(evalTime.toEpochSecond(), 60L);
+        int dispatched = 0;
         for (TriggerRow t : crons) {
-            if (!cronMatches(t.cronExpr(), now)) continue;
-            Long prev = lastCronMinute.put(t.id(), minuteKey);
-            if (prev != null && prev == minuteKey) continue;
-            CompletableFuture.runAsync(() -> {
+            if (!cronMatches(t.cronExpr(), evalTime)) continue;
+            Long localPrev = lastCronMinute.get(t.id());
+            if (Objects.equals(localPrev, minuteKey)) continue;
+            boolean claimed;
+            try {
+                claimed = claimCronMinute(t.id(), minuteKey);
+            } catch (Exception e) {
+                log.warn("抢占 Cron 触发器水位失败 trigger={}: {}", t.id(), e.getMessage());
+                continue;
+            }
+            lastCronMinute.put(t.id(), minuteKey);
+            if (!claimed) continue;
+            dispatched++;
+            JsonNode payload = Json.read(Json.write(Map.of(
+                    "triggeredAt", evalTime.toInstant().toString(),
+                    "cron", t.cronExpr(),
+                    "timezone", zone.getId())));
+            Threads.start("trigger-cron-" + t.id(), () -> {
                 try {
-                    executeTrigger(t, "cron:" + t.cronExpr(), Json.read(Json.write(Map.of("triggeredAt", now.toInstant().toString(), "cron", t.cronExpr()))));
+                    executeTrigger(t, "cron:" + t.cronExpr(), payload);
                 } catch (Exception ex) {
                     log.warn("Cron 触发器执行失败 trigger={}: {}", t.id(), ex.getMessage());
                 }
             });
         }
+        return dispatched;
+    }
+
+    /** 跨副本原子抢占某触发器在指定 epoch 分钟内的唯一执行权。 */
+    boolean claimCronMinute(String triggerId, long minuteKey) {
+        int updated = jdbc.sql("""
+                update app_trigger
+                   set last_cron_minute = ?
+                 where id = ?
+                   and kind = 'cron'
+                   and enabled = true
+                   and (last_cron_minute is null or last_cron_minute < ?)
+                   and exists (select 1 from app a where a.id = app_trigger.app_id and a.deleted_at is null)
+                """).params(minuteKey, triggerId, minuteKey).update();
+        return updated == 1;
     }
 
     // ==================== 核心动作执行器 ====================
@@ -282,46 +377,126 @@ public class AutomationTriggerService {
     // ==================== Cron 解析 & 工具 ====================
 
     static void validateCron(String expr) {
+        if (expr == null || expr.isBlank()) {
+            throw ApiException.validation("Cron 表达式不能为空，必须为 5 段（分 时 日 月 周），例如 */5 * * * *");
+        }
         String[] p = expr.trim().split("\\s+");
-        if (p.length != 5) throw ApiException.validation("Cron 表达式必须为 5 段（分 时 日 月 周），例如 */5 * * * *");
+        if (p.length != 5) {
+            throw ApiException.validation("Cron 表达式必须为 5 段（分 时 日 月 周），例如 */5 * * * *");
+        }
+        validateField(p[0], 0, 59, "分钟");
+        validateField(p[1], 0, 23, "小时");
+        validateField(p[2], 1, 31, "日期");
+        validateField(p[3], 1, 12, "月份");
+        validateField(p[4], 0, 7, "星期");
+    }
+
+    private static void validateField(String spec, int min, int max, String label) {
+        if (spec == null || spec.isBlank() || spec.startsWith(",") || spec.endsWith(",")) {
+            throw ApiException.validation("Cron " + label + "字段格式无效：" + spec);
+        }
+        for (String raw : spec.split(",")) {
+            String part = raw.trim();
+            if (part.isEmpty()) throw ApiException.validation("Cron " + label + "字段包含空项：" + spec);
+            String base = part;
+            if (part.contains("/")) {
+                String[] sp = part.split("/", -1);
+                if (sp.length != 2 || sp[0].isEmpty() || sp[1].isEmpty()) {
+                    throw ApiException.validation("Cron " + label + "步长格式无效：" + part);
+                }
+                int step = parseFieldInt(sp[1], label, part);
+                if (step <= 0) {
+                    throw ApiException.validation("Cron " + label + "步长必须大于 0：" + part);
+                }
+                base = sp[0];
+            }
+            if ("*".equals(base)) continue;
+            if (base.contains("-")) {
+                String[] rng = base.split("-", -1);
+                if (rng.length != 2 || rng[0].isEmpty() || rng[1].isEmpty()) {
+                    throw ApiException.validation("Cron " + label + "范围格式无效：" + part);
+                }
+                int a = parseFieldInt(rng[0], label, part);
+                int b = parseFieldInt(rng[1], label, part);
+                if (a < min || b > max || a > b) {
+                    throw ApiException.validation("Cron " + label + "范围超出合法区间 [" + min + "," + max + "]：" + part);
+                }
+            } else {
+                int v = parseFieldInt(base, label, part);
+                if (v < min || v > max) {
+                    throw ApiException.validation("Cron " + label + "数值超出合法区间 [" + min + "," + max + "]：" + part);
+                }
+            }
+        }
+    }
+
+    private static int parseFieldInt(String s, String label, String rawPart) {
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            throw ApiException.validation("Cron " + label + "字段包含非法数字：" + rawPart);
+        }
     }
 
     static boolean cronMatches(String expr, ZonedDateTime dt) {
         if (expr == null || expr.isBlank()) return false;
         String[] p = expr.trim().split("\\s+");
         if (p.length != 5) return false;
-        return fieldMatch(p[0], dt.getMinute())
-                && fieldMatch(p[1], dt.getHour())
-                && fieldMatch(p[2], dt.getDayOfMonth())
-                && fieldMatch(p[3], dt.getMonthValue())
-                && fieldMatch(p[4], dt.getDayOfWeek().getValue() % 7);
+        return fieldMatch(p[0], dt.getMinute(), 0, 59, false)
+                && fieldMatch(p[1], dt.getHour(), 0, 23, false)
+                && fieldMatch(p[2], dt.getDayOfMonth(), 1, 31, false)
+                && fieldMatch(p[3], dt.getMonthValue(), 1, 12, false)
+                && fieldMatch(p[4], dt.getDayOfWeek().getValue() % 7, 0, 7, true);
     }
 
-    private static boolean fieldMatch(String spec, int value) {
+    private static boolean fieldMatch(String spec, int value, int min, int max, boolean isDayOfWeek) {
         if ("*".equals(spec)) return true;
-        for (String part : spec.split(",")) {
-            part = part.trim();
-            if (part.startsWith("*/")) {
-                try {
-                    int step = Integer.parseInt(part.substring(2));
-                    if (step > 0 && value % step == 0) return true;
-                } catch (NumberFormatException ignored) {}
-            } else if (part.contains("-")) {
-                String[] rng = part.split("-");
-                if (rng.length == 2) {
-                    try {
-                        int a = Integer.parseInt(rng[0]);
-                        int b = Integer.parseInt(rng[1]);
-                        if (value >= a && value <= b) return true;
-                    } catch (NumberFormatException ignored) {}
-                }
-            } else {
-                try {
-                    if (Integer.parseInt(part) == value) return true;
-                } catch (NumberFormatException ignored) {}
-            }
+        for (String raw : spec.split(",")) {
+            String part = raw.trim();
+            if (part.isEmpty()) continue;
+            if (partMatch(part, value, min, max)) return true;
+            if (isDayOfWeek && value == 0 && partMatch(part, 7, min, max)) return true;
         }
         return false;
+    }
+
+    private static boolean partMatch(String part, int value, int min, int max) {
+        String base = part;
+        int step = 1;
+        boolean hasStep = part.contains("/");
+        if (hasStep) {
+            String[] sp = part.split("/", -1);
+            if (sp.length != 2 || sp[0].isEmpty() || sp[1].isEmpty()) return false;
+            try {
+                step = Integer.parseInt(sp[1]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            if (step <= 0) return false;
+            base = sp[0];
+        }
+        if ("*".equals(base)) {
+            return !hasStep || (value - min) % step == 0;
+        }
+        if (base.contains("-")) {
+            String[] rng = base.split("-", -1);
+            if (rng.length != 2) return false;
+            try {
+                int a = Integer.parseInt(rng[0]);
+                int b = Integer.parseInt(rng[1]);
+                if (a < min || b > max || a > b) return false;
+                return value >= a && value <= b && (!hasStep || (value - a) % step == 0);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        try {
+            int a = Integer.parseInt(base);
+            if (a < min || a > max) return false;
+            return hasStep ? (value >= a && (value - a) % step == 0) : value == a;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static String interpolate(String tpl, String eventType, JsonNode payload) {
@@ -344,6 +519,16 @@ public class AutomationTriggerService {
 
     private Optional<TriggerRow> findById(String id) {
         return jdbc.sql("select * from app_trigger where id = ?").param(id).query((rs, i) -> mapRow(rs)).optional();
+    }
+
+    private Optional<TriggerRow> findActiveById(String id) {
+        return jdbc.sql("""
+                select t.*
+                  from app_trigger t
+                  join app a on a.id = t.app_id
+                 where t.id = ?
+                   and a.deleted_at is null
+                """).param(id).query((rs, i) -> mapRow(rs)).optional();
     }
 
     private AppRow requireApp(String ws, String appId) {

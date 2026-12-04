@@ -13,6 +13,8 @@ import com.tcl.csot.zhiye.util.Threads;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -397,8 +399,18 @@ public class LiveWorkspaceService {
         return null;
     }
 
+    @Autowired(required = false)
+    private Environment springEnv;
+
+    private boolean isSiteOnlyProcess() {
+        if (springEnv == null) return false;
+        List<String> profiles = Arrays.asList(springEnv.getActiveProfiles());
+        return profiles.contains("site") && !profiles.contains("api");
+    }
+
     @Scheduled(fixedDelay = 60_000)
     public void sleepIdleWorkspaces() {
+        if (isSiteOnlyProcess()) return;
         try {
             List<WorkspaceRow> rows = jdbc.sql("select * from app_live_workspace where status = 'running'")
                     .query(WorkspaceRow::map).list();
