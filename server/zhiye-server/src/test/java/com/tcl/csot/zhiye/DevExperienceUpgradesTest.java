@@ -101,14 +101,24 @@ class DevExperienceUpgradesTest extends IntegrationTest {
         assertThat(shotRes.status()).isEqualTo(200);
         assertThat(c.get("/api/tasks/" + taskId + "/shots/bad..id").status()).isEqualTo(404);
 
-        // 2. 方案 A 实时草稿预览：随机 token 鉴权、拦截敏感文件、移除后立即失效
-        Files.writeString(tempWs.resolve("index.html"), "<!doctype html><h1>实时预览测试</h1>", StandardCharsets.UTF_8);
-        Files.writeString(tempWs.resolve(".env"), "SECRET=123", StandardCharsets.UTF_8);
-        signals.registerDraftPreview(taskId, "tok_secret_preview", "static", tempWs);
+        // 2. 方案 A 实时草稿预览：随机 token 鉴权、CORS/CORP 头（支撑无 allow-same-origin 沙箱加载 Vite ES Module）、拦截敏感文件、移除后立即失效
+        Path viteDist = tempWs.resolve(".zhiye/dist-live");
+        Files.createDirectories(viteDist.resolve("assets"));
+        Files.writeString(viteDist.resolve("index.html"), "<!doctype html><script type=\"module\" crossorigin src=\"./assets/app.js\"></script><h1>Vite实时预览测试</h1>", StandardCharsets.UTF_8);
+        Files.writeString(viteDist.resolve("assets/app.js"), "console.log('ok');", StandardCharsets.UTF_8);
+        Files.writeString(viteDist.resolve(".env"), "SECRET=123", StandardCharsets.UTF_8);
+        signals.registerDraftPreview(taskId, "tok_secret_preview", "template", tempWs);
 
         Client.Res okHtml = c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/");
         assertThat(okHtml.status()).isEqualTo(200);
-        assertThat(okHtml.body()).contains("实时预览测试");
+        assertThat(okHtml.body()).contains("Vite实时预览测试");
+        assertThat(okHtml.raw().headers().firstValue("Access-Control-Allow-Origin")).contains("*");
+        assertThat(okHtml.raw().headers().firstValue("Cross-Origin-Resource-Policy")).contains("cross-origin");
+
+        Client.Res okJs = c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/assets/app.js");
+        assertThat(okJs.status()).isEqualTo(200);
+        assertThat(okJs.raw().headers().firstValue("Access-Control-Allow-Origin")).contains("*");
+        assertThat(okJs.raw().headers().firstValue("Cross-Origin-Resource-Policy")).contains("cross-origin");
 
         assertThat(c.get("/api/tasks/" + taskId + "/draft-preview/wrong_token/").status()).isEqualTo(404);
         assertThat(c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/.env").status()).isEqualTo(403);

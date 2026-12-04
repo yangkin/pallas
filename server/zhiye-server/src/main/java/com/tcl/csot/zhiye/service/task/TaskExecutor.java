@@ -168,6 +168,7 @@ public class TaskExecutor {
             }
             tokens.revoke(task.id());
             signals.remove(task.id());
+            try { Files.deleteIfExists(props.runtimePath().resolve("draft-previews").resolve(task.id() + ".meta")); } catch (Exception ignored) {}
             MDCish.clear();
         }
     }
@@ -569,6 +570,13 @@ public class TaskExecutor {
         if (!app.noPreview() && !app.isService() && ctx.workspace != null) {
             ctx.draftToken = UUID.randomUUID().toString().replace("-", "");
             signals.registerDraftPreview(ctx.id(), ctx.draftToken, app.projectKind(), ctx.workspace);
+            try {
+                Path metaDir = props.runtimePath().resolve("draft-previews");
+                Files.createDirectories(metaDir);
+                Files.writeString(metaDir.resolve(ctx.id() + ".meta"),
+                        ctx.draftToken + "\n" + app.projectKind() + "\n" + ctx.workspace.toAbsolutePath() + "\n",
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Exception ignored) {}
         }
         // 之前的任务已经保存过手动修改（重试 / 继续）：不再写回草稿
         if (input.has("manualVersionId")) { ctx.draftApplied = true; ctx.manualVersionNumber = input.path("manualVersionNumber").asInt(0); }

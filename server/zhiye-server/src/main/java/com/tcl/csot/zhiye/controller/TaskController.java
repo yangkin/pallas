@@ -116,7 +116,7 @@ public class TaskController {
     @GetMapping(value = {"/{id}/draft-preview/{token}", "/{id}/draft-preview/{token}/", "/{id}/draft-preview/{token}/**"})
     public ResponseEntity<byte[]> draftPreview(@PathVariable String id, @PathVariable String token,
                                                jakarta.servlet.http.HttpServletRequest req) throws Exception {
-        TaskSignals.DraftPreview dp = signals.draftPreview(id, token);
+        TaskSignals.DraftPreview dp = resolveDraftPreview(id, token);
         if (dp == null || !Files.isDirectory(dp.workspace())) {
             return ResponseEntity.notFound().build();
         }
@@ -126,6 +126,7 @@ public class TaskController {
             String qs = req.getQueryString();
             return ResponseEntity.status(302)
                     .header("Location", base + "/" + (qs != null && !qs.isBlank() ? "?" + qs : ""))
+                    .header("Access-Control-Allow-Origin", "*")
                     .build();
         }
         String rel = uri.length() > base.length() + 1 ? uri.substring(base.length() + 1) : "";
@@ -153,7 +154,31 @@ public class TaskController {
                 .contentType(MediaType.parseMediaType(draftMime(rel)))
                 .header("Cache-Control", "no-store")
                 .header("X-Content-Type-Options", "nosniff")
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cross-Origin-Resource-Policy", "cross-origin")
                 .body(body);
+    }
+
+    /** 兼容多副本 API：优先查本机内存，未命中时通过共享 PVC 的 draft-previews/{taskId}.meta 与数据库任务非终态校验 */
+    private TaskSignals.DraftPreview resolveDraftPreview(String id, String token) {
+        TaskSignals.DraftPreview local = signals.draftPreview(id, token);
+        if (local != null) return local;
+        if (id == null || token == null || token.isBlank() || !id.matches("^[A-Za-z0-9_-]{1,64}$")) return null;
+        TaskRow row = taskRepo.findById(id).orElse(null);
+        if (row == null || row.terminal()) return null;
+        Path meta = props.runtimePath().resolve("draft-previews").resolve(id + ".meta");
+        if (!Files.isRegularFile(meta)) return null;
+        try {
+            List<String> lines = Files.readAllLines(meta, java.nio.charset.StandardCharsets.UTF_8);
+            if (lines.size() < 3) return null;
+            byte[] expected = lines.get(0).trim().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] actual = token.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (!java.security.MessageDigest.isEqual(expected, actual)) return null;
+            Path ws = Path.of(lines.get(2).trim());
+            return new TaskSignals.DraftPreview(lines.get(0).trim(), lines.get(1).trim(), ws);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static Path resolveDraftPreviewRoot(TaskSignals.DraftPreview dp) {
