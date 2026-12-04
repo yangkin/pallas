@@ -41,8 +41,6 @@ class TaskContext {
     volatile String projectKind;
     volatile String draftToken;
     volatile int draftPreviewRev;
-    final java.util.concurrent.atomic.AtomicBoolean liveBuildRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
-    volatile boolean liveBuildQueued;
     volatile long lastDraftEmitMs;
     /** 编码代理刚调过 verify_app 且通过、之后未再修改文件，服务端可直接复用该次校验结果避免重复构建 */
     volatile boolean freshVerifyOk;

@@ -32,7 +32,10 @@ const HANDLERS = {
     currentPrompt = agent.prompt(c)
     try { return await currentPrompt } finally { currentPrompt = null }
   },
-  verify: (c) => verify(cwd, c),
+  verify: (c) => {
+    agent.cancelLivePreview()
+    return verify(cwd, c)
+  },
   qa_review: (c) => runQaReview(c, { cwd }),
   arch_summary: (c) => ({ markdown: generateArchitectureSummary(cwd, c?.projectKind || 'template') }),
   visual: (c) => {

@@ -18,6 +18,7 @@ import { createCodeIntelExtension, hasSourceInspectSnapshot } from './code-intel
 import { createPackageInstallExtension } from './package-installer.mjs'
 import { createBitableInspectExtension, createMcpBridgeExtension, hasBitableConnectors, readMcpCatalog } from './mcp-bridge.mjs'
 import { createBoundedBashTool } from './safe-bash.mjs'
+import { LiveDraftBuilder } from './live-preview.mjs'
 
 export { toolSummary }
 import { emitEvent, log, RunnerError, classifyError } from './util.mjs'
@@ -137,6 +138,7 @@ export class Agent {
     this.running = null
     this.abortRequested = false
     this.confirmWaiters = new Map()
+    this.livePreview = null
   }
 
   async init(cmd, { cwd, env = process.env }) {
@@ -149,6 +151,7 @@ export class Agent {
     this.maxTurns = Number(cmd.maxTurns) > 0 ? Number(cmd.maxTurns) : 60
     this.cwd = cwd
     this.thinking = new ThinkingStream({ cwd, emit: emitEvent })
+    this.livePreview = new LiveDraftBuilder({ cwd, projectKind: this.projectKind, env, emit: emitEvent })
     const gateway = env.ZHIYE_GATEWAY_URL
     const token = env.ZHIYE_TASK_TOKEN
     if (!gateway) throw new RunnerError('BAD_REQUEST', '缺少环境变量 ZHIYE_GATEWAY_URL')
@@ -299,6 +302,7 @@ export class Agent {
         this.thinking.end() // 中途出错或被停止时也收尾
         break
       case 'tool_execution_start': {
+        if (e.toolName === 'verify_app' || e.toolName === 'screenshot') this.livePreview?.cancel()
         let snap = null
         try { snap = snapshotBefore(this.cwd, e.toolName, e.args) } catch (err) { log('snapshot failed', err) }
         this.toolState.set(e.toolCallId, { args: e.args || {}, snap })
@@ -313,6 +317,9 @@ export class Agent {
         const summary = toolSummary(this.cwd, e.toolName, ts.args, { created: ts.snap ? !ts.snap.existed : undefined }) + counts
         const toolOk = computeToolOk(e.isError, detail, e.result)
         emitEvent({ type: 'tool', id: e.toolCallId, name: e.toolName, summary, state: 'end', ok: toolOk, ...(detail ? { detail } : {}) })
+        if (toolOk && (e.toolName === 'write' || e.toolName === 'edit' || e.toolName === 'multi_edit')) {
+          this.livePreview?.trigger()
+        }
         break
       }
       case 'auto_retry_start':
@@ -337,6 +344,7 @@ export class Agent {
     } catch (e) {
       if (!this.abortRequested) throw new RunnerError(classifyError(e.message), `模型调用失败：${e.message}`)
     } finally {
+      this.livePreview?.cancel()
       this.running = null
     }
     const msgs = this.session.messages.slice(before)
@@ -379,14 +387,21 @@ export class Agent {
     return {}
   }
 
+  cancelLivePreview() {
+    this.livePreview?.cancel()
+  }
+
   async abort() {
     this.abortRequested = true
+    this.livePreview?.cancel()
     if (this.session) await this.session.abort()
   }
 
   get busy() { return !!this.running }
 
   dispose() {
+    try { this.livePreview?.dispose() } catch {}
+    this.livePreview = null
     try { this.session?.dispose() } catch {}
     this.session = null
   }

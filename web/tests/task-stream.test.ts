@@ -38,3 +38,32 @@ test('reduceEvent updates draftPreview monotonically and clears it upon task fin
   assert.equal(s.draftPreview, null);
   assert.equal(s.progress, 100);
 });
+
+test('reduceEvent ignores empty todo SSE arrays when todos already exist and preserves verify imageUrl', () => {
+  let s = emptyTaskStream('task_2');
+  s = reduceEvent(s, {
+    seq: 1,
+    createdAt: '2026-12-04T00:00:01Z',
+    type: 'todo',
+    payload: { items: [{ content: '搭建页面', status: 'in_progress' }] },
+  });
+  assert.equal(s.todos.length, 1);
+
+  s = reduceEvent(s, {
+    seq: 2,
+    createdAt: '2026-12-04T00:00:02Z',
+    type: 'todo',
+    payload: { items: [] },
+  });
+  assert.equal(s.todos.length, 1);
+
+  s = reduceEvent(s, {
+    seq: 3,
+    createdAt: '2026-12-04T00:00:03Z',
+    type: 'verify',
+    payload: { checks: [{ name: '冒烟测试', ok: true }], imageUrl: '/api/tasks/task_2/shots/sh_abc' },
+  });
+  const vf = s.timeline.find((x) => x.kind === 'verify');
+  assert.ok(vf && vf.kind === 'verify');
+  assert.equal(vf.imageUrl, '/api/tasks/task_2/shots/sh_abc');
+});

@@ -18,8 +18,8 @@ data:
   ZHIYE_LLM_MODEL: deepseek-flash
   ZHIYE_MODEL_PROVIDER: deepseek
   ZHIYE_MODEL_ID: deepseek-flash
-  # 内置窗口是 1M，联调收到 256k（runner 会按内置定义整份覆盖后只改这个字段）
-  ZHIYE_MODEL_CONTEXT_WINDOW: "256000"
+  # 内置窗口是 1M，收紧到 220k（runner 会按内置定义整份覆盖后只改这个字段）
+  ZHIYE_MODEL_CONTEXT_WINDOW: "220000"
   # E2E（e2e/tests）靠 /api/dev/faults 注入模型/构建失败，只在本地 kind 打开；生产保持关闭
   ZHIYE_DEV_FAULTS: "true"
   ZHIYE_RUNNER_IMAGE: zhiye-runner:dev

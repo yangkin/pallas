@@ -836,8 +836,12 @@ public class TaskExecutor {
                 events.emit(ctx.id(), "stage", Map.of("label", qaOk
                         ? "独立 QA 实测验收通过（" + qaScore + " 分）"
                         : "独立 QA 发现 " + defectCnt + " 处阻断问题（" + qaScore + " 分），自动打回修复"));
-                if (qaOk || qaRound >= maxQa) break;
+                if (qaOk || qaRound >= maxQa) {
+                    completeSystemTodo(ctx, "修复独立 QA 发现的问题并复检");
+                    break;
+                }
 
+                appendOrUpdateSystemTodo(ctx, "修复独立 QA 发现的问题并复检", "in_progress");
                 phase(ctx, "RUNNING", "正在根据独立 QA 实测缺陷自动修复（第 " + qaRound + " 轮）", Math.max(ctx.lastProgress, 84));
                 String qaFix = prompt(ctx, formatQaFixPrompt(qaVerdict, qaRound));
                 if (qaFix != null && !qaFix.isBlank()) fixes.add(qaFix.trim());
@@ -845,7 +849,10 @@ public class TaskExecutor {
                 // 修复后重新走一次构建与冒烟门禁
                 phase(ctx, "VERIFYING", "QA 修复后重新校验构建与冒烟", Math.max(ctx.lastProgress, 87));
                 JsonNode recheck = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app, fixRounds + qaRound)));
-                if (recheck.path("ok").asBoolean(false)) passed = recheck;
+                if (recheck.path("ok").asBoolean(false)) {
+                    completeSystemTodo(ctx, "修复独立 QA 发现的问题并复检");
+                    passed = recheck;
+                }
             }
         }
 
@@ -1947,6 +1954,7 @@ public class TaskExecutor {
         }
         ArrayNode checks = v.path("checks").isArray() ? (ArrayNode) v.get("checks") : Json.M.createArrayNode();
         String shot = extractAndStripScreenshot(checks);
+        String shotUrl = shot == null ? null : persistScreenshotBase64(ctx, shot);
         if (round == 0 && shot != null && app != null && props.task().visualCritiqueEnabled()
                 && (app.isTemplateLike() || app.isService() || "static".equals(app.projectKind()))
                 && visualCritique != null && v.path("ok").asBoolean(false)) {
@@ -1958,7 +1966,10 @@ public class TaskExecutor {
                 checks.addObject().put("name", "视觉自查").put("ok", true).put("detail", "");
             }
         }
-        events.emit(ctx.id(), "verify", Map.of("checks", checks));
+        Map<String, Object> verifyPayload = new LinkedHashMap<>();
+        verifyPayload.put("checks", checks);
+        if (shotUrl != null) verifyPayload.put("imageUrl", shotUrl);
+        events.emit(ctx.id(), "verify", verifyPayload);
         return v;
     }
 
@@ -2277,10 +2288,13 @@ public class TaskExecutor {
                     maybeTriggerDraftPreview(ctx, toolName);
                 }
             }
+            case "draft_ready" -> emitDraftPreview(ctx);
             case "confirm" -> { flushText(ctx, true); onConfirmEvent(ctx, ev); }
             case "todo" -> {
                 flushText(ctx, true);
                 ArrayNode items = ev.path("items").isArray() ? (ArrayNode) ev.get("items").deepCopy() : Json.M.createArrayNode();
+                // 防止空列表清空已有待办栏导致界面待办突然消失
+                if (items.isEmpty() && ctx.currentTodos != null && !ctx.currentTodos.isEmpty()) break;
                 ctx.currentTodos = items;
                 jdbc.sql("update task set todos = ?::jsonb where id = ?").params(Json.write(items), ctx.id()).update();
                 events.emit(ctx.id(), "todo", Map.of("items", items));
@@ -2375,21 +2389,32 @@ public class TaskExecutor {
         copy.remove("screenshotBase64");
         copy.remove("mimeType");
         copy.remove("screenshotMime");
-        if (b64.isBlank()) return copy;
+        String shotUrl = persistScreenshotBase64(ctx, b64);
+        if (shotUrl != null) copy.put("imageUrl", shotUrl);
+        return copy;
+    }
+
+    private String persistScreenshotBase64(TaskContext ctx, String b64) {
+        if (b64 == null || b64.isBlank()) return null;
         try {
             byte[] bytes = Base64.getDecoder().decode(b64);
             if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
                 String shotId = com.tcl.csot.zhiye.util.Ids.newId("sh");
                 store.put("task-shots/" + ctx.id() + "/" + shotId + ".jpg", bytes);
-                copy.put("imageUrl", "/api/tasks/" + ctx.id() + "/shots/" + shotId);
+                return "/api/tasks/" + ctx.id() + "/shots/" + shotId;
             }
         } catch (Exception e) {
             log.debug("保存任务截图失败 task={}：{}", ctx.id(), e.getMessage());
         }
-        return copy;
+        return null;
     }
 
-    /** 方案 A 实时草稿预览：静态页写完即秒刷，React/Vue 应用异步单飞轻量构建 .zhiye/dist-live 成功后推 draft_preview 事件。 */
+    /**
+     * 方案 A 实时草稿预览：
+     * - 纯静态 HTML 写完即秒刷；
+     * - React/Vue 应用在沙箱 runner 内由 LiveDraftBuilder 异步单飞增量构建并原子切换 .zhiye/dist-live 后发出 draft_ready 事件（兼容 Local/OpenSandbox/K8s）；
+     * - verify_app / screenshot 产出 .zhiye/dist-preview 或 .zhiye/dist-shot 后同步推送刷新。
+     */
     private void maybeTriggerDraftPreview(TaskContext ctx, String toolName) {
         if (ctx.draftToken == null || ctx.workspace == null || ctx.cancelRequested) return;
         String kind = ctx.projectKind == null ? "template" : ctx.projectKind;
@@ -2411,15 +2436,7 @@ public class TaskExecutor {
                     || Files.isRegularFile(ctx.workspace.resolve(".zhiye/dist-shot/index.html"))) {
                 emitDraftPreview(ctx);
             }
-            return;
         }
-        long now = System.currentTimeMillis();
-        if (now - ctx.lastDraftEmitMs < 2500) {
-            ctx.liveBuildQueued = true;
-            return;
-        }
-        ctx.lastDraftEmitMs = now;
-        scheduleLiveViteBuild(ctx);
     }
 
     private void emitDraftPreview(TaskContext ctx) {
@@ -2427,51 +2444,6 @@ public class TaskExecutor {
         int rev = ++ctx.draftPreviewRev;
         String url = "/api/tasks/" + ctx.id() + "/draft-preview/" + ctx.draftToken + "/";
         events.emit(ctx.id(), "draft_preview", Map.of("url", url, "rev", rev));
-    }
-
-    private void scheduleLiveViteBuild(TaskContext ctx) {
-        if (!ctx.liveBuildRunning.compareAndSet(false, true)) {
-            ctx.liveBuildQueued = true;
-            return;
-        }
-        Path wsDir = ctx.workspace;
-        Path viteBin = wsDir == null ? null : wsDir.resolve("node_modules/vite/bin/vite.js");
-        if (viteBin == null || !Files.isRegularFile(viteBin)) {
-            ctx.liveBuildRunning.set(false);
-            return;
-        }
-        Threads.start("live-preview-" + ctx.id(), () -> {
-            try {
-                if (ctx.cancelRequested || signals.draftPreview(ctx.id(), ctx.draftToken) == null) return;
-                ProcessBuilder pb = new ProcessBuilder(
-                        props.nodeBinary(), viteBin.toString(),
-                        "build", "--mode", "preview", "--base", "./", "--outDir", ".zhiye/dist-live",
-                        "--emptyOutDir", "--configLoader", "native", "--minify", "false", "--logLevel", "silent");
-                pb.directory(wsDir.toFile());
-                pb.environment().put("NODE_ENV", "production");
-                pb.environment().put("ZHIYE_LOC_PLUGIN", "");
-                pb.environment().put("CI", "1");
-                pb.redirectErrorStream(true);
-                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-                Process proc = pb.start();
-                boolean done = proc.waitFor(25, java.util.concurrent.TimeUnit.SECONDS);
-                if (!done) { proc.destroyForcibly(); return; }
-                if (proc.exitValue() == 0 && !ctx.cancelRequested
-                        && signals.draftPreview(ctx.id(), ctx.draftToken) != null
-                        && Files.isRegularFile(wsDir.resolve(".zhiye/dist-live/index.html"))) {
-                    emitDraftPreview(ctx);
-                }
-            } catch (Exception ignored) {
-                // 半成品源码编译不过属于正常现象：静默保留上一帧可用预览，不打断编码
-            } finally {
-                ctx.liveBuildRunning.set(false);
-                if (ctx.liveBuildQueued && !ctx.cancelRequested && signals.draftPreview(ctx.id(), ctx.draftToken) != null) {
-                    ctx.liveBuildQueued = false;
-                    ctx.lastDraftEmitMs = System.currentTimeMillis();
-                    scheduleLiveViteBuild(ctx);
-                }
-            }
-        });
     }
 
     static final int THINKING_MAX_CHARS = 200_000;

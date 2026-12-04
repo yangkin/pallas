@@ -29,7 +29,7 @@ export type TimelineItem =
   | { kind: 'thinking'; key: string; seq: number; text: string; done: boolean; durationMs?: number; textOmitted?: boolean }
   | { kind: 'tool'; key: string; id: string }
   | { kind: 'stage'; key: string; label: string }
-  | { kind: 'verify'; key: string; checks: VerifyCheck[] }
+  | { kind: 'verify'; key: string; checks: VerifyCheck[]; imageUrl?: string }
   | { kind: 'steer'; key: string; text: string };
 
 export interface TaskStreamState {
@@ -148,14 +148,16 @@ export function reduceEvent(s: TaskStreamState, e: TaskEvent): TaskStreamState {
       next.checks = Array.isArray(p.checks) ? p.checks : next.checks;
       if (Array.isArray(p.checks)) {
         const i = next.timeline.findIndex((x) => x.kind === 'verify');
-        const item: TimelineItem = { kind: 'verify', key: 'vf', checks: p.checks };
+        const prevShot = i >= 0 && next.timeline[i].kind === 'verify' ? next.timeline[i].imageUrl : undefined;
+        const imageUrl = typeof p.imageUrl === 'string' && p.imageUrl.trim() ? p.imageUrl.trim() : prevShot;
+        const item: TimelineItem = { kind: 'verify', key: 'vf', checks: p.checks, ...(imageUrl ? { imageUrl } : {}) };
         next.timeline = i >= 0 ? next.timeline.map((x, j) => (j === i ? item : x)) : [...next.timeline, item];
       }
       break;
     case 'todo':
-      if (Array.isArray(p.items)) {
+      if (Array.isArray(p.items) && (p.items.length > 0 || s.todos.length === 0)) {
         next.todos = p.items;
-        next.todoSeen = true;
+        if (p.items.length > 0) next.todoSeen = true;
       }
       break;
     case 'thinking': {

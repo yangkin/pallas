@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -8,6 +8,8 @@ import { DEFAULT_MAX_CONTEXT_WINDOW, resolveEffectiveContextWindow, selectToolsF
 import { checkBash, splitCommands } from '../src/guard.mjs'
 import { createPackageInstallExtension, installPackage } from '../src/package-installer.mjs'
 import { classifyError } from '../src/util.mjs'
+import { SCREENSHOT } from '../src/prompts.mjs'
+import { LiveDraftBuilder, swapLiveDraftDir, LIVE_DIR, LIVE_TMP_DIR } from '../src/live-preview.mjs'
 
 test('resolveEffectiveContextWindow clamps oversized 1M context to 220k while preserving small models and explicit overrides', () => {
   assert.equal(DEFAULT_MAX_CONTEXT_WINDOW, 220_000)
@@ -124,4 +126,69 @@ test('guard.mjs allows cd into agentDir/skills & read-only git, while blocking /
 test('classifyError maps rewritten 402 hard weekly quota errors to PROVIDER_QUOTA (not BUDGET_EXCEEDED)', () => {
   const msg = '402 quota exceeded (insufficient_quota): User-level rate limit exceeded: user token limit exceeded (60030818/60000000, resets every 1w)'
   assert.equal(classifyError(msg), 'PROVIDER_QUOTA')
+  assert.equal(classifyError('402 insufficient_quota: monthly token limit reached'), 'PROVIDER_QUOTA')
+  assert.equal(classifyError('insufficient_quota: token budget'), 'BUDGET_EXCEEDED')
+})
+
+test('SCREENSHOT prompt aligns with verify_app without demanding duplicate screenshot calls', () => {
+  assert.ok(!SCREENSHOT.includes('截图自查（必须）'))
+  assert.ok(SCREENSHOT.includes('verify_app'))
+  assert.ok(SCREENSHOT.includes('不要再重复调用'))
+})
+
+test('swapLiveDraftDir atomically swaps dist-live-tmp and preserves existing dist-live on failed build', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-live-swap-'))
+  try {
+    const liveDir = path.join(dir, LIVE_DIR)
+    const tmpDir = path.join(dir, LIVE_TMP_DIR)
+    mkdirSync(liveDir, { recursive: true })
+    writeFileSync(path.join(liveDir, 'index.html'), '<h1>v1</h1>')
+
+    // Failed/empty tmp dir must NOT overwrite working v1
+    mkdirSync(tmpDir, { recursive: true })
+    assert.equal(swapLiveDraftDir(dir), false)
+    assert.equal(readFileSync(path.join(liveDir, 'index.html'), 'utf8'), '<h1>v1</h1>')
+
+    // Valid tmp dir atomically replaces v1 with v2
+    writeFileSync(path.join(tmpDir, 'index.html'), '<h1>v2</h1>')
+    assert.equal(swapLiveDraftDir(dir), true)
+    assert.equal(readFileSync(path.join(liveDir, 'index.html'), 'utf8'), '<h1>v2</h1>')
+    assert.equal(existsSync(tmpDir), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('LiveDraftBuilder builds via sandbox vite, emits draft_ready, and keeps previous frame on failure', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-live-builder-'))
+  try {
+    const fakeVite = path.join(dir, 'node_modules', 'vite', 'bin', 'vite.js')
+    mkdirSync(path.dirname(fakeVite), { recursive: true })
+    writeFileSync(
+      fakeVite,
+      `const fs = require('fs'); const path = require('path');
+       const idx = process.argv.indexOf('--outDir');
+       const outDir = idx >= 0 ? process.argv[idx + 1] : '.zhiye/dist-live-tmp';
+       if (fs.existsSync(path.join(process.cwd(), 'FAIL_BUILD'))) process.exit(1);
+       fs.mkdirSync(path.join(process.cwd(), outDir), { recursive: true });
+       fs.writeFileSync(path.join(process.cwd(), outDir, 'index.html'), '<h1>live-frame</h1>');`,
+    )
+    const events = []
+    const builder = new LiveDraftBuilder({ cwd: dir, projectKind: 'template', throttleMs: 50, emit: (e) => events.push(e) })
+    builder.trigger()
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0], { type: 'draft_ready' })
+    assert.equal(readFileSync(path.join(dir, LIVE_DIR, 'index.html'), 'utf8'), '<h1>live-frame</h1>')
+
+    // Subsequent failing edit must preserve previous working dist-live
+    writeFileSync(path.join(dir, 'FAIL_BUILD'), '1')
+    builder.trigger()
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(events.length, 1)
+    assert.equal(readFileSync(path.join(dir, LIVE_DIR, 'index.html'), 'utf8'), '<h1>live-frame</h1>')
+    builder.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

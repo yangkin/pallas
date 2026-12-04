@@ -142,7 +142,7 @@ Secret `zhiye-secrets`（不提交，见 `base/secret.example.yaml`）：
 | `ZHIYE_LLM_KEY_ENV` | 上游密钥在哪个环境变量里（值仍只放 Secret） | `DEEPSEEK_API_KEY` |
 | `ZHIYE_LLM_MODEL` | 网关默认模型（请求体里显式给了 model 就用请求体的） | `deepseek-flash` |
 | `ZHIYE_MODEL_PROVIDER` / `ZHIYE_MODEL_ID` | agent 侧写进 `models.json` 的 provider 和模型 | `deepseek` / `deepseek-flash` |
-| `ZHIYE_MODEL_CONTEXT_WINDOW` | 可选，压低上下文窗口；留空用模型内置窗口 | `256000` |
+| `ZHIYE_MODEL_CONTEXT_WINDOW` | 可选，压低上下文窗口；默认 220k | `220000` |
 
 `ZHIYE_MODEL_CONTEXT_WINDOW` 经 `zhiye.sandbox.opensandbox.extra-env` 透传进沙箱。注意 `models.json` 里的自定义模型条目会**整条替换**内置定义，runner 因此是「拷贝内置定义 → 只改 contextWindow」再写回，否则 `maxTokens`/`reasoning`/`thinkingLevelMap` 会退回默认值（推理能力会静默丢失）。
 

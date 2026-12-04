@@ -183,4 +183,10 @@ class ProdLogHardeningTest {
         GitService.deleteRecursively(tempDir);
         assertThat(Files.exists(tempDir)).isFalse();
     }
+
+    @Test
+    void kimiClientCodeForRecognizesTokenLimitedQuota() {
+        assertThat(com.tcl.csot.zhiye.client.KimiClient.codeFor(429, "{\"type\":\"token_limited\"}")).isEqualTo("PROVIDER_QUOTA");
+        assertThat(com.tcl.csot.zhiye.client.KimiClient.codeFor(429, "{\"message\":\"TPM limit per minute\"}")).isEqualTo("PROVIDER_RATE_LIMIT");
+    }
 }

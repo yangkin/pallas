@@ -51,12 +51,21 @@ public class KimiClient {
         } catch (ApiException e) {
             throw new LlmException("MODEL_ROUTE", e.getMessage());
         }
+        ObjectNode effUserMsg = userMessage == null ? Json.obj().put("role", "user").put("content", "") : userMessage.deepCopy();
+        boolean hasImages = hasImagePart(effUserMsg);
+        if (hasImages && !route.local() && !route.multimodal()) {
+            LlmRoute vision = router.visionFor(route.account());
+            if (vision != null) route = vision;
+        }
+        if (hasImages && !route.multimodal()) {
+            stripImageParts(effUserMsg);
+        }
         ObjectNode body = Json.obj();
         body.put("model", route.model());
         body.put("reasoning_effort", "low");
         var msgs = body.putArray("messages");
         if (system != null) msgs.addObject().put("role", "system").put("content", system);
-        msgs.add(userMessage);
+        msgs.add(effUserMsg);
         for (int attempt = 0; attempt < 2; attempt++) {
             int budget = attempt == 0 ? maxTokens : Math.min(MAX_RETRY_TOKENS, Math.max(maxTokens + 1, maxTokens * 2));
             body.put("max_tokens", budget);
@@ -107,12 +116,31 @@ public class KimiClient {
         // 每分钟限流（TPM/RPM）：临时限流，不是额度用完，与 runner classifyError 一致
         if (java.util.regex.Pattern.compile("per minute|\\btpm\\b|\\brpm\\b").matcher(t).find()) return "PROVIDER_RATE_LIMIT";
         boolean quotaWord = t.contains("quota") || t.contains("usage limit") || t.contains("current_quota")
-                || t.contains("rate limit") || t.contains("rate_limit") || t.contains("exceed");
-        if (t.contains("usage limit") || t.contains("current_quota") || t.contains("rate limit")) return "PROVIDER_QUOTA";
+                || t.contains("rate limit") || t.contains("rate_limit") || t.contains("token_limited") || t.contains("exceed");
+        if (t.contains("usage limit") || t.contains("current_quota") || t.contains("rate limit") || t.contains("token_limited")) return "PROVIDER_QUOTA";
         if (status == 429 && quotaWord) return "PROVIDER_QUOTA";
         // DeepSeek 余额不足是 402（Insufficient Balance）
         if (status == 402 || t.contains("insufficient_quota")) return "PROVIDER_QUOTA";
         return "MODEL_ERROR";
+    }
+
+    private static boolean hasImagePart(JsonNode msg) {
+        JsonNode content = msg == null ? null : msg.path("content");
+        if (content == null || !content.isArray()) return false;
+        for (JsonNode part : content) {
+            if ("image_url".equals(part.path("type").asText())) return true;
+        }
+        return false;
+    }
+
+    private static void stripImageParts(ObjectNode msg) {
+        JsonNode content = msg.path("content");
+        if (!content.isArray()) return;
+        var arr = (com.fasterxml.jackson.databind.node.ArrayNode) content;
+        for (int i = 0; i < arr.size(); i++) {
+            if (!"image_url".equals(arr.get(i).path("type").asText())) continue;
+            arr.set(i, Json.obj().put("type", "text").put("text", "[图片已省略：当前模型不支持图片输入]"));
+        }
     }
 
     /** 从模型输出中稳健地提取 JSON 对象（去掉代码块、前后说明文字） */

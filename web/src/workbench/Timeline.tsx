@@ -82,8 +82,8 @@ function groupRows(items: TimelineItem[], tools: Map<string, ToolItem>): Row[] {
   };
   for (const x of items) {
     const t = x.kind === 'tool' ? tools.get(x.id) : undefined;
-    // 技能加载、数据源读取单独一行（和 meoo 的「加载 xx 技能」一致），失败的步骤也单独保留
-    const standalone = !t || t.name === 'skill' || t.name === 'source' || t.name === 'request_confirm' || t.name === 'screenshot' || t.summary.startsWith('加载技能');
+    // 技能加载、数据源读取、自查截图与工程自检单独一行，不埋在文件改动折叠组里，失败步骤也单独保留
+    const standalone = !t || t.name === 'skill' || t.name === 'source' || t.name === 'request_confirm' || t.name === 'screenshot' || t.name === 'verify_app' || t.summary.startsWith('加载技能');
     if (x.kind === 'tool' && t && !standalone && t.state === 'end' && t.ok !== false) run.push(x.id);
     else {
       flush();
@@ -302,21 +302,24 @@ function TimelineRow({ item, tools, taskId }: { item: TimelineItem; tools: Map<s
       );
     case 'verify':
       return (
-        <div className="tl-verify">
-          {item.checks.map((c) => (
-            // 跳过项（skipped）既不是通过也不是失败，单独显示，避免技能包等场景被看成报错
-            <div key={c.name} className={`tl-step ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} title={c.detail}>
-              <span className={`tl-mark ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} aria-hidden="true">
-                {c.skipped ? '–' : c.ok ? '✓' : '×'}
-              </span>
-              <span className="tl-step-text">检查 · {c.name}</span>
-              {c.skipped ? (
-                <small className="tl-check-detail">已跳过</small>
-              ) : !c.ok && c.detail ? (
-                <small className="tl-check-detail">{c.detail}</small>
-              ) : null}
-            </div>
-          ))}
+        <div className="tl-verify-wrap">
+          <div className="tl-verify">
+            {item.checks.map((c) => (
+              // 跳过项（skipped）既不是通过也不是失败，单独显示，避免技能包等场景被看成报错
+              <div key={c.name} className={`tl-step ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} title={c.detail}>
+                <span className={`tl-mark ${c.skipped ? 'skip' : c.ok ? 'ok' : 'bad'}`} aria-hidden="true">
+                  {c.skipped ? '–' : c.ok ? '✓' : '×'}
+                </span>
+                <span className="tl-step-text">检查 · {c.name}</span>
+                {c.skipped ? (
+                  <small className="tl-check-detail">已跳过</small>
+                ) : !c.ok && c.detail ? (
+                  <small className="tl-check-detail">{c.detail}</small>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          {item.imageUrl ? <ShotImage src={item.imageUrl} caption="宽屏冒烟自查截图" compact /> : null}
         </div>
       );
     case 'steer':

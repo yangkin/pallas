@@ -27,8 +27,8 @@ export function classifyError(msg) {
   // 429 要求与配额类词同现，避免把 "1429000 tokens" 这类文本误判成配额错误
   if (/usage limit|current_quota|rate.?limit|token_limited|user token limit exceeded|quota exceeded/i.test(m)) return 'PROVIDER_QUOTA'
   if (/\b429\b/.test(m) && /quota|limit|usage|rate|exceed/i.test(m)) return 'PROVIDER_QUOTA'
-  // 任务预算：网关用 402 + insufficient_quota 表达「本任务 token 预算已用完」
-  if (/insufficient_quota/i.test(m)) return /token|budget|预算/i.test(m) ? 'BUDGET_EXCEEDED' : 'PROVIDER_QUOTA'
+  // 任务预算：仅明确包含 budget / 预算字样时归为任务预算，其余 insufficient_quota 一律归为供应商配额
+  if (/insufficient_quota/i.test(m)) return /budget|预算/i.test(m) ? 'BUDGET_EXCEEDED' : 'PROVIDER_QUOTA'
   if (/budget|预算/i.test(m)) return 'BUDGET_EXCEEDED'
   // 其余 402（例如 DeepSeek 余额不足 Insufficient Balance）是供应商账户额度，不是任务预算
   if (/\b402\b|insufficient balance/i.test(m)) return 'PROVIDER_QUOTA'

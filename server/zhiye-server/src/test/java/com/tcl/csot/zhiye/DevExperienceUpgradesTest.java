@@ -123,6 +123,16 @@ class DevExperienceUpgradesTest extends IntegrationTest {
         assertThat(c.get("/api/tasks/" + taskId + "/draft-preview/wrong_token/").status()).isEqualTo(404);
         assertThat(c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/.env").status()).isEqualTo(403);
 
+        // 当 verify_app 产出更新的 .zhiye/dist-preview 时，draft-preview 必须优先返回较新的一份，不能被旧 dist-live 遮蔽
+        Path previewDist = tempWs.resolve(".zhiye/dist-preview");
+        Files.createDirectories(previewDist);
+        Path previewIdx = previewDist.resolve("index.html");
+        Files.writeString(previewIdx, "<!doctype html><h1>最新Verify产物</h1>", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(previewIdx, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5000L));
+        Client.Res newerHtml = c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/");
+        assertThat(newerHtml.status()).isEqualTo(200);
+        assertThat(newerHtml.body()).contains("最新Verify产物");
+
         signals.remove(taskId);
         assertThat(c.get("/api/tasks/" + taskId + "/draft-preview/tok_secret_preview/").status()).isEqualTo(404);
     }

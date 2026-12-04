@@ -208,6 +208,19 @@ public class HelpService {
         String title = repo.find(ws, conversationId).map(HelpRepository.Conversation::title).orElse(conv.title());
 
         List<HelpRepository.Message> ctx = repo.recent(conversationId, CONTEXT_MESSAGES);
+        boolean needsVision = false;
+        for (int i = 0; i < ctx.size(); i++) {
+            var m = ctx.get(i);
+            if ("user".equals(m.role()) && !m.assetIds().isEmpty() && i >= ctx.size() - IMAGE_WINDOW) {
+                needsVision = true;
+                break;
+            }
+        }
+        if (needsVision && !route.local() && !route.multimodal()) {
+            com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account());
+            if (vision != null) route = vision;
+        }
+        boolean allowImages = route.multimodal();
         ObjectNode body = Json.obj();
         body.put("model", route.model());
         body.put("stream", true);
@@ -224,7 +237,7 @@ public class HelpService {
         while (start < ctx.size() && !"user".equals(ctx.get(start).role())) start++;
         for (int i = start; i < ctx.size(); i++) {
             var m = ctx.get(i);
-            boolean withImages = "user".equals(m.role()) && !m.assetIds().isEmpty() && i >= ctx.size() - IMAGE_WINDOW;
+            boolean withImages = allowImages && "user".equals(m.role()) && !m.assetIds().isEmpty() && i >= ctx.size() - IMAGE_WINDOW;
             if ("assistant".equals(m.role())) {
                 String text = m.content() + ("stopped".equals(m.status()) ? "\n（回答被用户中途停止）" : "");
                 msgs.addObject().put("role", "assistant").put("content", text);
@@ -243,7 +256,12 @@ public class HelpService {
                 parts.addObject().put("type", "text").put("text", text);
             } else {
                 String text = m.content();
-                if (!m.assetIds().isEmpty()) text = (text.isEmpty() ? "" : text + "\n") + "（附了 " + m.assetIds().size() + " 张截图）";
+                if (!m.assetIds().isEmpty()) {
+                    String note = !allowImages && i >= ctx.size() - IMAGE_WINDOW
+                            ? "（附了 " + m.assetIds().size() + " 张截图；当前模型不支持图片识别）"
+                            : "（附了 " + m.assetIds().size() + " 张截图）";
+                    text = (text.isEmpty() ? "" : text + "\n") + note;
+                }
                 msgs.addObject().put("role", "user").put("content", text);
             }
         }

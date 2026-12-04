@@ -185,11 +185,24 @@ public class TaskController {
         if ("static".equals(dp.projectKind())) {
             return Files.isRegularFile(dp.workspace().resolve("index.html")) ? dp.workspace() : null;
         }
+        // 在 .zhiye/dist-live / dist-preview / dist-shot 中挑选 index.html 最新修改的一份，避免旧 dist-live 遮蔽刚生成的 dist-preview
+        Path newest = null;
+        long newestMtime = Long.MIN_VALUE;
         for (String sub : List.of(".zhiye/dist-live", ".zhiye/dist-preview", ".zhiye/dist-shot")) {
             Path cand = dp.workspace().resolve(sub);
-            if (Files.isRegularFile(cand.resolve("index.html"))) return cand;
+            Path idx = cand.resolve("index.html");
+            if (!Files.isRegularFile(idx)) continue;
+            try {
+                long mt = Files.getLastModifiedTime(idx).toMillis();
+                if (newest == null || mt > newestMtime) {
+                    newest = cand;
+                    newestMtime = mt;
+                }
+            } catch (Exception ignored) {
+                if (newest == null) newest = cand;
+            }
         }
-        return null;
+        return newest;
     }
 
     private static String draftMime(String rel) {
@@ -410,7 +423,8 @@ public class TaskController {
                         if (payload.has("durationMs")) p.set("durationMs", payload.get("durationMs"));
                         p.put("textOmitted", true);
                         payload = p;
-                    } else if (replay && omitInReplay && payload != null && payload.has("detail")) {
+                    } else if (replay && omitInReplay && payload != null && payload.has("detail")
+                            && !payload.path("detail").hasNonNull("imageUrl")) {
                         ObjectNode p = payload.deepCopy();
                         p.remove("detail");
                         p.put("detailOmitted", true);
