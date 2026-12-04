@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errorMessage, type AccessLevel, type CloudRow, type CloudTableInfo, type SiteAccess } from '../api/client';
+import { api, errorMessage, type AccessLevel, type CloudPreset, type CloudRow, type CloudTableInfo, type SiteAccess } from '../api/client';
+import { describeSiteGate, describeTablePolicy } from '../lib/cloudPolicyDisplay';
 import { copyText } from '../lib/format';
 import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
@@ -240,6 +241,9 @@ export function CloudConsole({
   const [section, setSection] = useState<Section>('db');
   const [dbTab, setDbTab] = useState<'data' | 'policy'>('data');
   const ov = useQuery({ queryKey: consoleKey(appId), queryFn: () => api.consoleOverview(appId) });
+  const acc = useQuery({ queryKey: accessKey(appId), queryFn: () => api.access(appId) });
+  const accessLevel = acc.data?.level;
+  const siteGate = describeSiteGate(accessLevel);
   const [table, setTable] = useState<string | null>(null);
   const tables = ov.data?.tables ?? [];
   const cloudOn = ov.data?.cloudEnabled ?? false;
@@ -345,12 +349,24 @@ export function CloudConsole({
               {!tables.length ? (
                 <EmptyState icon="database" title="还没有数据表" desc="让 AI 按应用设计表结构，任务成功后会自动建表。" />
               ) : dbTab === 'data' && current ? (
-                <TableView key={current.name} appId={appId} table={current} tables={tables} counts={ov.data!.counts} onPick={setTable} presets={ov.data!.presets} />
+                <TableView key={current.name} appId={appId} table={current} tables={tables} counts={ov.data!.counts} onPick={setTable} presets={ov.data!.presets} accessLevel={accessLevel} />
               ) : (
                 <div className="cc-section">
+                  <div className="cc-policy-note" style={{ marginTop: 0, marginBottom: 10 }}>
+                    <Icon name="lock" />
+                    <div style={{ flex: 1 }}>
+                      <b>{siteGate.title}</b>
+                      <p>
+                        {siteGate.desc}{' '}
+                        <button type="button" className="cc-link" style={{ padding: 0, marginLeft: 4 }} onClick={() => setSection('access')}>
+                          调整访问与登录 →
+                        </button>
+                      </p>
+                    </div>
+                  </div>
                   <div className="cc-presets">
                     {tables.map((t) => (
-                      <PresetRow key={t.name} table={t} presets={ov.data!.presets} />
+                      <PresetRow key={t.name} table={t} presets={ov.data!.presets} accessLevel={accessLevel} />
                     ))}
                   </div>
                   <div className="cc-policy-note">
@@ -358,7 +374,7 @@ export function CloudConsole({
                     <div>
                       <b>平台接口层强制执行（页面代码绕不过去）</b>
                       <p>
-                        为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由 Pallas 按业务需求自动维护。如需调整（例如改为「员工仅看自己提交的数据，管理员可看全部」），直接在左侧对话告诉 Pallas 即可；整站访问门禁与管理员名单请在左侧「访问与登录」中配置。
+                        为避免手动切换导致页面按钮与接口权限不一致，数据表权限统一由 Pallas 按业务需求自动维护。如需调整表内隔离方式（例如改为「每人只看和改自己的」或「自己提交，管理员看全部」），直接在左侧对话告诉 Pallas 即可。
                       </p>
                     </div>
                   </div>
@@ -401,21 +417,26 @@ export function CloudConsole({
   );
 }
 
-function PresetRow({ table, presets }: { table: CloudTableInfo; presets: { id: string; label: string; needsLogin: boolean }[] }) {
-  const value = table.policy?.preset ?? 'shared';
-  const cur = presets.find((p) => p.id === value);
-  const label = cur?.label ?? '所有人可看可改';
-  const needsLogin = cur?.needsLogin ?? false;
+function PresetRow({
+  table,
+  presets,
+  accessLevel,
+}: {
+  table: CloudTableInfo;
+  presets: CloudPreset[];
+  accessLevel?: AccessLevel;
+}) {
+  const effective = describeTablePolicy(table.policy?.preset, presets, accessLevel);
   return (
     <div className="cc-preset-row is-readonly">
       <div className="cc-preset-name">
         <code>{table.name}</code>
         {table.description ? <span>{table.description}</span> : null}
       </div>
-      <div className="cc-preset-badge" aria-label={`${table.name} 的当前数据权限：${label}`}>
+      <div className="cc-preset-badge" title={effective.tooltip} aria-label={`${table.name} 的当前数据权限：${effective.label}（${effective.loginTag}）`}>
         <Icon name="lock" />
-        <b>{label}</b>
-        <small className={needsLogin ? 'needs-login' : ''}>{needsLogin ? '需要员工登录' : '免登录可访问'}</small>
+        <b>{effective.label}</b>
+        <small className={effective.loginProtected ? 'needs-login' : ''}>{effective.loginTag}</small>
       </div>
     </div>
   );
@@ -435,13 +456,15 @@ function TableView({
   counts,
   onPick,
   presets,
+  accessLevel,
 }: {
   appId: string;
   table: CloudTableInfo;
   tables: CloudTableInfo[];
   counts: Record<string, number>;
   onPick: (name: string) => void;
-  presets: { id: string; label: string; needsLogin: boolean }[];
+  presets: CloudPreset[];
+  accessLevel?: AccessLevel;
 }) {
   const qc = useQueryClient();
   const userCols = Object.keys(table.columns).filter((c) => !SYSTEM.includes(c));
@@ -461,7 +484,7 @@ function TableView({
   const rows = useQuery({ queryKey: [...consoleKey(appId), table.name, params], queryFn: () => api.consoleRows(appId, table.name, params) });
   const refresh = () => qc.invalidateQueries({ queryKey: consoleKey(appId) });
   const total = rows.data?.total ?? 0;
-  const preset = presets.find((p) => p.id === (table.policy?.preset ?? 'shared'));
+  const effectivePolicy = describeTablePolicy(table.policy?.preset, presets, accessLevel);
 
   const pick = async (f: File) => {
     try {
@@ -544,9 +567,9 @@ function TableView({
       </div>
       <div className="cc-meta">
         {table.description ? <span>描述：{table.description}</span> : <span>{userCols.length} 个字段</span>}
-        <span className="cc-preset-tag" title="当前数据表权限（平台接口层强制执行，如需调整请在左侧对话告诉 Pallas）">
+        <span className="cc-preset-tag" title={effectivePolicy.tooltip}>
           <Icon name="lock" />
-          {preset?.label ?? '所有人可看可改'}
+          {effectivePolicy.label}
         </span>
         <span className="cc-spacer" />
         {rows.data ? <span>共 {total} 条</span> : null}
