@@ -51,16 +51,67 @@ public class AppAssistantService {
     private static final int MAX_PROMPT_CHARS = 12_000;
     private static final int MAX_PAGE_CONTEXT_CHARS = 8_000;
     private static final int MAX_TOOL_ROUNDS = 10;
+    private static final int MAX_TOKENS_DIRECT = 1200;
     private static final int MAX_TOKENS_QA = 2400;
+    private static final int MAX_TOKENS_WRAPUP = 6144;
     private static final int MAX_TOKENS_REPORT = 8192;
+    private static final int MAX_CLOUD_AGG_ROWS = 200;
     private static final int PER_MINUTE = 40;
     private static final Pattern REPORT_INTENT = Pattern.compile(
-            "(报告|研报|复盘|总结|汇报|简报|导出|word|pdf|docx)", Pattern.CASE_INSENSITIVE);
+            "(报告|研报|复盘|总结|汇报|简报|日报|周报|月报|通报|导出|word|pdf|docx|可以转发|转发给|直接转发)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern REPORT_DELIVERABLE_ACTION = Pattern.compile(
+            "(写|生成|出一份|给我一份|输出|整理|汇总|制作|导出|转发|word|pdf|docx|日报|周报|月报|简报|复盘|汇报|研报)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern STRICT_DIRECT_INTENT = Pattern.compile(
+            "(只告诉我|只要数字|只给数字|只看数字|只需告诉我|只需数字|直接告诉我|一句话告诉我|一句话回答|别展开|不用展开|不要展开|只要结果|简短回答)");
+    private static final Pattern SIMPLE_LOOKUP_INTENT = Pattern.compile(
+            "(还有几|有几条|有几个|几条|几个|多少条|多少个|一共有多少|总共多少|一共多少|是多少|占比多少|最新一条|是谁|有没有|是否还有)");
+    private static final Pattern CAUSAL_COMPARE_INTENT = Pattern.compile(
+            "(为什么|为何|啥原因|什么原因|原因是什么|怎么多了|怎么少了|怎么会|比昨天|比前天|比上周|比上月|比去年|较昨日|较上周|较上月|同比|环比|增加|减少|升高|下降|上升|波动|异常|变化|差异|差距|多了多少|少了多少)");
+    private static final Pattern BREAKDOWN_OR_VISUAL_INTENT = Pattern.compile(
+            "(画图|图表|柱状图|折线图|饼图|按.{1,8}(汇总|分组|对比|统计|拆解)|明细|列表|排行|top\\s*\\d)",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern BLOCK_OPEN_RE = Pattern.compile("(?m)^:::(kpi|chart|table|callout|report|next)\\s*$");
     private static final Pattern BLOCK_CLOSE_RE = Pattern.compile("(?m)^:::\\s*$");
     private static final Pattern STYLE_OR_SVG_TAG = Pattern.compile(
             "<(style|svg)[^>]*>[\\s\\S]*?</\\1>", Pattern.CASE_INSENSITIVE);
     private final Map<String, String> repoBriefCache = new ConcurrentHashMap<>();
+
+    public enum ResponseMode {
+        /** 直接查数/单值问答：第一行给核实数字，按需补一句统计时间或口径，不堆视觉块。 */
+        DIRECT_LOOKUP,
+        /** 归因/对比问答：先给数据可验证的主要变化与证据；仅能说明差异时明确列出缺失数据。 */
+        CAUSAL_COMPARE,
+        /** 可转发/可导出报告：按交付需要输出完整结构化报告与汇总结果。 */
+        REPORT,
+        /** 常规分析问答：结论先行，按需搭配精简组件。 */
+        GENERAL
+    }
+
+    /** 根据用户提问判定最合适的回答模式，避免简单问题输出冗长报告或强塞视觉组件。 */
+    public static ResponseMode classifyResponseMode(String userText) {
+        if (userText == null || userText.isBlank()) return ResponseMode.GENERAL;
+        String q = userText.trim();
+        boolean strictDirect = STRICT_DIRECT_INTENT.matcher(q).find();
+        boolean hasReportWord = REPORT_INTENT.matcher(q).find();
+        boolean hasReportAction = REPORT_DELIVERABLE_ACTION.matcher(q).find();
+        if (hasReportWord && (!strictDirect || hasReportAction)) {
+            if (!strictDirect || Pattern.compile("(导出|转发|给我一份|生成|word|pdf|docx)", Pattern.CASE_INSENSITIVE).matcher(q).find()) {
+                return ResponseMode.REPORT;
+            }
+        }
+        if (strictDirect && !CAUSAL_COMPARE_INTENT.matcher(q).find()) {
+            return ResponseMode.DIRECT_LOOKUP;
+        }
+        if (CAUSAL_COMPARE_INTENT.matcher(q).find()) {
+            return ResponseMode.CAUSAL_COMPARE;
+        }
+        if (SIMPLE_LOOKUP_INTENT.matcher(q).find() && !BREAKDOWN_OR_VISUAL_INTENT.matcher(q).find()) {
+            return ResponseMode.DIRECT_LOOKUP;
+        }
+        return ResponseMode.GENERAL;
+    }
 
     private static final class CompatFlags {
         boolean disableFastThinking;
@@ -74,8 +125,32 @@ public class AppAssistantService {
             String thinking,
             String finishReason,
             long tokens,
-            String streamError
-    ) {}
+            long completionTokens,
+            long reasoningTokens,
+            String deltaKeys,
+            String streamError,
+            boolean sawDone,
+            boolean sawAnySseData
+    ) {
+        boolean isPrematureEof() {
+            return streamError == null && !sawDone && finishReason.isEmpty();
+        }
+        String diagSummary() {
+            return "finish_reason=" + finishReason
+                    + ", thinkingLen=" + thinking.length()
+                    + ", textLen=" + text.length()
+                    + ", completionTokens=" + completionTokens
+                    + ", reasoningTokens=" + reasoningTokens
+                    + ", sawDone=" + sawDone
+                    + ", deltaKeys=[" + deltaKeys + "]";
+        }
+    }
+
+    private record ExecutedStep(String tool, String label, String detail, boolean ok) {
+        String displayText() {
+            return detail == null || detail.isBlank() ? label : label + "（" + detail + "）";
+        }
+    }
 
     @FunctionalInterface
     public interface Sink {
@@ -204,12 +279,13 @@ public class AppAssistantService {
         List<String> allowedMcpKeys = cfg.capabilities().mcp() ? cfg.mcpServerKeys() : List.of();
 
         JsonNode pageCtx = cfg.capabilities().pageContext() ? reqBody.get("pageContext") : null;
-        boolean wantsReport = REPORT_INTENT.matcher(userText).find();
+        ResponseMode mode = classifyResponseMode(userText);
         ArrayNode tools = buildToolDefs(cloudOn, !boundSources.isEmpty(), !wsBitables.isEmpty(), !allowedMcpKeys.isEmpty());
-        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText, !tools.isEmpty(), wantsReport);
+        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText, !tools.isEmpty(), mode);
 
         AssistantDataAggregator aggregator = new AssistantDataAggregator();
         List<Map<String, Object>> provenance = Collections.synchronizedList(new ArrayList<>());
+        List<ExecutedStep> executedSteps = Collections.synchronizedList(new ArrayList<>());
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
             String pt = pageCtx.path("title").asText("").trim();
             provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
@@ -217,9 +293,13 @@ public class AppAssistantService {
 
         StringBuilder answer = new StringBuilder();
         long totalTokens = 0;
-        int emptyRetries = 0;
+        int emptyNoToolRetries = 0;
         int streamRetries = 0;
-        int maxTokens = wantsReport ? MAX_TOKENS_REPORT : MAX_TOKENS_QA;
+        int maxTokens = switch (mode) {
+            case REPORT -> MAX_TOKENS_REPORT;
+            case DIRECT_LOOKUP -> MAX_TOKENS_DIRECT;
+            case CAUSAL_COMPARE, GENERAL -> MAX_TOKENS_QA;
+        };
         CompatFlags compat = new CompatFlags();
         int currentRound = 0;
         try {
@@ -248,23 +328,37 @@ public class AppAssistantService {
                         String msg = "PROVIDER_QUOTA".equals(KimiClient.codeFor(res.statusCode(), errBody))
                                 ? "应用作者的模型配额已用完，请稍后再试"
                                 : "模型服务暂时不可用（HTTP " + res.statusCode() + "），请点击「重试」再试一次";
-                        sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", msg));
+                        if (!executedSteps.isEmpty()) {
+                            emitUnfinishedAfterTools(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                    "UPSTREAM_HTTP_" + res.statusCode(), msg, "基于已获取的数据生成最终结论", answer);
+                        } else {
+                            sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", msg));
+                        }
                         return;
                     }
-                    readRes = readSseRound(res, cancelled, answer, sink, true);
+                    readRes = readSseRound(res, cancelled, answer, sink, allowTools);
                 } catch (java.io.IOException ioEx) {
                     if (cancelled.getAsBoolean()) return;
-                    if (streamRetries < 1) {
+                    boolean hasPartial = !answer.toString().isBlank();
+                    if (!hasPartial && streamRetries < 1) {
                         streamRetries++;
                         log.warn("应用内 AI 助手流式读取中断，准备自动重试 app={} round={} err={}", appId, round, ioEx.getMessage());
                         if (answer.length() > 0) {
                             answer.setLength(0);
                             sink.emit("reset_delta", Json.obj());
                         }
-                        sink.emit("status", Json.obj().put("label", "模型连接短暂波动，正在自动续接…"));
+                        sink.emit("status", Json.obj().put("label", "模型连接短暂波动，正在自动重试…"));
                         Thread.sleep(500);
                         round--;
                         continue;
+                    }
+                    if (hasPartial) {
+                        recordAssistantError(app, route, 502, round, "STREAM_IO_PARTIAL", String.valueOf(ioEx.getMessage()));
+                        emitIncompleteDone(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                "STREAM_INTERRUPTED",
+                                "响应在生成过程中连接中断，当前内容未完成，请点击「重试」使用原问题重新生成。",
+                                "接收完整回复正文");
+                        return;
                     }
                     throw ioEx;
                 }
@@ -272,7 +366,8 @@ public class AppAssistantService {
                 totalTokens = Math.max(totalTokens, readRes.tokens());
                 if (cancelled.getAsBoolean()) return;
 
-                if (readRes.streamError() != null && readRes.text().isEmpty() && readRes.toolCalls().isEmpty()) {
+                boolean hasPartialText = !readRes.text().isBlank() || !answer.toString().isBlank();
+                if (readRes.streamError() != null && !hasPartialText && readRes.toolCalls().isEmpty()) {
                     if (streamRetries < 1) {
                         streamRetries++;
                         log.warn("应用内 AI 助手流内报错，自动重试一次 app={} round={} err={}", appId, round, readRes.streamError());
@@ -282,7 +377,38 @@ public class AppAssistantService {
                         continue;
                     }
                     recordAssistantError(app, route, 502, round, "STREAM_ERROR", readRes.streamError());
-                    sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", "模型响应中断：" + cap(readRes.streamError(), 120) + "，可点击「重试」"));
+                    if (!executedSteps.isEmpty()) {
+                        emitUnfinishedAfterTools(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                "STREAM_ERROR",
+                                "已完成数据查询，但模型在生成正文时中断（" + cap(readRes.streamError(), 80) + "）。",
+                                "基于已获取的数据生成最终结论", answer);
+                    } else {
+                        sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE")
+                                .put("message", "模型响应中断：" + cap(readRes.streamError(), 120) + "，可点击「重试」"));
+                    }
+                    return;
+                }
+
+                // 提前断流且无任何正文与工具调用时，允许自动重试 1 次
+                if (readRes.isPrematureEof() && !hasPartialText && readRes.toolCalls().isEmpty()) {
+                    if (streamRetries < 1) {
+                        streamRetries++;
+                        log.warn("应用内 AI 助手提前断流（无 [DONE] 且无 finish_reason），自动重试一次 app={} round={}", appId, round);
+                        sink.emit("status", Json.obj().put("label", "模型连接提前断开，正在自动重试…"));
+                        Thread.sleep(500);
+                        round--;
+                        continue;
+                    }
+                    recordAssistantError(app, route, 502, round, "STREAM_EOF_EMPTY", "upstream EOF without [DONE] or finish_reason");
+                    if (!executedSteps.isEmpty()) {
+                        emitUnfinishedAfterTools(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                "STREAM_INTERRUPTED",
+                                "已完成数据查询，但模型在返回最终正文前连接中断。",
+                                "基于已获取的数据生成最终结论", answer);
+                    } else {
+                        sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE")
+                                .put("message", "模型连接提前中断，未收到正文，请点击「重试」。"));
+                    }
                     return;
                 }
 
@@ -291,43 +417,81 @@ public class AppAssistantService {
                 String roundThinking = readRes.thinking();
 
                 if (toolCalls.isEmpty()) {
-                    if (roundText.isEmpty()) {
-                        if (emptyRetries < 2 && answer.length() == 0) {
-                            emptyRetries++;
-                            log.warn("应用内 AI 助手空响应，第 {} 次自动重试 app={} round={} finish={}", emptyRetries, appId, round, readRes.finishReason());
-                            sink.emit("status", Json.obj().put("label", "正在重新组织分析结果…"));
-                            Thread.sleep(400);
+                    // 情况 A：本轮流内报错或提前断流，但已经输出了部分正文 → 明确标记未完成，绝不当成成功！
+                    if (hasPartialText && (readRes.streamError() != null || readRes.isPrematureEof())) {
+                        String trimmed = answer.toString().isBlank() ? roundText.stripLeading() : "";
+                        if (!trimmed.isEmpty()) {
+                            answer.append(trimmed);
+                            sink.emit("delta", Json.obj().put("text", trimmed));
+                        }
+                        if (readRes.streamError() != null) {
+                            recordAssistantError(app, route, 502, round, "STREAM_ERROR_PARTIAL", readRes.streamError());
+                            emitIncompleteDone(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                    "STREAM_ERROR",
+                                    "响应在生成过程中中断（" + cap(readRes.streamError(), 80) + "），当前内容未完成。",
+                                    "完成剩余回复正文");
+                        } else {
+                            recordAssistantError(app, route, 502, round, "STREAM_EOF_PARTIAL", "upstream EOF without [DONE] or finish_reason");
+                            emitIncompleteDone(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                                    "STREAM_INTERRUPTED",
+                                    "模型连接提前断开（未收到结束标记），当前内容未完成。",
+                                    "接收完整回复正文");
+                        }
+                        return;
+                    }
+
+                    // 情况 B：最后一轮只有思考过程或空正文/纯空白
+                    if (roundText.isBlank()) {
+                        if (answer.length() > 0 && answer.toString().isBlank()) {
+                            answer.setLength(0);
+                            sink.emit("reset_delta", Json.obj());
+                        }
+                        if (!executedSteps.isEmpty()) {
+                            // 工具已经取到数据：切为无 tools 的受控收尾轮，避免盲目带工具重复空转
+                            log.warn("应用内 AI 助手工具后空正文，启动受控收尾 app={} round={} finish={} thinkingLen={}",
+                                    appId, round, readRes.finishReason(), roundThinking.length());
+                            totalTokens = runControlledWrapUpAndFinalize(
+                                    app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
+                                    provenance, executedSteps, who, totalTokens, uid, round,
+                                    readRes.finishReason(), roundThinking.length(), false);
+                            return;
+                        }
+                        // 尚未调用任何工具：若耗尽 thinking/length 提升 maxTokens 重试 1 次；否则重试 1 次
+                        if (emptyNoToolRetries < 1) {
+                            emptyNoToolRetries++;
+                            if ("length".equalsIgnoreCase(readRes.finishReason()) || !roundThinking.isBlank()) {
+                                maxTokens = Math.max(maxTokens, mode == ResponseMode.REPORT ? MAX_TOKENS_REPORT : MAX_TOKENS_WRAPUP);
+                            }
+                            log.warn("应用内 AI 助手首轮空响应，第 {} 次自动重试 app={} round={} finish={} thinkingLen={} maxTokens={}",
+                                    emptyNoToolRetries, appId, round, readRes.finishReason(), roundThinking.length(), maxTokens);
+                            sink.emit("status", Json.obj().put("label", "正在重新组织回复…"));
+                            Thread.sleep(300);
                             round--;
                             continue;
                         }
-                        recordAssistantError(app, route, 200, round, "EMPTY_ANSWER", "finish_reason=" + readRes.finishReason() + ", thinkingLen=" + roundThinking.length());
-                        sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "模型这次没有输出正文，请点击「重试」再试一次。"));
+                        recordAssistantError(app, route, 200, round, "EMPTY_ANSWER", readRes.diagSummary());
+                        String emptyMsg = !roundThinking.isBlank()
+                                ? "模型本次仅返回内部思考过程，未输出正文，请点击「重试」使用原问题再试一次。"
+                                : "模型这次没有输出正文，请点击「重试」再试一次。";
+                        ObjectNode errPayload = Json.obj()
+                                .put("code", "EMPTY_ANSWER")
+                                .put("message", emptyMsg)
+                                .put("incomplete", true)
+                                .put("uncompletedStep", "生成回复正文")
+                                .put("retryable", true);
+                        errPayload.putArray("completedSteps");
+                        sink.emit("error", errPayload);
                         return;
                     }
-                    if (answer.length() == 0) {
-                        answer.append(roundText);
-                        sink.emit("delta", Json.obj().put("text", roundText));
+
+                    if (answer.toString().isBlank()) {
+                        String cleanText = roundText.stripLeading();
+                        answer.setLength(0);
+                        answer.append(cleanText);
+                        sink.emit("delta", Json.obj().put("text", cleanText));
                     }
-                    // 若长报告因 max_tokens 截断或存在未闭合的 :::report / :::chart / :::table 块，服务端自动无缝续写 1 次，免用户手打「继续」
-                    if (("length".equalsIgnoreCase(readRes.finishReason()) || hasUnclosedVisualBlock(answer.toString())) && !cancelled.getAsBoolean()) {
-                        sink.emit("status", Json.obj().put("label", "内容较长，正在自动续写补全…"));
-                        ArrayNode contMsgs = msgs.deepCopy();
-                        contMsgs.addObject().put("role", "assistant").put("content", answer.toString());
-                        contMsgs.addObject().put("role", "user")
-                                .put("content", "请紧接上文中断的位置直接继续输出剩余内容，保持 JSON 与 Markdown 语法完整并以 ::: 闭合，不要重复已输出的部分。");
-                        try {
-                            HttpResponse<InputStream> contRes = sendWithCompatRetry(app.workspaceId(), route, contMsgs, null, maxTokens, compat);
-                            if (contRes.statusCode() < 400) {
-                                RoundReadResult contRead = readSseRound(contRes, cancelled, answer, sink, false);
-                                totalTokens = Math.max(totalTokens, contRead.tokens());
-                            } else {
-                                try (InputStream ignored = contRes.body()) { ignored.readAllBytes(); }
-                            }
-                        } catch (Exception contEx) {
-                            log.warn("应用内 AI 助手自动续写失败（保留已生成正文）app={}: {}", appId, contEx.getMessage());
-                        }
-                    }
-                    emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
+                    finalizeWithAutoContinue(app, route, msgs, mode, maxTokens, compat, cancelled,
+                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, readRes.finishReason());
                     return;
                 }
 
@@ -349,22 +513,26 @@ public class AppAssistantService {
                     String fn = call.path("function").path("name").asText("");
                     String argsRaw = call.path("function").path("arguments").asText("{}");
                     String label = toolLabel(fn, argsRaw);
+                    String cleanLbl = cleanStepLabel(label);
                     sink.emit("status", Json.obj().put("label", label));
                     ToolExecResult tr = execTool(app, cfg, who, visitorLogin, origin, cloudOn, boundSources,
                             wsBitables, allowedMcpKeys, aggregator, provenance, fn, argsRaw);
-                    sink.emit("step_done", Json.obj().put("label", cleanStepLabel(label)).put("detail", tr.summary()));
+                    executedSteps.add(new ExecutedStep(fn, cleanLbl, tr.summary(), tr.ok()));
+                    sink.emit("step_done", Json.obj().put("label", cleanLbl).put("detail", tr.summary()));
                     msgs.addObject().put("role", "tool").put("tool_call_id", id).put("content", tr.output());
                 } else {
                     // 多数据源 / 多工具并发执行，显著缩短总查询耗时
                     sink.emit("status", Json.obj().put("label", "正在并行查询 " + toolCalls.size() + " 项数据…"));
                     List<CompletableFuture<ToolExecResult>> futures = new ArrayList<>(toolCalls.size());
                     List<String> ids = new ArrayList<>(toolCalls.size());
+                    List<String> fns = new ArrayList<>(toolCalls.size());
                     List<String> labels = new ArrayList<>(toolCalls.size());
                     for (JsonNode call : toolCalls) {
                         String id = call.path("id").asText("");
                         String fn = call.path("function").path("name").asText("");
                         String argsRaw = call.path("function").path("arguments").asText("{}");
                         ids.add(id);
+                        fns.add(fn);
                         labels.add(toolLabel(fn, argsRaw));
                         CompletableFuture<ToolExecResult> fut = new CompletableFuture<>();
                         Threads.start("ast-tool", () -> {
@@ -372,7 +540,7 @@ public class AppAssistantService {
                                 fut.complete(execTool(app, cfg, who, visitorLogin, origin, cloudOn, boundSources,
                                         wsBitables, allowedMcpKeys, aggregator, provenance, fn, argsRaw));
                             } catch (Throwable t) {
-                                fut.complete(new ToolExecResult("工具执行异常：" + cap(String.valueOf(t.getMessage()), 200), "执行异常"));
+                                fut.complete(new ToolExecResult("工具执行异常：" + cap(String.valueOf(t.getMessage()), 200), "执行异常", false));
                             }
                         });
                         futures.add(fut);
@@ -380,47 +548,234 @@ public class AppAssistantService {
                     for (int i = 0; i < futures.size(); i++) {
                         if (cancelled.getAsBoolean()) return;
                         ToolExecResult tr = futures.get(i).join();
-                        sink.emit("step_done", Json.obj().put("label", cleanStepLabel(labels.get(i))).put("detail", tr.summary()));
+                        String cleanLbl = cleanStepLabel(labels.get(i));
+                        executedSteps.add(new ExecutedStep(fns.get(i), cleanLbl, tr.summary(), tr.ok()));
+                        sink.emit("step_done", Json.obj().put("label", cleanLbl).put("detail", tr.summary()));
                         msgs.addObject().put("role", "tool").put("tool_call_id", ids.get(i)).put("content", tr.output());
                     }
                 }
                 if (cancelled.getAsBoolean()) return;
-                sink.emit("status", Json.obj().put("label", "正在整理分析结论与可视化图表…"));
+                String postToolStatus = switch (mode) {
+                    case DIRECT_LOOKUP -> "正在核对结果…";
+                    case CAUSAL_COMPARE -> "正在整理主要变化与证据…";
+                    case REPORT -> "正在撰写完整汇总报告…";
+                    case GENERAL -> "正在整理分析结论…";
+                };
+                sink.emit("status", Json.obj().put("label", postToolStatus));
             }
 
-            // 工具轮次耗尽：无感补一轮基于已有信息的完整收尾回答（保留报告 max_tokens 与兼容降级）
+            // 工具轮次耗尽：使用 role=user（兼容严格 OpenAI 网关）执行无 tools 受控收尾
             if (cancelled.getAsBoolean()) return;
-            if (answer.length() == 0) {
-                ArrayNode finalMsgs = msgs.deepCopy();
-                finalMsgs.addObject().put("role", "system")
-                        .put("content", "数据查询轮次已达上限。请直接基于已获取的数据和计算结果给出清晰结论与可视化组件（若用户请求报告请输出完整 :::report 块），不要再调用工具；如某维度数据不足请坦诚说明。");
-                HttpResponse<InputStream> res2 = sendWithCompatRetry(app.workspaceId(), route, finalMsgs, null, maxTokens, compat);
-                if (res2.statusCode() < 400) {
-                    RoundReadResult wrapRead = readSseRound(res2, cancelled, answer, sink, false);
-                    totalTokens = Math.max(totalTokens, wrapRead.tokens());
-                } else {
-                    String errBody;
-                    try (InputStream in = res2.body()) { errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
-                    recordAssistantError(app, route, res2.statusCode(), MAX_TOOL_ROUNDS, "WRAP_HTTP_" + res2.statusCode(), errBody);
-                }
+            if (answer.toString().isBlank()) {
+                runControlledWrapUpAndFinalize(
+                        app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
+                        provenance, executedSteps, who, totalTokens, uid, MAX_TOOL_ROUNDS,
+                        "max_rounds", 0, true);
+                return;
             }
-            if (cancelled.getAsBoolean()) return;
-            if (answer.length() == 0) {
-                sink.emit("error", Json.obj().put("code", "EMPTY_ANSWER").put("message", "这次获取到的有效数据不足，请换个筛选条件或点击「重试」再试试。"));
-            } else {
-                emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
-            }
+            emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
         } catch (Exception e) {
             if (cancelled.getAsBoolean()) return;
             log.warn("应用内 AI 助手调用失败 app={} round={} err={}", appId, currentRound, e.toString(), e);
             recordAssistantError(app, route, 502, currentRound, e.getClass().getSimpleName(), e.toString());
             try {
-                String friendly = (e instanceof java.net.http.HttpTimeoutException || String.valueOf(e.getMessage()).toLowerCase().contains("timeout"))
-                        ? "模型响应超时，已自动重试仍未完成，请点击「重试」或缩小查询范围。"
-                        : "分析过程遇到临时网络波动，请点击「重试」继续。";
-                sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", friendly));
+                boolean isTimeout = e instanceof java.net.http.HttpTimeoutException
+                        || String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT).contains("timeout");
+                String friendly = isTimeout
+                        ? "模型响应超时，当前内容未完成，请点击「重试」或缩小查询范围。"
+                        : "分析过程遇到临时网络波动，当前内容未完成，请点击「重试」。";
+                if (!answer.toString().isBlank()) {
+                    emitIncompleteDone(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                            isTimeout ? "TIMEOUT" : "STREAM_INTERRUPTED", friendly, "完成剩余回复正文");
+                } else if (!executedSteps.isEmpty()) {
+                    emitUnfinishedAfterTools(sink, provenance, who, totalTokens, appId, uid, executedSteps,
+                            isTimeout ? "TIMEOUT" : "STREAM_INTERRUPTED", friendly, "基于已获取的数据生成最终结论", answer);
+                } else {
+                    sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", friendly));
+                }
             } catch (Exception ignored) { }
         }
+    }
+
+    /**
+     * 工具已经返回数据，但最后一轮仅有思考/空正文（或达到工具轮次上限）时的受控收尾：
+     * - 移除 tools、必要时提升 max_tokens、追加 role=user 明确收尾指令；
+     * - 若仍无法可靠生成正文，绝不返回空白气泡或误报“有效数据不足”，而是如实列明已完成步骤与未完成步骤并标记 incomplete=true 允许重试。
+     */
+    private long runControlledWrapUpAndFinalize(
+            AppRow app, LlmRoute route, ArrayNode msgs, ResponseMode mode, int baseMaxTokens,
+            CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
+            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
+            long totalTokens, String uid, int round, String priorFinishReason, int priorThinkingLen,
+            boolean reachedMaxRounds) throws Exception {
+        sink.emit("status", Json.obj().put("label", "已获取数据，正在基于已有结果生成最终回复…"));
+        int wrapMaxTokens = Math.max(baseMaxTokens, mode == ResponseMode.REPORT ? MAX_TOKENS_REPORT : MAX_TOKENS_WRAPUP);
+        ArrayNode wrapMsgs = msgs.deepCopy();
+        StringBuilder stepSummary = new StringBuilder();
+        for (ExecutedStep s : executedSteps) {
+            stepSummary.append("- ").append(s.displayText()).append(s.ok() ? " [成功]" : " [受限/失败]").append('\n');
+        }
+        String modeHint = switch (mode) {
+            case DIRECT_LOOKUP -> "第 1 行直接给出核实后的数字或明确结论；需要时补 1 句统计时间或口径；不要输出长篇解释或视觉组件块。";
+            case CAUSAL_COMPARE -> "先用 1～2 句给出数据可直接验证的主要变化，再列精简证据；若现有字段只能说明差异而无法判断根因，明确写清还缺什么数据。";
+            case REPORT -> "给出完整、可直接转发的汇总报告与分组汇总表（正文长度随交付需要展开；若 :::report JSON 容易超长，可直接输出规范 Markdown 报告正文）。";
+            case GENERAL -> "直接基于已有结果先给清晰结论，再补必要数据支撑。";
+        };
+        String prefix = reachedMaxRounds
+                ? "数据查询轮次已达上限，以下工具步骤已经执行完成：\n"
+                : "上一轮未输出最终正文，以下工具步骤已经执行完成：\n";
+        wrapMsgs.addObject().put("role", "user").put("content",
+                prefix + stepSummary
+                        + "\n请不要再调用任何工具，也不要只输出内部思考过程。请直接基于上下文中已返回的工具结果，用简体中文输出最终正文："
+                        + modeHint
+                        + "若现有结果确实不足以支撑某部分结论，请明确说明已查到什么、还缺什么。");
+
+        String failReason = "EMPTY_AFTER_TOOLS";
+        String failDetail = priorThinkingLen > 0
+                ? "模型最后一轮仅返回思考过程，受控收尾后仍未能输出正文"
+                : ("length".equalsIgnoreCase(priorFinishReason)
+                    ? "模型最后一轮因长度耗尽（finish_reason=length）未输出正文，受控收尾后仍未能输出正文"
+                    : "模型最后一轮返回空正文，受控收尾后仍未能输出正文");
+        String wrapDiag = "";
+        try {
+            HttpResponse<InputStream> wrapRes = sendWithCompatRetry(app.workspaceId(), route, wrapMsgs, null, wrapMaxTokens, compat);
+            if (cancelled.getAsBoolean()) return totalTokens;
+            if (wrapRes.statusCode() < 400) {
+                RoundReadResult wrapRead = readSseRound(wrapRes, cancelled, answer, sink, false);
+                wrapDiag = wrapRead.diagSummary();
+                totalTokens = Math.max(totalTokens, wrapRead.tokens());
+                if (cancelled.getAsBoolean()) return totalTokens;
+                boolean wrapHasText = !wrapRead.text().isBlank() || !answer.toString().isBlank();
+                if (wrapHasText) {
+                    if (answer.toString().isBlank()) {
+                        String clean = wrapRead.text().stripLeading();
+                        answer.setLength(0);
+                        answer.append(clean);
+                        sink.emit("delta", Json.obj().put("text", clean));
+                    }
+                    if (wrapRead.streamError() != null) {
+                        recordAssistantError(app, route, 502, round, "WRAP_STREAM_ERROR_PARTIAL", wrapRead.streamError());
+                        emitIncompleteDone(sink, provenance, who, totalTokens, app.id(), uid, executedSteps,
+                                "STREAM_ERROR",
+                                "收尾回复在生成过程中中断（" + cap(wrapRead.streamError(), 80) + "），当前内容未完成。",
+                                "完成剩余回复正文");
+                        return totalTokens;
+                    }
+                    if (wrapRead.isPrematureEof()) {
+                        recordAssistantError(app, route, 502, round, "WRAP_EOF_PARTIAL", "wrap-up EOF without [DONE]");
+                        emitIncompleteDone(sink, provenance, who, totalTokens, app.id(), uid, executedSteps,
+                                "STREAM_INTERRUPTED",
+                                "收尾回复连接提前断开，当前内容未完成。",
+                                "接收完整回复正文");
+                        return totalTokens;
+                    }
+                    finalizeWithAutoContinue(app, route, wrapMsgs, mode, wrapMaxTokens, compat, cancelled,
+                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, wrapRead.finishReason());
+                    return totalTokens;
+                }
+                if (wrapRead.streamError() != null) {
+                    failReason = "STREAM_ERROR";
+                    failDetail = "受控收尾时上游返回错误：" + cap(wrapRead.streamError(), 80);
+                } else if (wrapRead.isPrematureEof()) {
+                    failReason = "STREAM_INTERRUPTED";
+                    failDetail = "受控收尾时连接提前中断";
+                } else if (!wrapRead.thinking().isBlank() || priorThinkingLen > 0) {
+                    failDetail = "模型连续仅输出思考过程（finish_reason="
+                            + (wrapRead.finishReason().isEmpty() ? priorFinishReason : wrapRead.finishReason())
+                            + "），未生成可展示正文";
+                }
+            } else {
+                String errBody;
+                try (InputStream in = wrapRes.body()) { errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                recordAssistantError(app, route, wrapRes.statusCode(), round, "WRAP_HTTP_" + wrapRes.statusCode(), errBody);
+                failReason = "WRAP_HTTP_" + wrapRes.statusCode();
+                failDetail = "受控收尾请求失败（HTTP " + wrapRes.statusCode() + "）";
+            }
+        } catch (Exception wrapEx) {
+            if (cancelled.getAsBoolean()) return totalTokens;
+            recordAssistantError(app, route, 502, round, "WRAP_EXCEPTION", String.valueOf(wrapEx.getMessage()));
+            if (!answer.toString().isBlank()) {
+                emitIncompleteDone(sink, provenance, who, totalTokens, app.id(), uid, executedSteps,
+                        "STREAM_INTERRUPTED",
+                        "收尾回复在生成过程中中断，当前内容未完成。",
+                        "完成剩余回复正文");
+                return totalTokens;
+            }
+            failReason = "STREAM_INTERRUPTED";
+            failDetail = "受控收尾时发生网络异常";
+        }
+
+        recordAssistantError(app, route, 200, round, failReason,
+                "priorFinish=" + priorFinishReason + ", priorThinkingLen=" + priorThinkingLen
+                        + ", steps=" + executedSteps.size()
+                        + (wrapDiag.isEmpty() ? "" : ", wrap={" + wrapDiag + "}"));
+        String uncompletedStep = reachedMaxRounds
+                ? "在工具查询达到轮次上限后汇总最终结论"
+                : "基于已查询到的数据生成最终结论";
+        emitUnfinishedAfterTools(sink, provenance, who, totalTokens, app.id(), uid, executedSteps,
+                failReason, failDetail + "，当前内容未完成。", uncompletedStep, answer);
+        return totalTokens;
+    }
+
+    /** 若回复因 max_tokens 截断或存在未闭合视觉块，自动无缝续写 1 次；续写后若仍不完整则明确标记 incomplete=true。 */
+    private void finalizeWithAutoContinue(
+            AppRow app, LlmRoute route, ArrayNode msgs, ResponseMode mode, int maxTokens,
+            CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
+            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
+            long totalTokens, String uid, int round, String finishReason) throws Exception {
+        boolean initialLength = "length".equalsIgnoreCase(finishReason);
+        boolean initialUnclosed = hasUnclosedVisualBlock(answer.toString());
+        if ((initialLength || initialUnclosed) && !cancelled.getAsBoolean()) {
+            sink.emit("status", Json.obj().put("label", "内容较长，正在自动续写补全…"));
+            int contMaxTokens = Math.max(maxTokens, mode == ResponseMode.REPORT ? MAX_TOKENS_REPORT : MAX_TOKENS_WRAPUP);
+            ArrayNode contMsgs = msgs.deepCopy();
+            contMsgs.addObject().put("role", "assistant").put("content", answer.toString());
+            contMsgs.addObject().put("role", "user")
+                    .put("content", "请紧接上文中断的位置直接继续输出剩余内容，保持 JSON 与 Markdown 语法完整并以 ::: 闭合，不要重复已输出的部分。");
+            boolean contOk = false;
+            boolean contProducedText = false;
+            boolean contPrematureEof = false;
+            String contFinish = "";
+            String contStreamError = null;
+            try {
+                HttpResponse<InputStream> contRes = sendWithCompatRetry(app.workspaceId(), route, contMsgs, null, contMaxTokens, compat);
+                if (contRes.statusCode() < 400) {
+                    RoundReadResult contRead = readSseRound(contRes, cancelled, answer, sink, false);
+                    totalTokens = Math.max(totalTokens, contRead.tokens());
+                    contOk = true;
+                    contProducedText = !contRead.text().isEmpty();
+                    contFinish = contRead.finishReason();
+                    contStreamError = contRead.streamError();
+                    contPrematureEof = contRead.isPrematureEof();
+                } else {
+                    String errBody;
+                    try (InputStream in = contRes.body()) { errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                    recordAssistantError(app, route, contRes.statusCode(), round, "CONT_HTTP_" + contRes.statusCode(), errBody);
+                }
+            } catch (Exception contEx) {
+                log.warn("应用内 AI 助手自动续写失败（保留已生成正文并标记未完成）app={}: {}", app.id(), contEx.getMessage());
+                recordAssistantError(app, route, 502, round, "CONT_EXCEPTION", String.valueOf(contEx.getMessage()));
+            }
+            if (cancelled.getAsBoolean()) return;
+            boolean stillUnclosed = hasUnclosedVisualBlock(answer.toString());
+            boolean stillLength = "length".equalsIgnoreCase(contFinish);
+            boolean contFailed = !contOk || contStreamError != null || contPrematureEof
+                    || (!contProducedText && (stillUnclosed || initialLength));
+            if (stillUnclosed || stillLength || contFailed) {
+                String reason = stillUnclosed ? "UNCLOSED_BLOCK"
+                        : (contStreamError != null ? "STREAM_ERROR"
+                        : (contPrematureEof ? "STREAM_INTERRUPTED" : "TRUNCATED"));
+                String message = stillUnclosed
+                        ? "报告或组件只生成了一半（结构未闭合），当前内容未完成，请点击「重试」使用原问题重新生成。"
+                        : "回复因长度限制或续写中断只生成了一部分，当前内容未完成，请点击「重试」使用原问题重新生成。";
+                String uncompletedStep = stillUnclosed ? "补全并闭合报告/组件内容" : "补全剩余回复内容";
+                recordAssistantError(app, route, 200, round, reason,
+                        "initialFinish=" + finishReason + ", contOk=" + contOk + ", contFinish=" + contFinish + ", stillUnclosed=" + stillUnclosed);
+                emitIncompleteDone(sink, provenance, who, totalTokens, app.id(), uid, executedSteps, reason, message, uncompletedStep);
+                return;
+            }
+        }
+        emitProvenanceAndDone(sink, provenance, who, totalTokens, app.id(), uid);
     }
 
     /** 构造上游请求并在网关对 thinking / reasoning_effort / stream_options 返回 400/422 时自动阶梯降级。 */
@@ -474,18 +829,34 @@ public class AppAssistantService {
         StringBuilder roundText = new StringBuilder();
         StringBuilder roundThinking = new StringBuilder();
         boolean emittedThinkStatus = false;
+        boolean emittedNonWs = !answer.toString().isBlank();
         String finishReason = "";
         long tokens = 0;
+        long completionTokens = 0;
+        long reasoningTokens = 0;
+        Set<String> seenDeltaKeys = new TreeSet<>();
         String streamError = null;
+        boolean sawDone = false;
+        boolean sawAnySseData = false;
+        StringBuilder nonSseBody = new StringBuilder();
         try (InputStream in = res.body()) {
             BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
             String line;
             while ((line = r.readLine()) != null) {
                 if (cancelled.getAsBoolean()) break;
-                line = line.trim();
-                if (!line.startsWith("data:")) continue;
-                String data = line.substring(5).trim();
-                if ("[DONE]".equals(data)) break;
+                String trimmed = line.trim();
+                if (!trimmed.startsWith("data:")) {
+                    if (!sawAnySseData && !trimmed.isEmpty() && !trimmed.startsWith(":") && !trimmed.startsWith("event:") && nonSseBody.length() < 4096) {
+                        nonSseBody.append(trimmed);
+                    }
+                    continue;
+                }
+                sawAnySseData = true;
+                String data = trimmed.substring(5).trim();
+                if ("[DONE]".equals(data)) {
+                    sawDone = true;
+                    break;
+                }
                 if (data.isEmpty()) continue;
                 JsonNode n;
                 try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
@@ -496,46 +867,167 @@ public class AppAssistantService {
                 }
                 JsonNode u = n.get("usage");
                 if (u != null && u.isObject()) {
-                    tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                    long ct = u.path("completion_tokens").asLong(0);
+                    completionTokens = Math.max(completionTokens, ct);
+                    tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + ct);
+                    long rt = u.path("completion_tokens_details").path("reasoning_tokens").asLong(0);
+                    if (rt == 0) rt = u.path("reasoning_tokens").asLong(0);
+                    reasoningTokens = Math.max(reasoningTokens, rt);
                 }
-                String fr = n.path("choices").path(0).path("finish_reason").asText("");
+                JsonNode choice0 = n.path("choices").path(0);
+                String fr = choice0.path("finish_reason").asText("");
                 if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
-                JsonNode delta = n.path("choices").path(0).path("delta");
+                JsonNode delta = choice0.path("delta");
+                if (delta != null && delta.isObject() && seenDeltaKeys.size() < 24) {
+                    var fnIt = delta.fieldNames();
+                    while (fnIt.hasNext() && seenDeltaKeys.size() < 24) {
+                        String fk = fnIt.next();
+                        JsonNode fv = delta.get(fk);
+                        if (fv != null && !fv.isNull()) seenDeltaKeys.add(fk);
+                    }
+                }
                 if (allowToolsInRound) {
                     JsonNode tc = delta.get("tool_calls");
                     if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
                 }
-                JsonNode rc = delta.get("reasoning_content");
-                if (rc != null && rc.isTextual() && !rc.asText().isEmpty()) {
-                    roundThinking.append(rc.asText());
-                    if (!emittedThinkStatus && answer.length() == 0) {
+                String thinkChunk = extractDeltaThinking(delta);
+                if (!thinkChunk.isEmpty()) {
+                    roundThinking.append(thinkChunk);
+                    if (!emittedThinkStatus && !emittedNonWs) {
                         emittedThinkStatus = true;
-                        sink.emit("status", Json.obj().put("label", "正在快速整理分析结论…"));
+                        sink.emit("status", Json.obj().put("label", "正在整理回复…"));
                     }
                 }
-                JsonNode cont = delta.get("content");
-                if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
-                    roundText.append(cont.asText());
+                String textChunk = extractDeltaText(delta.get("content"));
+                if (!textChunk.isEmpty()) {
+                    roundText.append(textChunk);
                     if (toolCalls.isEmpty()) {
-                        answer.append(cont.asText());
-                        sink.emit("delta", Json.obj().put("text", cont.asText()));
+                        if (!emittedNonWs) {
+                            String stripped = textChunk.stripLeading();
+                            if (!stripped.isEmpty()) {
+                                emittedNonWs = true;
+                                answer.append(stripped);
+                                sink.emit("delta", Json.obj().put("text", stripped));
+                            }
+                        } else {
+                            answer.append(textChunk);
+                            sink.emit("delta", Json.obj().put("text", textChunk));
+                        }
                     }
                 }
             }
         }
-        return new RoundReadResult(toolCalls, roundText.toString(), roundThinking.toString(), finishReason, tokens, streamError);
+        // 兼容部分代理/网关在 stream=true 时仍返回 HTTP 200 JSON（错误体或非流式 completion）
+        if (!sawAnySseData && nonSseBody.length() > 0 && nonSseBody.charAt(0) == '{') {
+            try {
+                JsonNode n = Json.M.readTree(nonSseBody.toString());
+                JsonNode errNode = n.get("error");
+                if (errNode != null && !errNode.isNull()) {
+                    streamError = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
+                } else {
+                    JsonNode u = n.get("usage");
+                    if (u != null && u.isObject()) {
+                        tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                    }
+                    JsonNode choice0 = n.path("choices").path(0);
+                    String fr = choice0.path("finish_reason").asText("");
+                    if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
+                    JsonNode msg = choice0.path("message");
+                    if (msg.isObject()) {
+                        sawDone = true;
+                        if (allowToolsInRound && msg.has("tool_calls") && msg.get("tool_calls").isArray()) {
+                            mergeToolCalls(toolCalls, msg.get("tool_calls"));
+                        }
+                        String th = extractDeltaThinking(msg);
+                        if (!th.isEmpty()) roundThinking.append(th);
+                        String tx = extractDeltaText(msg.get("content"));
+                        if (!tx.isEmpty()) {
+                            roundText.append(tx);
+                            if (toolCalls.isEmpty()) {
+                                String out = emittedNonWs ? tx : tx.stripLeading();
+                                if (!out.isEmpty()) {
+                                    answer.append(out);
+                                    sink.emit("delta", Json.obj().put("text", out));
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        return new RoundReadResult(toolCalls, roundText.toString(), roundThinking.toString(),
+                finishReason, tokens, completionTokens, reasoningTokens, String.join(",", seenDeltaKeys),
+                streamError, sawDone, sawAnySseData);
     }
 
-    /** 检测回复末尾是否遗留未闭合的 :::kpi / :::chart / :::table / :::report 语义块。 */
+    /** 兼容纯字符串与 OpenAI multipart 数组/对象格式的 delta.content。 */
+    static String extractDeltaText(JsonNode node) {
+        if (node == null || node.isNull()) return "";
+        if (node.isTextual()) return node.asText();
+        if (node.isArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonNode part : node) {
+                if (part == null || part.isNull()) continue;
+                if (part.isTextual()) {
+                    sb.append(part.asText());
+                } else if (part.isObject()) {
+                    String type = part.path("type").asText("");
+                    if (type.isEmpty() || "text".equals(type) || "output_text".equals(type)) {
+                        String t = part.path("text").asText("");
+                        if (t.isEmpty() && part.path("content").isTextual()) t = part.path("content").asText("");
+                        sb.append(t);
+                    }
+                }
+            }
+            return sb.toString();
+        }
+        if (node.isObject()) {
+            return node.path("text").asText("");
+        }
+        return "";
+    }
+
+    /** 兼容 reasoning_content / reasoning / thinking / reasoning_text / reasoning_details 五种推理字段命名（含 Bifrost/vLLM/DeepSeek 路由）。 */
+    static String extractDeltaThinking(JsonNode delta) {
+        if (delta == null || !delta.isObject()) return "";
+        for (String key : List.of("reasoning_content", "reasoning", "thinking", "reasoning_text")) {
+            String v = extractDeltaText(delta.get(key));
+            if (!v.isEmpty()) return v;
+        }
+        JsonNode details = delta.get("reasoning_details");
+        if (details != null && details.isArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonNode item : details) {
+                if (item == null || item.isNull()) continue;
+                if (item.isTextual()) sb.append(item.asText());
+                else if (item.isObject()) {
+                    String t = item.path("text").asText("");
+                    if (t.isEmpty()) t = item.path("summary").asText("");
+                    if (t.isEmpty()) t = item.path("content").asText("");
+                    sb.append(t);
+                }
+            }
+            return sb.toString();
+        }
+        return "";
+    }
+
+    /** 检测回复中是否遗留未闭合的 :::kpi / :::chart / :::table / :::callout / :::report / :::next 语义块。 */
     public static boolean hasUnclosedVisualBlock(String text) {
         if (text == null || text.isEmpty()) return false;
         String norm = text.replace("\r\n", "\n");
         var open = BLOCK_OPEN_RE.matcher(norm);
-        int lastOpenEnd = -1;
-        while (open.find()) lastOpenEnd = open.end();
-        if (lastOpenEnd < 0) return false;
         var close = BLOCK_CLOSE_RE.matcher(norm);
-        return !close.find(lastOpenEnd);
+        int pos = 0;
+        while (open.find(pos)) {
+            int afterOpen = open.end();
+            if (!close.find(afterOpen)) return true;
+            int closeStart = close.start();
+            int nextOpen = open.find(afterOpen) ? open.start() : -1;
+            if (nextOpen >= 0 && nextOpen < closeStart) return true;
+            pos = close.end();
+        }
+        return false;
     }
 
     private void recordAssistantError(AppRow app, LlmRoute route, int status, int round, String reason, String detail) {
@@ -552,6 +1044,54 @@ public class AppAssistantService {
 
     private void emitProvenanceAndDone(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,
                                        long totalTokens, String appId, String uid) throws Exception {
+        emitProvenance(sink, provenance, who, totalTokens, appId, uid);
+        sink.emit("done", Json.obj().put("tokens", totalTokens));
+    }
+
+    private void emitIncompleteDone(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,
+                                    long totalTokens, String appId, String uid,
+                                    List<ExecutedStep> executedSteps, String reason,
+                                    String message, String uncompletedStep) throws Exception {
+        emitProvenance(sink, provenance, who, totalTokens, appId, uid);
+        ObjectNode done = Json.obj()
+                .put("tokens", totalTokens)
+                .put("incomplete", true)
+                .put("reason", reason)
+                .put("message", message)
+                .put("uncompletedStep", uncompletedStep)
+                .put("retryable", true);
+        ArrayNode cs = done.putArray("completedSteps");
+        for (ExecutedStep s : executedSteps) {
+            if (s.ok()) cs.add(s.displayText());
+        }
+        sink.emit("done", done);
+    }
+
+    private void emitUnfinishedAfterTools(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,
+                                          long totalTokens, String appId, String uid,
+                                          List<ExecutedStep> executedSteps, String reason,
+                                          String message, String uncompletedStep,
+                                          StringBuilder answer) throws Exception {
+        if (answer.toString().isBlank()) {
+            StringBuilder md = new StringBuilder();
+            md.append("已执行数据查询，但暂时未能可靠生成最终结论。\n\n");
+            md.append("**已查到哪一步**\n");
+            for (ExecutedStep s : executedSteps) {
+                md.append("- ").append(s.ok() ? "✓ " : "⚠ ").append(s.displayText()).append('\n');
+            }
+            md.append("\n**未完成的步骤**\n");
+            md.append("- ").append(uncompletedStep).append("（").append(message.replaceFirst("，当前内容未完成。$", "")).append("）\n\n");
+            md.append("请点击下方「重试」使用原问题重新生成。");
+            String text = md.toString();
+            answer.setLength(0);
+            answer.append(text);
+            sink.emit("delta", Json.obj().put("text", text));
+        }
+        emitIncompleteDone(sink, provenance, who, totalTokens, appId, uid, executedSteps, reason, message, uncompletedStep);
+    }
+
+    private void emitProvenance(Sink sink, List<Map<String, Object>> provenance, CloudPolicy.Who who,
+                                long totalTokens, String appId, String uid) throws Exception {
         usage.after(appId, uid, "ai", totalTokens);
         String scope = who == null || who.anonymous()
                 ? "访客公开视图"
@@ -559,10 +1099,13 @@ public class AppAssistantService {
         sink.emit("provenance", Json.obj()
                 .put("visitorScope", scope)
                 .set("sources", Json.M.valueToTree(dedupProvenance(provenance))));
-        sink.emit("done", Json.obj().put("tokens", totalTokens));
     }
 
-    private record ToolExecResult(String output, String summary) {}
+    private record ToolExecResult(String output, String summary, boolean ok) {
+        ToolExecResult(String output, String summary) {
+            this(output, summary, true);
+        }
+    }
 
     private ToolExecResult execTool(AppRow app, AppAssistantConfigService.AppConfig cfg,
                                     CloudPolicy.Who who, String visitorLogin, String origin,
@@ -574,14 +1117,14 @@ public class AppAssistantService {
             JsonNode args = argsJson == null || argsJson.isBlank() ? Json.obj() : Json.read(argsJson);
             return switch (name) {
                 case "cloud_list_tables" -> {
-                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     var tables = cloud.tables(app.id());
                     yield new ToolExecResult(Json.write(tables), "共 " + tables.size() + " 张云表");
                 }
                 case "cloud_query" -> {
-                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     String table = args.path("table").asText("").trim();
-                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失");
+                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失", false);
                     Map<String, String> q = new LinkedHashMap<>();
                     int limit = Math.max(1, Math.min(500, args.path("limit").asInt(200)));
                     q.put("limit", String.valueOf(limit));
@@ -603,14 +1146,26 @@ public class AppAssistantService {
                     yield new ToolExecResult(Json.write(stored), "读取 " + rc + " 行");
                 }
                 case "cloud_aggregate" -> {
-                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用");
+                    if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     String table = args.path("table").asText("").trim();
-                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失");
+                    if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失", false);
                     CloudService.Cloud c = cloud.forSite(app.id());
                     var rows = cloud.aggregate(c, table, args.get("spec") != null ? args.get("spec") : args,
                             who == null ? CloudPolicy.Who.ANON : who);
-                    provenance.add(provItem("云表 `" + table + "`", "cloud", rows.size(), "数据库精确聚合"));
-                    yield new ToolExecResult(Json.write(Map.of("table", table, "rows", rows)), "返回 " + rows.size() + " 组聚合");
+                    int totalGroups = rows.size();
+                    boolean truncated = totalGroups > MAX_CLOUD_AGG_ROWS;
+                    var outRows = truncated ? rows.subList(0, MAX_CLOUD_AGG_ROWS) : rows;
+                    provenance.add(provItem("云表 `" + table + "`", "cloud", totalGroups,
+                            truncated ? "数据库精确聚合（已截断前 " + MAX_CLOUD_AGG_ROWS + " 组）" : "数据库精确聚合"));
+                    Map<String, Object> aggBody = new LinkedHashMap<>();
+                    aggBody.put("table", table);
+                    aggBody.put("rows", outRows);
+                    if (truncated) {
+                        aggBody.put("truncated", true);
+                        aggBody.put("totalGroups", totalGroups);
+                    }
+                    yield new ToolExecResult(Json.write(aggBody),
+                            truncated ? "返回前 " + MAX_CLOUD_AGG_ROWS + "/" + totalGroups + " 组聚合" : "返回 " + totalGroups + " 组聚合");
                 }
                 case "source_list" -> {
                     List<Map<String, Object>> list = new ArrayList<>();
@@ -632,7 +1187,7 @@ public class AppAssistantService {
                         if (s.key().equalsIgnoreCase(key) || s.name().equalsIgnoreCase(key)) { matched = s; break; }
                     }
                     if (matched == null) {
-                        yield new ToolExecResult("数据源「" + key + "」未绑定到当前应用，禁止调用。请先用 source_list 查看已绑定清单。", "未绑定拒绝");
+                        yield new ToolExecResult("数据源「" + key + "」未绑定到当前应用，禁止调用。请先用 source_list 查看已绑定清单。", "未绑定拒绝", false);
                     }
                     JsonNode params = args.has("params") && args.get("params").isObject() ? args.get("params") : Json.obj();
                     Map<String, Object> res = sources.query(app.id(), matched.key(), params, origin, visitorLogin);
@@ -652,13 +1207,13 @@ public class AppAssistantService {
                     yield new ToolExecResult(Json.write(ret), rc > 0 ? "获取 " + rc + " 条记录" : "已返回结果");
                 }
                 case "bitable_list" -> {
-                    if (connectors == null || wsBitables.isEmpty()) yield new ToolExecResult("当前未配置可用的飞书多维表格。", "未配置");
+                    if (connectors == null || wsBitables.isEmpty()) yield new ToolExecResult("当前未配置可用的飞书多维表格。", "未配置", false);
                     String cid = args.path("connectorId").asText("").trim();
                     final String reqCid = cid;
                     boolean allowed = wsBitables.stream().anyMatch(b -> reqCid.equals(String.valueOf(b.get("id"))));
                     if (!allowed) {
                         if (cid.isEmpty() && wsBitables.size() == 1) cid = String.valueOf(wsBitables.get(0).get("id"));
-                        else yield new ToolExecResult("指定的飞书多维表格不存在或未启用。", "未启用");
+                        else yield new ToolExecResult("指定的飞书多维表格不存在或未启用。", "未启用", false);
                     }
                     Map<String, Object> opts = new LinkedHashMap<>();
                     opts.put("pageSize", Math.max(1, Math.min(100, args.path("pageSize").asInt(100))));
@@ -676,10 +1231,10 @@ public class AppAssistantService {
                     yield new ToolExecResult(Json.write(out), "读取 " + rc + " 条记录");
                 }
                 case "mcp_call" -> {
-                    if (mcpRegistry == null || allowedMcpKeys.isEmpty()) yield new ToolExecResult("当前助手未挂载企业知识库/MCP。", "未挂载");
+                    if (mcpRegistry == null || allowedMcpKeys.isEmpty()) yield new ToolExecResult("当前助手未挂载企业知识库/MCP。", "未挂载", false);
                     String srv = args.path("server").asText(args.path("serverKey").asText("")).trim();
                     if (!allowedMcpKeys.contains(srv)) {
-                        yield new ToolExecResult("MCP 服务「" + srv + "」不在当前助手授权白名单中。", "未授权");
+                        yield new ToolExecResult("MCP 服务「" + srv + "」不在当前助手授权白名单中。", "未授权", false);
                     }
                     String tool = args.path("tool").asText("search_knowledge").trim();
                     JsonNode toolArgs = args.has("arguments") && args.get("arguments").isObject() ? args.get("arguments") : Json.obj();
@@ -695,19 +1250,19 @@ public class AppAssistantService {
                     int mr = agg.path("matchedRows").asInt(0);
                     yield new ToolExecResult(Json.write(agg), "精确汇总 " + mr + " 行 → " + gc + " 组");
                 }
-                default -> new ToolExecResult("未知工具：" + name, "未知工具");
+                default -> new ToolExecResult("未知工具：" + name, "未知工具", false);
             };
         } catch (ApiException e) {
-            return new ToolExecResult("调用失败（" + e.code() + "）：" + e.getMessage(), "调用受限");
+            return new ToolExecResult("调用失败（" + e.code() + "）：" + e.getMessage(), "调用受限", false);
         } catch (Exception e) {
-            return new ToolExecResult("工具执行异常：" + cap(String.valueOf(e.getMessage()), 200), "执行异常");
+            return new ToolExecResult("工具执行异常：" + cap(String.valueOf(e.getMessage()), 200), "执行异常", false);
         }
     }
 
-    /** 对 Kimi / Moonshot / GLM 路由关闭隐式 CoT 思考，首字延迟从 ~3-8s 降至 ~1s；其他路由保持安全低推理。 */
+    /** 对 Kimi / Moonshot / GLM / DeepSeek 路由关闭隐式 CoT 思考，防止推理耗尽 max_tokens 产出空正文；不支持的网关会在 sendWithCompatRetry 自动降级剥离。 */
     private static boolean applyFastMode(ObjectNode payload, LlmRoute route) {
-        String id = ((route.model() == null ? "" : route.model()) + " " + (route.provider() == null ? "" : route.provider())).toLowerCase();
-        if (id.contains("kimi") || id.contains("moonshot") || id.contains("glm")) {
+        String id = ((route.model() == null ? "" : route.model()) + " " + (route.provider() == null ? "" : route.provider())).toLowerCase(Locale.ROOT);
+        if (id.contains("kimi") || id.contains("moonshot") || id.contains("glm") || id.contains("deepseek")) {
             payload.putObject("thinking").put("type", "disabled");
             return true;
         }
@@ -719,10 +1274,10 @@ public class AppAssistantService {
                                     boolean cloudOn, List<DataSourceService.Source> boundSources,
                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
                                     JsonNode pageCtx, JsonNode history, String userText,
-                                    boolean hasTools, boolean wantsReport) {
+                                    boolean hasTools, ResponseMode mode) {
         ArrayNode msgs = Json.M.createArrayNode();
         msgs.addObject().put("role", "system").put("content",
-                buildSystemPrompt(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, hasTools, wantsReport));
+                buildSystemPrompt(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, hasTools, mode));
         if (history != null && history.isArray()) {
             int start = Math.max(0, history.size() - MAX_MESSAGES);
             for (int i = start; i < history.size(); i++) {
@@ -746,42 +1301,69 @@ public class AppAssistantService {
     private String buildSystemPrompt(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
                                      boolean cloudOn, List<DataSourceService.Source> boundSources,
                                      List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
-                                     boolean hasTools, boolean wantsReport) {
+                                     boolean hasTools, ResponseMode mode) {
         StringBuilder sb = new StringBuilder();
         String assistantName = cfg.name() == null || cfg.name().isBlank() ? AppAssistantConfigService.DEFAULT_NAME : cfg.name();
-        sb.append("你是应用「").append(app.name()).append("」内置的 AI 数据分析副驾驶「").append(assistantName).append("」。\n");
+        var now = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault());
+        String todayStr = now.toLocalDate().toString();
+        String yesterdayStr = now.toLocalDate().minusDays(1).toString();
+        String nowStr = now.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (xxx)"));
+        sb.append("你是应用「").append(app.name()).append("」内置的 AI 助手「").append(assistantName).append("」。\n");
+        sb.append("【当前时间】").append(nowStr).append("（今天=").append(todayStr).append("，昨天=").append(yesterdayStr).append("）。\n");
         if (cfg.systemPersona() != null && !cfg.systemPersona().isBlank()) {
             sb.append("【口吻】").append(cfg.systemPersona()).append('\n');
         }
         sb.append("""
 
                 【核心原则】
-                1. **先给结论再呈图表、严禁编数与原始 JSON**：用简洁专业简体中文作答，先输出 1～2 句核心结论让用户秒读，再按需嵌入下方组件；绝不倾倒原始 JSON 代码块。
-                2. **只读安全**：仅做只读分析与问答，绝不声称修改数据库或代码；引用关键数字时一句话写清来源口径。
+                1. **先给用户要的结果、严禁编数与原始 JSON**：用准确、自然的简体中文作答，正文长度严格匹配任务需要，不铺垫、不堆砌套话，绝不倾倒原始 JSON 代码块。
+                2. **只读安全与口径透明**：仅做只读分析与问答，绝不声称修改数据库或代码；引用关键数字时标清统计时间或来源口径。
                 """);
         if (hasTools) {
             sb.append("""
-                3. **多源精确统计**：凡涉全量/分组汇总，必须先调工具取数，再调 `aggregate_dataset`（或 `cloud_aggregate`）做确定性计算，禁止肉眼心算；若接口分页受限须坦诚说明范围；两步接口（如先取 SQL 再执行）主动连续调用完成。
+                3. **先查数再作答**：凡涉实时计数、对比或分组汇总，必须先调工具取数，必要时调 `aggregate_dataset`（或 `cloud_aggregate`）做确定性计算，禁止肉眼心算或凭记忆猜测；若接口分页受限须坦诚说明范围；两步接口（如先取 SQL 再执行）主动连续调用完成。
                 """);
         }
-        sb.append("""
+        switch (mode) {
+            case DIRECT_LOOKUP -> sb.append("""
 
-                【视觉组件协议（块内必须为单对象 JSON，紧跟 `:::` 结束）】
+                【本轮回答要求：直接查数】
+                - **第 1 行直接给出核实后的数字或明确结果**（不要寒暄、不要先复述问题、不要先写长段背景）。
+                - 需要时在下一行或句末**最多补 1 句**统计时间、表名或筛选口径（若存在其他相近表/状态，用一句话说明是否计入）。
+                - **禁止**展开长篇分析、提出未要求的改进建议，**不要**输出 `:::kpi`、`:::chart`、`:::table`、`:::callout`、`:::report` 或 `:::next` 块。
+                """);
+            case CAUSAL_COMPARE -> sb.append("""
+
+                【本轮回答要求：差异与归因分析】
+                - **先说能由数据直接验证的主要变化**（1～2 句点明核心差值、变化幅度及最突出的分组/类别/状态变化）。
+                - **再给精简证据**（用核实过的分组/对比数字支撑，不堆砌无关背景或套话）。
+                - **严格区分「数据差异」与「业务根因」**：当现有表/字段只能说明“哪里多了/少了”而无法证明真实原因时，**必须明确列出还缺什么数据、字段或记录才能判断原因**（如故障/停机日志、排班人数与处理时长、产线负荷/来料批次等）；严禁把主观猜测写成已证实原因。
+                - 仅在对比维度较多且确实有助于阅读时，才选用单个轻量 `:::table` 或 `:::chart`；不要为了装饰强行堆砌 `:::kpi` 或 `:::next`。
+
+                【可选视觉组件（仅在确有帮助时使用，单对象 JSON，独占一行 `:::` 结束）】
+                - `:::table`：{"title":"对比明细","columns":[{"key":"dim","label":"维度"},{"key":"val","label":"数值","align":"right"}],"rows":[{"dim":"甲班","val":4}]}
+                - `:::chart`：{"type":"bar","title":"标题","xKey":"name","yKey":"value","unit":"条","data":[{"name":"甲班","value":4}]}
+                """);
+            case REPORT -> sb.append("""
+
+                【本轮回答要求：完整可转发报告】
+                - 给出**完整、可直接转发**的汇总报告与精确汇总结果，**正文长度随交付需要自然展开**（不要人为截断或省略关键分组与合计）。
+                - 报告应包含：核心结论（含统计时间与口径）、完整分组汇总表（含合计行）、关键明细/异常项、后续跟进事项；如现有数据缺少根因字段，在报告中如实说明数据缺口。
+                - 先在 `:::report` 外输出 2～3 句简明核心摘要，再输出单个严格合法的 `:::report` 块（JSON 字符串内换行必须写成 `\\n`、双引号必须写成 `\\"`，末尾以独占一行 `:::` 闭合；前端支持一键复制转发、阅读与导出 Word/PDF）：
+                :::report
+                {"title":"分析报告标题","subtitle":"统计时间与数据范围","summary":"一句话执行摘要","kpis":[{"label":"指标","value":"7","unit":"条","delta":"+3","trend":"up"}],"markdown":"## 一、核心结论\\n完整可直接转发的 Markdown 报告正文（含汇总表格、明细与建议）","charts":[{"type":"bar","title":"图表标题","xKey":"name","yKey":"value","unit":"条","data":[{"name":"甲班","value":4}]}]}
+                :::
+                """);
+            case GENERAL -> sb.append("""
+
+                【视觉组件协议（按需使用，不要为简单问题强行堆砌；块内必须为单对象 JSON，独占一行 `:::` 结束）】
                 - `:::kpi`：{"items":[{"label":"总效益","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up","note":"说明"}]}（trend: up|down|flat）
                 - `:::chart`：{"type":"bar","title":"标题","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"T1","value":420.5}]}（type: bar|line|area|donut|hbar）
                 - `:::table`：{"title":"明细","columns":[{"key":"dept","label":"部门"},{"key":"val","label":"数值","align":"right","badge":false}],"rows":[{"dept":"T1","val":128.4}]}
                 - `:::callout`：{"level":"warn","title":"异常提示","body":"说明"}（level: info|success|warn|danger）
-                - `:::next`（每次末尾 2～3 个 ≤16 字追问）：{"items":["按厂区对比","查看异常明细","生成完整分析报告"]}
+                - `:::next`（可选，仅在确实需要引导下钻时附 2～3 个 ≤16 字追问）：{"items":["按厂区对比","查看异常明细"]}
+                - 若用户要完整报告/复盘/Word/PDF，可输出 `:::report`（含 title/subtitle/summary/kpis/markdown/charts 字段）。
                 """);
-        if (wantsReport) {
-            sb.append("""
-                - `:::report`（用户要报告/复盘/Word/PDF 时必须使用，先给 1～2 句简短导语再输出本块，前端支持一键直接下载 Word 与 PDF）：
-                :::report
-                {"title":"分析报告标题","subtitle":"数据范围","summary":"一句话执行摘要","kpis":[{"label":"指标","value":"1,284.6","unit":"万元","delta":"+12.4%","trend":"up"}],"markdown":"## 一、总体概览\\n完整结构化 Markdown 正文（含表格与建议）","charts":[{"type":"bar","title":"图表标题","xKey":"name","yKey":"value","unit":"万元","data":[{"name":"A","value":100}]}]}
-                :::
-                """);
-        } else {
-            sb.append("- 若用户要完整报告/复盘/Word/PDF，可输出 `:::report`（含 title/subtitle/summary/kpis/markdown/charts 字段）。\n");
         }
 
         // 自动装配应用自身知识（精简压缩 token，显著降低首字耗时）

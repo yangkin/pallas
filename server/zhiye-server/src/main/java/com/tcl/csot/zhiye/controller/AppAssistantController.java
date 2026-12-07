@@ -35,7 +35,18 @@ public class AppAssistantController {
     private final AppAssistantConfigService configs;
     private final CloudService cloud;
     private final AccessService access;
-    private final ConcurrentHashMap<String, AtomicBoolean> activeRuns = new ConcurrentHashMap<>();
+    private record ActiveRun(AtomicBoolean cancelled, AtomicBoolean completed, Object writeLock, SseEmitter emitter) {
+        void abortNow() {
+            cancelled.set(true);
+            if (completed.compareAndSet(false, true)) {
+                synchronized (writeLock) {
+                    try { emitter.complete(); } catch (Exception ignored) { }
+                }
+            }
+        }
+    }
+
+    private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RemoteStopService remoteStop;
 
@@ -79,8 +90,12 @@ public class AppAssistantController {
         String runId = body == null ? "" : body.path("runId").asText("").trim();
         String runKey = caller.appId() + ":" + (runId.isEmpty() ? java.util.UUID.randomUUID().toString() : runId);
         AtomicBoolean cancelled = new AtomicBoolean(false);
-        AtomicBoolean prev = activeRuns.put(runKey, cancelled);
-        if (prev != null) prev.set(true);
+        SseEmitter emitter = new SseEmitter(0L);
+        AtomicBoolean completed = new AtomicBoolean(false);
+        Object writeLock = new Object();
+        ActiveRun activeRun = new ActiveRun(cancelled, completed, writeLock, emitter);
+        ActiveRun prev = activeRuns.put(runKey, activeRun);
+        if (prev != null) prev.abortNow();
         final java.time.Instant startedAt = (remoteStop != null && !runId.isEmpty())
                 ? remoteStop.clearAndMarkStart("ast:" + runKey)
                 : java.time.Instant.now();
@@ -100,9 +115,6 @@ public class AppAssistantController {
             return false;
         };
 
-        SseEmitter emitter = new SseEmitter(0L);
-        AtomicBoolean completed = new AtomicBoolean(false);
-        Object writeLock = new Object();
         emitter.onTimeout(() -> {
             cancelled.set(true);
             completed.set(true);
@@ -184,7 +196,7 @@ public class AppAssistantController {
             } finally {
                 completed.set(true);
                 heartbeat.interrupt();
-                activeRuns.remove(runKey, cancelled);
+                activeRuns.remove(runKey, activeRun);
             }
         });
         return emitter;
@@ -199,9 +211,9 @@ public class AppAssistantController {
         if (runId.isEmpty()) return Map.of("stopped", false);
         String key = caller.appId() + ":" + runId;
         if (remoteStop != null) remoteStop.signalStop("ast:" + key);
-        AtomicBoolean flag = activeRuns.remove(key);
-        if (flag != null) {
-            flag.set(true);
+        ActiveRun run = activeRuns.remove(key);
+        if (run != null) {
+            run.abortNow();
             return Map.of("stopped", true);
         }
         return Map.of("stopped", false, "remoteSignaled", remoteStop != null);

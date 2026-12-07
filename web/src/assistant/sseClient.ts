@@ -26,12 +26,41 @@ export interface ProvenancePayload {
   sources?: { name: string; kind: string; rows?: number; scope?: string }[];
 }
 
+export interface DoneMeta {
+  tokens?: number;
+  incomplete?: boolean;
+  reason?: string;
+  message?: string;
+  completedSteps?: string[];
+  uncompletedStep?: string;
+  retryable?: boolean;
+}
+
+export class AssistantStreamError extends Error {
+  code?: string;
+  incomplete?: boolean;
+  completedSteps?: string[];
+  uncompletedStep?: string;
+  constructor(
+    message: string,
+    meta?: { code?: string; incomplete?: boolean; completedSteps?: string[]; uncompletedStep?: string },
+  ) {
+    super(message);
+    this.name = 'AssistantStreamError';
+    this.code = meta?.code;
+    this.incomplete = meta?.incomplete;
+    this.completedSteps = meta?.completedSteps;
+    this.uncompletedStep = meta?.uncompletedStep;
+  }
+}
+
 export interface StreamHandlers {
   onStatus?: (label: string) => void;
   onStepDone?: (step: { label: string; detail: string }) => void;
   onResetDelta?: () => void;
   onDelta: (text: string) => void;
   onProvenance?: (prov: ProvenancePayload) => void;
+  onDone?: (meta: DoneMeta) => void;
 }
 
 function authHeaders(cfg: AssistantRuntimeCfg): Record<string, string> {
@@ -94,8 +123,31 @@ export async function streamAssistantChat(
     else if (ev === 'step_done') handlers.onStepDone?.({ label: String(data.label ?? ''), detail: String(data.detail ?? '') });
     else if (ev === 'reset_delta') handlers.onResetDelta?.();
     else if (ev === 'provenance') handlers.onProvenance?.(data as unknown as ProvenancePayload);
-    else if (ev === 'done') finished = true;
-    else if (ev === 'error') throw new Error(String(data.message ?? '分析中断，请稍后重试。'));
+    else if (ev === 'done') {
+      finished = true;
+      const completedSteps = Array.isArray(data.completedSteps)
+        ? data.completedSteps.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : undefined;
+      handlers.onDone?.({
+        tokens: typeof data.tokens === 'number' ? data.tokens : undefined,
+        incomplete: data.incomplete === true,
+        reason: typeof data.reason === 'string' ? data.reason : undefined,
+        message: typeof data.message === 'string' ? data.message : undefined,
+        completedSteps,
+        uncompletedStep: typeof data.uncompletedStep === 'string' ? data.uncompletedStep : undefined,
+        retryable: typeof data.retryable === 'boolean' ? data.retryable : undefined,
+      });
+    } else if (ev === 'error') {
+      const completedSteps = Array.isArray(data.completedSteps)
+        ? data.completedSteps.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : undefined;
+      throw new AssistantStreamError(String(data.message ?? '分析中断，请稍后重试。'), {
+        code: typeof data.code === 'string' ? data.code : undefined,
+        incomplete: data.incomplete === true,
+        completedSteps,
+        uncompletedStep: typeof data.uncompletedStep === 'string' ? data.uncompletedStep : undefined,
+      });
+    }
   };
 
   for (;;) {
@@ -112,7 +164,11 @@ export async function streamAssistantChat(
   buf += decoder.decode();
   if (buf) consume(buf.replace(/\r$/, ''));
   if (!finished && !signal.aborted) {
-    throw new Error('分析连接意外中断，请重试。');
+    throw new AssistantStreamError('分析连接意外中断，当前内容未完成，请点击「重试」。', {
+      code: 'STREAM_INTERRUPTED',
+      incomplete: true,
+      uncompletedStep: '接收完整回复正文',
+    });
   }
 }
 

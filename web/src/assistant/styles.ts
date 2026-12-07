@@ -407,6 +407,67 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px;
 }
 .p-err-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.p-msg.assistant.incomplete {
+  border-color: #fcd34d;
+  background: linear-gradient(180deg, #fffdf5 0%, #ffffff 42px);
+}
+.p-incomplete-banner {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 10px; border-radius: 9px; margin-bottom: 4px;
+  background: #fffbeb; border: 1px solid #fde68a; color: #92400e;
+  font-size: 12px; line-height: 1.45;
+}
+.p-incomplete-badge {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 7px; border-radius: 999px;
+  background: #f59e0b; color: #ffffff;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+}
+.p-incomplete-card {
+  border: 1.5px dashed #f59e0b;
+  border-radius: 12px;
+  background: #fffdf7;
+  padding: 12px 13px;
+  margin: 6px 0;
+}
+.p-incomplete-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.p-incomplete-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 700; color: #92400e;
+  background: #fef3c7; border: 1px solid #fde68a;
+  padding: 2px 8px; border-radius: 999px;
+}
+.p-incomplete-meta { font-size: 11px; color: #b45309; }
+.p-incomplete-md {
+  max-height: 300px; overflow-y: auto;
+  padding: 8px 10px; border-radius: 8px;
+  background: #ffffff; border: 1px solid #fef3c7;
+  margin-top: 6px;
+}
+.p-incomplete-fade {
+  margin-top: 6px; font-size: 11.5px; color: #b45309; font-style: italic;
+}
+.p-incomplete-steps {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px 10px; border-radius: 9px;
+  background: #fffbeb; border: 1px solid #fde68a;
+  font-size: 12px; color: #78350f;
+}
+.p-incomplete-step-title { font-weight: 700; color: #92400e; margin-top: 2px; }
+.p-incomplete-step-row { display: flex; align-items: flex-start; gap: 6px; }
+.p-incomplete-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 10px; margin-top: 4px;
+  background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12px;
+}
+.p-incomplete-prompt {
+  color: #78350f; font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
+}
+.p-live-status.inline-foot { margin-top: 6px; align-self: flex-start; }
 
 /* 底部输入区 */
 .p-foot {

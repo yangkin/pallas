@@ -3,24 +3,31 @@ import DOMPurify from 'dompurify';
 import { ASSISTANT_CSS } from './styles';
 import { collectPageContext } from './contextCollector';
 import { downloadSvgAsPng, renderChartSvg, resolveKeys } from './charts';
-import { PENDING_LABELS, parseAssistantContent, type ChartSpec, type ReportSpec, type TableSpec } from './protocol';
+import {
+  BLOCK_TYPE_LABELS,
+  PENDING_LABELS,
+  parseAssistantContent,
+  type AssistantPart,
+  type ChartSpec,
+  type ReportSpec,
+  type TableSpec,
+} from './protocol';
 import { exportReportDocx, exportReportMarkdown, exportReportPdf, exportTableCsv, messageToReportSpec } from './reportExport';
 import {
+  AssistantStreamError,
   pushReportFeishu,
   stopAssistantRun,
   streamAssistantChat,
   type AssistantRuntimeCfg,
-  type ProvenancePayload,
+  type DoneMeta,
 } from './sseClient';
-
-interface StoredMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  steps?: { label: string; detail: string }[];
-  provenance?: ProvenancePayload;
-  error?: string;
-}
+import {
+  buildChatHistory,
+  canExportMessage,
+  finalizeAssistantMessage,
+  prepareRetryInPlace,
+  type StoredMessage,
+} from './state';
 
 declare global {
   interface Window {
@@ -78,11 +85,13 @@ class PallasAppAssistant extends HTMLElement {
   private currentRunId = '';
   private abortCtrl: AbortController | null = null;
   private activeReport: ReportSpec | null = null;
+  private activeReportAllowExport = true;
+  private liveMsgId = '';
 
   // 运行期渲染索引（供点击图表导出/表排序/研报打开使用）
   private chartRegistry = new Map<string, { spec: ChartSpec; mode: 'chart' | 'table' }>();
   private tableRegistry = new Map<string, { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string }>();
-  private reportRegistry = new Map<string, ReportSpec>();
+  private reportRegistry = new Map<string, { spec: ReportSpec; allowExport: boolean }>();
   private expandedSteps = new Set<string>();
 
   private fabEl!: HTMLButtonElement;
@@ -113,7 +122,27 @@ class PallasAppAssistant extends HTMLElement {
       const raw = localStorage.getItem(this.storageKey());
       if (raw) {
         const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) this.messages = arr.slice(-30);
+        if (Array.isArray(arr)) {
+          this.messages = (arr.slice(-30) as StoredMessage[]).map((m, idx, list) => {
+            if (m && m.role === 'assistant') {
+              const prev = idx > 0 ? list[idx - 1] : undefined;
+              if (!m.retryPrompt && prev?.role === 'user' && prev.content?.trim()) {
+                m.retryPrompt = prev.content.trim();
+              }
+              if (!m.incomplete && !m.error) {
+                const parts = parseAssistantContent(m.content || '', false);
+                if (parts.some((p) => p.kind === 'incomplete_block')) {
+                  m.incomplete = true;
+                  m.incompleteReason = '部分报告或组件结构未闭合或格式异常，当前内容未完成，请点击「重试」。';
+                } else if (!parts.some((p) => p.kind !== 'next')) {
+                  m.incomplete = true;
+                  m.incompleteReason = '该条历史回复缺少可显示正文，请点击「重试」。';
+                }
+              }
+            }
+            return m;
+          });
+        }
       }
     } catch {
       // sandbox opaque origin 可能禁用 localStorage，静默降级为内存态
@@ -326,16 +355,21 @@ class PallasAppAssistant extends HTMLElement {
         }
       } else if (act === 'report-open') {
         const rid = target.dataset.rid || '';
-        const rep = this.reportRegistry.get(rid);
-        if (rep) {
-          this.activeReport = rep;
+        const entry = this.reportRegistry.get(rid);
+        if (entry) {
+          this.activeReport = entry.spec;
+          this.activeReportAllowExport = entry.allowExport;
           this.wideState = true;
           this.drawerEl.classList.add('wide');
           this.renderReportOverlay();
         }
       } else if (act === 'report-close') {
         this.activeReport = null;
+        this.activeReportAllowExport = true;
         this.renderReportOverlay();
+      } else if (act === 'report-copy') {
+        const rep = this.resolveReport(target.dataset.rid);
+        if (rep) void this.copyForwardableReport(rep);
       } else if (act === 'report-docx') {
         const rep = this.resolveReport(target.dataset.rid);
         if (rep) { exportReportDocx(rep); this.showToast('已导出 Word (.docx) 报告'); }
@@ -356,22 +390,8 @@ class PallasAppAssistant extends HTMLElement {
         if (rep) void this.handlePushFeishu(rep, target as HTMLButtonElement);
       } else if (act === 'retry-msg') {
         const mid = target.dataset.mid || '';
-        const idx = this.messages.findIndex((m) => m.id === mid);
-        if (idx >= 0 && !this.streaming) {
-          const prevUser = idx > 0 && this.messages[idx - 1].role === 'user' ? this.messages[idx - 1].content.trim() : '';
-          if (prevUser) {
-            this.messages.splice(idx - 1, 2);
-            this.saveHistory();
-            void this.send(prevUser);
-          }
-        }
-      } else if (act === 'continue-msg') {
-        const mid = target.dataset.mid || '';
-        const m = this.messages.find((x) => x.id === mid);
-        if (m && !this.streaming) {
-          delete m.error;
-          this.saveHistory();
-          void this.send('请紧接上文继续完成分析并补全剩余结论');
+        if (mid && !this.streaming) {
+          void this.retryMessage(mid);
         }
       }
     });
@@ -432,8 +452,11 @@ class PallasAppAssistant extends HTMLElement {
   }
 
   private resolveReport(rid?: string): ReportSpec | null {
-    if (rid && this.reportRegistry.has(rid)) return this.reportRegistry.get(rid)!;
-    return this.activeReport;
+    if (rid && this.reportRegistry.has(rid)) {
+      const entry = this.reportRegistry.get(rid)!;
+      return entry.allowExport ? entry.spec : null;
+    }
+    return this.activeReportAllowExport ? this.activeReport : null;
   }
 
   private resolveMessageReport(mid?: string): ReportSpec | null {
@@ -441,8 +464,9 @@ class PallasAppAssistant extends HTMLElement {
     const idx = this.messages.findIndex((m) => m.id === mid);
     if (idx < 0) return null;
     const m = this.messages[idx];
+    if (!canExportMessage(m, this.streaming && m.id === this.liveMsgId)) return null;
     const parts = parseAssistantContent(m.content, false);
-    const prevUser = idx > 0 && this.messages[idx - 1].role === 'user' ? this.messages[idx - 1].content.trim() : '';
+    const prevUser = m.retryPrompt?.trim() || (idx > 0 && this.messages[idx - 1].role === 'user' ? this.messages[idx - 1].content.trim() : '');
     const title = prevUser
       ? prevUser.replace(/\s+/g, ' ').slice(0, 32)
       : `${this.cfg.assistant?.name || 'Pallas 应用助手'} · 分析结论`;
@@ -484,16 +508,63 @@ class PallasAppAssistant extends HTMLElement {
     }
   }
 
+  private async copyForwardableReport(rep: ReportSpec): Promise<void> {
+    const lines = [rep.title];
+    if (rep.subtitle) lines.push(rep.subtitle);
+    if (rep.summary) lines.push('', `摘要：${rep.summary}`);
+    lines.push('', rep.markdown);
+    const text = lines.join('\n').trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      this.showToast('已复制完整报告正文，可直接转发');
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        this.showToast('已复制完整报告正文，可直接转发');
+      } catch {
+        this.showToast('复制失败，请展开报告手动复制');
+      }
+    }
+  }
+
   private stop(): void {
     const rid = this.currentRunId;
+    const liveMsg = this.liveMsgId ? this.messages.find((m) => m.id === this.liveMsgId) : undefined;
     this.abortCtrl?.abort();
     this.abortCtrl = null;
     this.streaming = false;
     this.currentStatus = '';
+    this.currentRunId = '';
+    this.liveMsgId = '';
+    if (liveMsg) {
+      finalizeAssistantMessage(liveMsg, {
+        aborted: true,
+        parts: parseAssistantContent(liveMsg.content, false),
+      });
+      this.saveHistory();
+    }
     this.updateSendButton();
     if (rid) void stopAssistantRun(this.cfg, rid);
     this.renderMessages();
-    this.showToast('已停止当前分析');
+    this.showToast('已停止生成，当前内容已标为未完成');
+  }
+
+  private async retryMessage(assistantMsgId: string): Promise<void> {
+    if (this.streaming) return;
+    const plan = prepareRetryInPlace(this.messages, assistantMsgId, 16);
+    if (!plan) {
+      this.showToast('未找到可重试的原问题');
+      return;
+    }
+    this.saveHistory();
+    await this.executeStreamTurn(plan.prompt, plan.assistantMsg, plan.history, false);
   }
 
   private updateSendButton(): void {
@@ -518,23 +589,35 @@ class PallasAppAssistant extends HTMLElement {
       this.inputEl.style.height = '24px';
     }
 
-    const history = this.messages
-      .filter((m) => !m.error && m.content.trim())
-      .slice(-16)
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    const userMsg: StoredMessage = { id: 'u_' + Date.now(), role: 'user', content: text };
-    const assistantMsg: StoredMessage = { id: 'a_' + Date.now(), role: 'assistant', content: '', steps: [] };
+    const history = buildChatHistory(this.messages, 16);
+    const now = Date.now();
+    const userMsg: StoredMessage = { id: 'u_' + now, role: 'user', content: text };
+    const assistantMsg: StoredMessage = {
+      id: 'a_' + now,
+      role: 'assistant',
+      content: '',
+      steps: [],
+      retryPrompt: text,
+    };
     this.messages.push(userMsg, assistantMsg);
+    await this.executeStreamTurn(text, assistantMsg, history, true);
+  }
 
+  private async executeStreamTurn(
+    text: string,
+    assistantMsg: StoredMessage,
+    history: { role: 'user' | 'assistant'; content: string }[],
+    scrollBottom: boolean,
+  ): Promise<void> {
     const runId = 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     this.currentRunId = runId;
+    this.liveMsgId = assistantMsg.id;
     this.streaming = true;
     this.currentStatus = '正在理解你的问题…';
     const ctrl = new AbortController();
     this.abortCtrl = ctrl;
     this.updateSendButton();
-    this.renderMessages(true);
+    this.renderMessages(scrollBottom);
 
     const pageContext = this.includePageCtx && this.cfg.assistant?.pageContext !== false ? collectPageContext() : undefined;
     if (pageContext) this.refreshContextLabel();
@@ -547,10 +630,15 @@ class PallasAppAssistant extends HTMLElement {
       rafId = requestAnimationFrame(() => {
         rafPending = false;
         rafId = 0;
-        if (!this.streaming) return;
+        if (!this.streaming || this.liveMsgId !== assistantMsg.id) return;
         this.updateLiveBubble(assistantMsg);
       });
     };
+
+    let doneMeta: DoneMeta | undefined;
+    let errMessage: string | undefined;
+    let errMeta: { incomplete?: boolean; completedSteps?: string[]; uncompletedStep?: string } | undefined;
+    let aborted = false;
 
     try {
       await streamAssistantChat(
@@ -577,12 +665,24 @@ class PallasAppAssistant extends HTMLElement {
             assistantMsg.provenance = prov;
             scheduleRender();
           },
+          onDone: (meta) => {
+            doneMeta = meta;
+          },
         },
         ctrl.signal,
       );
     } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        assistantMsg.error = err instanceof Error ? err.message : '分析失败，请稍后重试。';
+      if (ctrl.signal.aborted || (err as { name?: string })?.name === 'AbortError') {
+        aborted = true;
+      } else if (err instanceof AssistantStreamError) {
+        errMessage = err.message;
+        errMeta = {
+          incomplete: err.incomplete,
+          completedSteps: err.completedSteps,
+          uncompletedStep: err.uncompletedStep,
+        };
+      } else {
+        errMessage = err instanceof Error ? err.message : '分析失败，请稍后重试。';
       }
     } finally {
       if (rafId) {
@@ -590,18 +690,24 @@ class PallasAppAssistant extends HTMLElement {
         rafId = 0;
         rafPending = false;
       }
+      if (ctrl.signal.aborted) aborted = true;
       if (this.abortCtrl === ctrl) {
         this.abortCtrl = null;
         this.streaming = false;
         this.currentStatus = '';
         this.currentRunId = '';
+        this.liveMsgId = '';
         this.updateSendButton();
       }
-      if (!assistantMsg.content && !assistantMsg.error) {
-        this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
-      }
+      finalizeAssistantMessage(assistantMsg, {
+        aborted,
+        errMessage,
+        errMeta,
+        doneMeta,
+        parts: parseAssistantContent(assistantMsg.content, false),
+      });
       this.saveHistory();
-      this.renderMessages(true);
+      this.renderMessages(scrollBottom);
     }
   }
 
@@ -626,13 +732,12 @@ class PallasAppAssistant extends HTMLElement {
       `);
     }
 
-    const lastIdx = this.messages.length - 1;
-    this.messages.forEach((m, idx) => {
+    this.messages.forEach((m) => {
       if (m.role === 'user') {
         chunks.push(`<div class="p-msg user"><div class="p-msg-user-bubble">${esc(m.content)}</div></div>`);
         return;
       }
-      const isLive = this.streaming && idx === lastIdx;
+      const isLive = this.streaming && m.id === this.liveMsgId;
       chunks.push(this.renderAssistantBubble(m, isLive));
     });
 
@@ -656,11 +761,24 @@ class PallasAppAssistant extends HTMLElement {
   }
 
   private renderAssistantBubble(m: StoredMessage, isLive: boolean): string {
-    return `<article class="p-msg assistant" data-msg-id="${esc(m.id)}">${this.renderAssistantBubbleInner(m, isLive)}</article>`;
+    const cls = !isLive && m.incomplete ? 'p-msg assistant incomplete' : 'p-msg assistant';
+    const stateAttr = !isLive && m.incomplete ? ' data-incomplete="true"' : '';
+    return `<article class="${cls}" data-msg-id="${esc(m.id)}"${stateAttr}>${this.renderAssistantBubbleInner(m, isLive)}</article>`;
   }
 
   private renderAssistantBubbleInner(m: StoredMessage, isLive: boolean): string {
     const html: string[] = [];
+    const allowExport = canExportMessage(m, isLive);
+
+    if (!isLive && m.incomplete) {
+      const bannerText = m.incompleteReason || '当前内容未完成，请点击下方「重试」。';
+      html.push(`
+        <div class="p-incomplete-banner" role="status">
+          <span class="p-incomplete-badge">未完成</span>
+          <span>${esc(bannerText)}</span>
+        </div>
+      `);
+    }
 
     // 透明执行步骤轨迹
     const steps = m.steps ?? [];
@@ -751,23 +869,47 @@ class PallasAppAssistant extends HTMLElement {
         `);
       } else if (part.kind === 'report') {
         hasReportCard = true;
-        this.reportRegistry.set(key, part.spec);
-        html.push(this.renderReportCard(key, part.spec));
+        this.reportRegistry.set(key, { spec: part.spec, allowExport });
+        html.push(this.renderReportCard(key, part.spec, allowExport));
+      } else if (part.kind === 'incomplete_block') {
+        html.push(this.renderIncompleteBlock(part));
       } else if (part.kind === 'next') {
         nextChips = part.items;
       }
     });
 
-    if (m.error) {
-      const hasPartial = m.content.trim().length > 0;
+    if (isLive && m.content && this.currentStatus && /(续写|重试|收尾|整理)/.test(this.currentStatus)) {
+      html.push(`<div class="p-live-status inline-foot"><span class="p-spinner"></span><span>${esc(this.currentStatus)}</span></div>`);
+    }
+
+    if (!isLive && m.incomplete) {
+      const hasBodyText = m.content.trim().length > 0;
+      const doneSteps = m.completedSteps ?? [];
+      if (!hasBodyText && (doneSteps.length > 0 || m.uncompletedStep)) {
+        html.push(`
+          <div class="p-incomplete-steps">
+            ${doneSteps.length ? `<div class="p-incomplete-step-title">已查到哪一步</div>${doneSteps.map((s) => `<div class="p-incomplete-step-row"><span class="p-step-check">✓</span><span>${esc(s)}</span></div>`).join('')}` : ''}
+            ${m.uncompletedStep ? `<div class="p-incomplete-step-title">未完成步骤</div><div class="p-incomplete-step-row"><span>○</span><span>${esc(m.uncompletedStep)}</span></div>` : ''}
+          </div>
+        `);
+      }
+      const promptHint = m.retryPrompt ? `原问题：${m.retryPrompt}` : '将使用原问题重新生成';
+      html.push(`
+        <div class="p-incomplete-foot">
+          <span class="p-incomplete-prompt" title="${esc(m.retryPrompt ?? '')}">${esc(promptHint)}</span>
+          <div class="p-err-actions">
+            <button type="button" class="p-mini-btn primary" data-act="retry-msg" data-mid="${esc(m.id)}" title="${esc(promptHint)}">重试</button>
+          </div>
+        </div>
+      `);
+    } else if (m.error) {
       html.push(`
         <div class="p-err">
           <span>${esc(m.error)}</span>
           ${
             !isLive
               ? `<div class="p-err-actions">
-                  <button type="button" class="p-mini-btn" data-act="retry-msg" data-mid="${esc(m.id)}">重试</button>
-                  ${hasPartial ? `<button type="button" class="p-mini-btn primary" data-act="continue-msg" data-mid="${esc(m.id)}">继续生成</button>` : ''}
+                  <button type="button" class="p-mini-btn primary" data-act="retry-msg" data-mid="${esc(m.id)}">重试</button>
                 </div>`
               : ''
           }
@@ -775,9 +917,9 @@ class PallasAppAssistant extends HTMLElement {
       `);
     }
 
-    // 对非研报卡片但含图表/指标/长分析的回答，也支持一键导出 Word / PDF
+    // 对非研报卡片但含图表/指标/长分析的完整回答，支持一键导出 Word / PDF（未完成/报错绝不提供导出）
     const ast = this.cfg.assistant;
-    if (!isLive && !m.error && !hasReportCard && ast?.reportExport && (hasRichVisual || m.content.trim().length >= 140)) {
+    if (allowExport && !hasReportCard && ast?.reportExport && (hasRichVisual || m.content.trim().length >= 140)) {
       html.push(`
         <div class="p-msg-export-bar">
           <button type="button" class="p-mini-btn" data-act="msg-docx" data-mid="${esc(m.id)}">导出 Word</button>
@@ -912,20 +1054,44 @@ class PallasAppAssistant extends HTMLElement {
     `;
   }
 
-  private renderReportCard(rid: string, rep: ReportSpec): string {
+  private renderIncompleteBlock(part: Extract<AssistantPart, { kind: 'incomplete_block' }>): string {
+    const typeLabel = BLOCK_TYPE_LABELS[part.blockType] || '内容';
+    const stateLabel = part.reason === 'unclosed' ? '未生成完（已截断）' : '格式异常（未完成）';
+    const hasExtracted = Boolean(part.title || part.summary || part.partialMarkdown);
+    return `
+      <div class="p-incomplete-card" data-incomplete-block="${esc(part.blockType)}">
+        <div class="p-incomplete-card-head">
+          <span class="p-incomplete-tag">⚠ ${esc(typeLabel)} · ${esc(stateLabel)}</span>
+          ${part.rawChars > 0 ? `<span class="p-incomplete-meta">已接收 ${part.rawChars} 字符</span>` : ''}
+        </div>
+        ${part.title ? `<div class="p-report-title">${esc(part.title)}</div>` : ''}
+        ${part.subtitle ? `<div class="p-report-sub">${esc(part.subtitle)}</div>` : ''}
+        ${part.summary ? `<div class="p-report-sum">${esc(part.summary)}</div>` : ''}
+        ${part.partialMarkdown ? `<div class="p-incomplete-md p-md">${renderMd(part.partialMarkdown)}</div>` : ''}
+        <div class="p-incomplete-fade">${
+          hasExtracted
+            ? '… 仅展示中断前已收到的部分内容，不视为完整报告，请点击下方「重试」重新生成。'
+            : `已接收部分 ${esc(typeLabel)} 数据，但在完成前中断，无法解析完整内容，请点击下方「重试」。`
+        }</div>
+      </div>
+    `;
+  }
+
+  private renderReportCard(rid: string, rep: ReportSpec, allowExport = true): string {
     const ast = this.cfg.assistant!;
     return `
       <div class="p-report-card">
-        <div class="p-report-tag">📊 AI 结构化分析报告</div>
+        <div class="p-report-tag">${allowExport ? '📊 AI 结构化分析报告' : '⚠ 报告预览（当前回复未完成）'}</div>
         <div class="p-report-title">${esc(rep.title)}</div>
         ${rep.subtitle ? `<div class="p-report-sub">${esc(rep.subtitle)}</div>` : ''}
         ${rep.summary ? `<div class="p-report-sum">${esc(rep.summary)}</div>` : ''}
         <div class="p-report-actions">
-          <button type="button" class="p-mini-btn primary" data-act="report-open" data-rid="${esc(rid)}">展开沉浸阅读</button>
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-docx" data-rid="${esc(rid)}">导出 Word</button>` : ''}
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-pdf" data-rid="${esc(rid)}">导出 PDF</button>` : ''}
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-md" data-rid="${esc(rid)}">Markdown</button>` : ''}
-          ${ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu" data-rid="${esc(rid)}">推送飞书群</button>` : ''}
+          <button type="button" class="p-mini-btn primary" data-act="report-open" data-rid="${esc(rid)}">${allowExport ? '展开沉浸阅读' : '查看已生成预览'}</button>
+          ${allowExport ? `<button type="button" class="p-mini-btn" data-act="report-copy" data-rid="${esc(rid)}">复制正文</button>` : ''}
+          ${allowExport && ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-docx" data-rid="${esc(rid)}">导出 Word</button>` : ''}
+          ${allowExport && ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-pdf" data-rid="${esc(rid)}">导出 PDF</button>` : ''}
+          ${allowExport && ast.reportExport ? `<button type="button" class="p-mini-btn" data-act="report-md" data-rid="${esc(rid)}">Markdown</button>` : ''}
+          ${allowExport && ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu" data-rid="${esc(rid)}">推送飞书群</button>` : ''}
         </div>
       </div>
     `;
@@ -965,9 +1131,10 @@ class PallasAppAssistant extends HTMLElement {
           ${rep.subtitle ? `<div class="p-sub">${esc(rep.subtitle)}</div>` : ''}
         </div>
         <div class="p-card-tools">
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-docx">导出 Word</button>` : ''}
-          ${ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-pdf">导出 PDF</button>` : ''}
-          ${ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu">推飞书群</button>` : ''}
+          ${this.activeReportAllowExport ? `<button type="button" class="p-mini-btn" data-act="report-copy">复制正文</button>` : ''}
+          ${this.activeReportAllowExport && ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-docx">导出 Word</button>` : ''}
+          ${this.activeReportAllowExport && ast.reportExport ? `<button type="button" class="p-mini-btn primary" data-act="report-pdf">导出 PDF</button>` : ''}
+          ${this.activeReportAllowExport && ast.feishuPush ? `<button type="button" class="p-mini-btn" data-act="report-feishu">推飞书群</button>` : ''}
           <button type="button" class="p-mini-btn" data-act="report-close">返回对话</button>
         </div>
       </div>

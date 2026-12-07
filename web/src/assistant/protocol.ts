@@ -62,7 +62,17 @@ export type AssistantPart =
   | { kind: 'callout'; spec: CalloutSpec }
   | { kind: 'report'; spec: ReportSpec }
   | { kind: 'next'; items: string[] }
-  | { kind: 'pending'; blockType: BlockType; hint?: string };
+  | { kind: 'pending'; blockType: BlockType; hint?: string }
+  | {
+      kind: 'incomplete_block';
+      blockType: BlockType;
+      reason: 'unclosed' | 'malformed';
+      title?: string;
+      subtitle?: string;
+      summary?: string;
+      partialMarkdown?: string;
+      rawChars: number;
+    };
 
 const OPEN_RE = /^:::(kpi|chart|table|callout|report|next)\s*$/m;
 const CLOSE_RE = /^:::\s*$/m;
@@ -100,9 +110,14 @@ export function parseAssistantContent(raw: string, streaming = false): Assistant
             ? `已生成 ${chars} 字…`
             : undefined;
         parts.push({ kind: 'pending', blockType, hint });
-      } else {
-        const parsed = tryBuildBlock(blockType, afterOpen.trim());
-        if (parsed) parts.push(parsed);
+      } else if (blockType !== 'next') {
+        const trimmed = afterOpen.trim();
+        const parsed = tryBuildBlock(blockType, trimmed);
+        if (parsed) {
+          parts.push(parsed);
+        } else {
+          parts.push(buildIncompleteBlock(blockType, trimmed, 'unclosed'));
+        }
       }
       break;
     }
@@ -111,10 +126,14 @@ export function parseAssistantContent(raw: string, streaming = false): Assistant
     const parsed = tryBuildBlock(blockType, bodyStr);
     if (parsed) {
       parts.push(parsed);
-    } else if (bodyStr && blockType !== 'next') {
-      // 容错降级：绝不扔原始大段 JSON；只提取可读说明或忽略
-      const fallback = extractReadableFallback(bodyStr);
-      if (fallback) parts.push({ kind: 'markdown', text: fallback });
+    } else if (blockType !== 'next') {
+      // 容错降级：非 JSON 的可读 Markdown 保留原文；畸形 JSON 块尽量抢救可读字段并标为未完成，绝不静默丢成空白
+      const fallback = bodyStr ? extractReadableFallback(bodyStr) : '';
+      if (fallback) {
+        parts.push({ kind: 'markdown', text: fallback });
+      } else {
+        parts.push(buildIncompleteBlock(blockType, bodyStr, 'malformed'));
+      }
     }
     rest = afterOpen.slice(closeMatch.index + closeMatch[0].length).replace(/^\n/, '');
   }
@@ -279,9 +298,91 @@ function tryParseJson(raw: string): unknown {
 
 function extractReadableFallback(raw: string): string {
   // 如果像畸形 JSON，绝不原文甩给用户
-  if (raw.startsWith('{') || raw.startsWith('[')) return '';
+  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  if (cleaned.startsWith('{') || cleaned.startsWith('[')) return '';
   return raw;
 }
+
+const KNOWN_NEXT_KEY_RE = /^\s*(?:,\s*"(?:title|subtitle|summary|kpis|markdown|content|body|text|charts|type|xKey|yKey|unit|data|columns|rows|items|level|note|delta|trend)"\s*:|\s*\}|\s*$)/;
+
+/** 从截断或畸形 JSON 中尽最大努力提取并反转义指定字符串字段，避免半份报告直接变成空白气泡。 */
+export function extractPartialJsonStringField(raw: string, field: string): string | undefined {
+  if (!raw) return undefined;
+  const keyRe = new RegExp(`"${field}"\\s*:\\s*"`, 'g');
+  const m = keyRe.exec(raw);
+  if (!m) return undefined;
+  let i = m.index + m[0].length;
+  let out = '';
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '\\') {
+      if (i + 1 >= raw.length) break; // 末尾悬空转义符，截断处丢弃
+      const next = raw[i + 1];
+      if (next === 'n') { out += '\n'; i += 2; continue; }
+      if (next === 'r') { out += '\r'; i += 2; continue; }
+      if (next === 't') { out += '\t'; i += 2; continue; }
+      if (next === '"' || next === '\\' || next === '/') { out += next; i += 2; continue; }
+      if (next === 'u' && i + 5 < raw.length) {
+        const hex = raw.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 6;
+          continue;
+        }
+      }
+      out += next;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      const rest = raw.slice(i + 1);
+      // 仅当引号后紧跟下一个合法 JSON 字段分隔或闭合符时结束；容忍模型偶发未转义内嵌引号
+      if (KNOWN_NEXT_KEY_RE.test(rest)) break;
+      out += '"';
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  const trimmed = out.trim();
+  return trimmed || undefined;
+}
+
+function buildIncompleteBlock(
+  blockType: BlockType,
+  body: string,
+  reason: 'unclosed' | 'malformed',
+): Extract<AssistantPart, { kind: 'incomplete_block' }> {
+  const cleaned = body.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  const title = extractPartialJsonStringField(cleaned, 'title');
+  const subtitle = extractPartialJsonStringField(cleaned, 'subtitle');
+  const summary = extractPartialJsonStringField(cleaned, 'summary');
+  const partialMarkdown =
+    extractPartialJsonStringField(cleaned, 'markdown') ??
+    extractPartialJsonStringField(cleaned, 'content') ??
+    extractPartialJsonStringField(cleaned, 'body') ??
+    extractPartialJsonStringField(cleaned, 'text');
+  return {
+    kind: 'incomplete_block',
+    blockType,
+    reason,
+    ...(title ? { title } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(summary ? { summary } : {}),
+    ...(partialMarkdown ? { partialMarkdown } : {}),
+    rawChars: cleaned.length,
+  };
+}
+
+export const BLOCK_TYPE_LABELS: Record<BlockType, string> = {
+  kpi: '指标卡',
+  chart: '图表',
+  table: '数据表',
+  callout: '提示卡',
+  report: '分析报告',
+  next: '追问建议',
+};
 
 export const PENDING_LABELS: Record<BlockType, string> = {
   kpi: '正在汇总核心指标卡…',
