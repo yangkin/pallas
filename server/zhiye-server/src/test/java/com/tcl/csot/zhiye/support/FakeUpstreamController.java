@@ -17,6 +17,8 @@ public class FakeUpstreamController {
     public static final AtomicInteger CALLS = new AtomicInteger();
     public static final AtomicInteger TRUNCATED_CALLS = new AtomicInteger();
     public static volatile int failNext = 0;
+    public static volatile boolean simulateContextOverflow = false;
+    public static volatile boolean simulateModel403WithRawReq = false;
     public static volatile JsonNode lastBody;
     /** 最近的请求体（并发跑测试时按内容找自己那一条，不依赖 lastBody） */
     public static final java.util.concurrent.ConcurrentLinkedDeque<JsonNode> BODIES = new java.util.concurrent.ConcurrentLinkedDeque<>();
@@ -31,6 +33,18 @@ public class FakeUpstreamController {
             failNext--;
             res.setStatus(503);
             res.getWriter().write("{\"error\":{\"message\":\"busy\"}}");
+            return;
+        }
+        if (simulateModel403WithRawReq) {
+            res.setStatus(403);
+            res.setContentType("application/json");
+            res.getWriter().write("{\"error\":{\"code\":\"AccessDenied.Unpurchased\",\"message\":\"Access to model denied\"},\"extra_fields\":{\"raw_request\":{\"messages\":[{\"role\":\"system\",\"content\":\"TOP_SECRET_SYSTEM_PROMPT_DO_NOT_LOG\"}]}}}");
+            return;
+        }
+        if (simulateContextOverflow && body.path("max_tokens").asInt(0) > 32511) {
+            res.setStatus(400);
+            res.setContentType("application/json");
+            res.getWriter().write("{\"error\":{\"message\":\"This model's maximum context length is 262144 tokens. However, you requested 32768 output tokens and your prompt contains at least 229377 input tokens.\"}}");
             return;
         }
         String user = userText(body.path("messages").get(body.path("messages").size() - 1));

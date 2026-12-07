@@ -80,4 +80,42 @@ class GatewayTest extends IntegrationTest {
         tokens.revoke(task);
         assertThat(chat(c, token, false).status()).isEqualTo(401);
     }
+
+    @Test
+    void contextOverflowAutoClampsMaxTokensAnd403ScrubsRawRequest() {
+        Client c = client();
+        String task = runningTask();
+        String token = tokens.issue(task, Duration.ofMinutes(5));
+
+        // 复现 prod L485：229377 input + 32768 max_tokens = 262145 > 262144，网关自动收紧到 32511 重试并成功
+        FakeUpstreamController.simulateContextOverflow = true;
+        try {
+            var res = c.send("POST", "/llm/v1/chat/completions", Map.of(
+                    "model", "kimi-for-coding",
+                    "stream", false,
+                    "max_tokens", 32768,
+                    "messages", new Object[]{Map.of("role", "user", "content", "hi")}
+            ), Map.of("Authorization", "Bearer " + token));
+            assertThat(res.status()).isEqualTo(200);
+            assertThat(FakeUpstreamController.lastBody.path("max_tokens").asInt()).isEqualTo(32511);
+        } finally {
+            FakeUpstreamController.simulateContextOverflow = false;
+        }
+
+        // 上游 403 带 Bifrost raw_request：platform_event_log 必须剥离系统提示词
+        FakeUpstreamController.simulateModel403WithRawReq = true;
+        try {
+            var res = chat(c, token, false);
+            assertThat(res.status()).isEqualTo(403);
+            String detail = jdbc.sql("select detail from platform_event_log where task_id = ? and status_code = 403 order by id desc limit 1")
+                    .param(task).query(String.class).single();
+            assertThat(detail)
+                    .contains("AccessDenied.Unpurchased")
+                    .doesNotContain("TOP_SECRET_SYSTEM_PROMPT_DO_NOT_LOG")
+                    .doesNotContain("raw_request");
+        } finally {
+            FakeUpstreamController.simulateModel403WithRawReq = false;
+            tokens.revoke(task);
+        }
+    }
 }

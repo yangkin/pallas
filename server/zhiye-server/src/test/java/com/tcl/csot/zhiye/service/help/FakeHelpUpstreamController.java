@@ -17,15 +17,38 @@ import java.nio.charset.StandardCharsets;
 public class FakeHelpUpstreamController {
     public static volatile JsonNode lastBody;
     public static volatile boolean slowFinished;
+    public static volatile boolean rejectImages;
+    public static final java.util.concurrent.atomic.AtomicInteger CALLS = new java.util.concurrent.atomic.AtomicInteger();
 
     @PostMapping("/chat/completions")
     public void chat(@RequestBody JsonNode body, HttpServletResponse res) throws Exception {
+        CALLS.incrementAndGet();
         lastBody = body;
+        if (rejectImages && body.toString().contains("\"image_url\"")) {
+            res.setStatus(400);
+            res.setContentType("application/json");
+            res.getWriter().write("{\"error\":{\"message\":\"Selected model is not a multimodal model and does not support image_url inputs\"}}");
+            return;
+        }
         JsonNode last = body.path("messages").get(body.path("messages").size() - 1).path("content");
         String user = last.isArray() ? last.toString() : last.asText();
         if (user.contains("[fail]")) {
             res.setStatus(500);
             res.getWriter().write("{\"error\":{\"message\":\"boom\"}}");
+            return;
+        }
+        if (user.contains("[model-403]")) {
+            res.setStatus(403);
+            res.setContentType("application/json");
+            res.getWriter().write("{\"error\":{\"code\":\"AccessDenied.Unpurchased\",\"message\":\"Access to model denied\"},\"extra_fields\":{\"raw_request\":{\"messages\":[{\"role\":\"system\",\"content\":\"SECRET_HELP_SYS_PROMPT\"}]}}}");
+            return;
+        }
+        if (user.contains("[think-only-once]") && body.path("max_tokens").asInt(0) <= 1500) {
+            res.setContentType("text/event-stream");
+            var out = res.getOutputStream();
+            send(out, "{\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"深度思考耗尽预算\"},\"finish_reason\":\"length\"}]}");
+            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
             return;
         }
         res.setContentType("text/event-stream");

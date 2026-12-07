@@ -52,6 +52,20 @@ class CloudFunctionTest extends IntegrationTest {
               return out
             }
             """;
+    static final String BULK = """
+            export default async (args: Record<string, unknown>, ctx: any) => {
+              const n = Number(args.n ?? 40)
+              const ops = Array.from({ length: n }, (_, i) => ({
+                op: 'insert', table: 'approvals', row: { request_id: 1000 + i, decision: '批量通过' }
+              }))
+              const txRes = await ctx.db.transaction(ops)
+              const manyCount = await ctx.db.insertMany('approvals', [
+                { request_id: 2001, decision: 'insertMany-1' },
+                { request_id: 2002, decision: 'insertMany-2' },
+              ])
+              return { txCount: txRes.length, manyCount }
+            }
+            """;
 
     JsonNode previewCfg(Client c, String id) {
         String html = c.get(local(c.ok(c.get("/api/apps/" + id)).path("previewUrl").asText())).body();
@@ -77,7 +91,8 @@ class CloudFunctionTest extends IntegrationTest {
         JsonNode save = c.ok(c.post("/api/apps/" + id + "/code", Map.of("baseVersionId", v1, "files", List.of(
                 Map.of("path", "cloud/schema.sql", "content", SCHEMA), Map.of("path", "cloud/policies.json", "content", POLICIES),
                 Map.of("path", "functions/approve.ts", "content", APPROVE), Map.of("path", "functions/boom.ts", "content", BOOM),
-                Map.of("path", "functions/slow.ts", "content", SLOW), Map.of("path", "functions/escape.ts", "content", ESCAPE)))));
+                Map.of("path", "functions/slow.ts", "content", SLOW), Map.of("path", "functions/escape.ts", "content", ESCAPE),
+                Map.of("path", "functions/bulk.ts", "content", BULK)))));
         assertThat(c.waitTask(save.path("id").asText()).path("status").asText()).isEqualTo("SUCCEEDED");
         c.ok(c.post("/api/apps/" + id + "/cloud/enable", Map.of()));
         Map<String, String> auth = Map.of("Authorization", "Bearer " + previewCfg(c, id).path("token").asText());
@@ -128,6 +143,14 @@ class CloudFunctionTest extends IntegrationTest {
         assertThat(ov.path("available").asBoolean()).isTrue();
         assertThat(ov.path("functions").toString()).contains("approve").contains("boom").doesNotContain("zhiye-fn");
         assertThat(ov.path("logs").toString()).contains("boom").contains("超过 10 秒");
+        // 错误堆栈不得泄露 data:application/typescript;base64 内联源码（复现 prod L1102/L1183）
+        assertThat(ov.path("logs").toString()).doesNotContain("data:application/typescript;base64");
+
+        // 单次 40 步事务（> 默认 30 次/秒限流）+ ctx.db.insertMany 批量写入应一次成功
+        JsonNode bulkRes = c.ok(c.send("POST", "/cloud/" + id + "/fn/bulk", Map.of("args", Map.of("n", 40)), auth));
+        assertThat(bulkRes.path("result").path("txCount").asInt()).isEqualTo(40);
+        assertThat(bulkRes.path("result").path("manyCount").asInt()).isEqualTo(2);
+        assertThat(c.ok(c.send("GET", db + "approvals", null, auth)).path("total").asInt()).isEqualTo(43);
 
         // 发布后同源调用线上版本的函数
         c.ok(c.send("PATCH", "/api/apps/" + id, Map.of("name", "领料审批"), Map.of()));

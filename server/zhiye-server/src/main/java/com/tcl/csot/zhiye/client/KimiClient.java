@@ -110,17 +110,27 @@ public class KimiClient {
         throw new LlmException("模型没有返回内容");
     }
 
-    /** 与 runner/src/agent.mjs 的 classifyError 保持同一套判断。织页不设任务级上限，额度类错误都来自上游（五星AI岛 / 供应商）。 */
+    /** 与 runner/src/util.mjs 的 classifyError 保持同一套判断。织页不设任务级上限，额度类错误都来自上游（五星AI岛 / 供应商）。 */
     public static String codeFor(int status, String body) {
         String t = body == null ? "" : body.toLowerCase(java.util.Locale.ROOT);
-        // 每分钟限流（TPM/RPM）：临时限流，不是额度用完，与 runner classifyError 一致
-        if (java.util.regex.Pattern.compile("per minute|\\btpm\\b|\\brpm\\b").matcher(t).find()) return "PROVIDER_RATE_LIMIT";
-        boolean quotaWord = t.contains("quota") || t.contains("usage limit") || t.contains("current_quota")
-                || t.contains("rate limit") || t.contains("rate_limit") || t.contains("token_limited") || t.contains("exceed");
-        if (t.contains("usage limit") || t.contains("current_quota") || t.contains("rate limit") || t.contains("token_limited")) return "PROVIDER_QUOTA";
+        boolean hardLongQuota = t.contains("token_limited")
+                || t.contains("user token limit exceeded")
+                || t.contains("resets every 1w")
+                || t.contains("resets every 1d")
+                || t.contains("resets every 1m")
+                || t.contains("current_quota")
+                || t.contains("insufficient_quota")
+                || t.contains("quota exceeded")
+                || t.contains("usage limit");
+        // 短时限流（TPM/RPM/QPS/RPS/每秒/每分钟/并发）：临时限流，不是长周期额度用完
+        if (!hardLongQuota && java.util.regex.Pattern.compile("per minute|per second|\\btpm\\b|\\brpm\\b|\\bqps\\b|\\brps\\b|concurrency").matcher(t).find()) {
+            return "PROVIDER_RATE_LIMIT";
+        }
+        if (hardLongQuota || t.contains("rate limit")) return "PROVIDER_QUOTA";
+        boolean quotaWord = t.contains("quota") || t.contains("rate_limit") || t.contains("exceed");
         if (status == 429 && quotaWord) return "PROVIDER_QUOTA";
         // DeepSeek 余额不足是 402（Insufficient Balance）
-        if (status == 402 || t.contains("insufficient_quota")) return "PROVIDER_QUOTA";
+        if (status == 402) return "PROVIDER_QUOTA";
         return "MODEL_ERROR";
     }
 

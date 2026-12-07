@@ -100,9 +100,12 @@ class HelpTest extends IntegrationTest {
         assertThat(up.path("stream").asBoolean()).isTrue();
         assertThat(up.path("max_tokens").asInt()).isEqualTo(1500);
         assertThat(up.path("messages").get(0).path("role").asText()).isEqualTo("system");
-        assertThat(up.path("messages").get(0).path("content").asText())
-                .contains("Pallas").contains("开发skill").contains("50 MB")
+        String sysPrompt = up.path("messages").get(0).path("content").asText();
+        assertThat(sysPrompt)
+                .contains("Pallas").contains("开发skill").contains("50 MB").contains("SKILL.md")
                 .doesNotContain("小织").doesNotContain("织页");
+        // 系统提示词与知识库中的 /help 链接不得被反引号包裹成不可点击代码（复现 prod L288）
+        assertThat(java.util.regex.Pattern.compile("`\\[[^\\]\\n]+\\]\\(/help[^)\\n]*\\)`").matcher(sysPrompt).find()).isFalse();
 
         // 标题 = 第一条消息前 20 个字
         JsonNode list = c.ok(c.get("/api/help/conversations"));
@@ -296,5 +299,61 @@ class HelpTest extends IntegrationTest {
         assertThat(url).startsWith("data:image/jpeg;base64,");
         assertThat(HelpImages.dataUrl("image/svg+xml", "<svg/>".getBytes())).isNull();
         assertThat(HelpImages.dataUrl("image/png", png())).startsWith("data:image/png;base64,");
+    }
+
+    @Test
+    void visionUnsupportedFallbackAndNoOrphanPoisoning() throws Exception {
+        Client c = client();
+        String id = newConv(c);
+        JsonNode asset = c.ok(c.upload("/api/assets", "err.png", "image/png", png(), Map.of()));
+        String aid = asset.path("id").asText();
+
+        FakeHelpUpstreamController.rejectImages = true;
+        try {
+            // 1) 纯图片提问（复现 prod hm_pnt5drj9lahjycy9）：给出诚实可保存的文字引导回复，并写入 platform_event_log
+            Sse imgOnly = send(c, id, Map.of("content", "", "assetIds", List.of(aid)));
+            assertThat(imgOnly.status()).isEqualTo(200);
+            assertThat(imgOnly.of("done")).hasSize(1);
+            assertThat(imgOnly.text()).contains("不支持");
+            JsonNode after1 = c.ok(c.get("/api/help/conversations/" + id + "/messages"));
+            assertThat(after1.size()).isEqualTo(2);
+            assertThat(after1.get(1).path("role").asText()).isEqualTo("assistant");
+            assertThat(after1.get(1).path("status").asText()).isEqualTo("done");
+            int logged = jdbc.sql("select count(*) from platform_event_log where category = 'help_assistant' and action = 'HELP_VISION_UNSUPPORTED'")
+                    .query(Integer.class).single();
+            assertThat(logged).isGreaterThanOrEqualTo(1);
+
+            // 2) 图片 + 文字提问（复现 prod hm_9bfueeb7zcpmlsgv）：自动剥离 image_url 后重试成功
+            Sse imgAndText = send(c, id, Map.of("content", "这个报错怎么排查", "assetIds", List.of(aid)));
+            assertThat(imgAndText.of("done")).hasSize(1);
+            assertThat(imgAndText.text()).contains("你好，我是 Pallas");
+            assertThat(FakeHelpUpstreamController.lastBody.toString()).doesNotContain("\"image_url\"");
+        } finally {
+            FakeHelpUpstreamController.rejectImages = false;
+        }
+
+        // 3) 403 模型未开通：返回明确中文提示，且 platform_event_log 中已剥离 raw_request（不泄露系统提示词）
+        Sse err403 = send(c, id, Map.of("content", "[model-403] 你好"));
+        assertThat(err403.of("done")).isEmpty();
+        assertThat(err403.of("error")).hasSize(1);
+        assertThat(err403.of("error").get(0).path("message").asText()).contains("暂未开通");
+        String detail = jdbc.sql("select detail from platform_event_log where category = 'help_assistant' and action = 'HELP_UPSTREAM_ERROR' and status_code = 403 order by id desc limit 1")
+                .query(String.class).single();
+        assertThat(detail).contains("AccessDenied.Unpurchased").doesNotContain("SECRET_HELP_SYS_PROMPT").doesNotContain("raw_request");
+
+        // 4) 仅思考且 length 截断空正文：自动倍增 max_tokens 重试 1 次成功
+        Sse thinkRetry = send(c, id, Map.of("content", "[think-only-once] 说明下云函数"));
+        assertThat(thinkRetry.of("done")).hasSize(1);
+        assertThat(thinkRetry.text()).contains("你好，我是 Pallas");
+        assertThat(FakeHelpUpstreamController.lastBody.path("max_tokens").asInt()).isEqualTo(3000);
+
+        // 5) 失败过的历史截图不应毒化后续纯文字轮次
+        String id2 = newConv(c);
+        FakeHelpUpstreamController.CALLS.set(0);
+        Sse failImg = send(c, id2, Map.of("content", "[fail] 帮我看图", "assetIds", List.of(aid)));
+        assertThat(failImg.of("error")).hasSize(1);
+        Sse nextText = send(c, id2, Map.of("content", "那我直接问文字问题"));
+        assertThat(nextText.of("done")).hasSize(1);
+        assertThat(FakeHelpUpstreamController.lastBody.toString()).doesNotContain("\"image_url\"");
     }
 }

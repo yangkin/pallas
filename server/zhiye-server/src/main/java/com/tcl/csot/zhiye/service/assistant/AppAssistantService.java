@@ -13,8 +13,10 @@ import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService;
 import com.tcl.csot.zhiye.service.repo.GitService;
+import com.tcl.csot.zhiye.service.llm.LlmDiagnostics;
 import com.tcl.csot.zhiye.service.llm.LlmRoute;
 import com.tcl.csot.zhiye.service.llm.LlmRouter;
+import com.tcl.csot.zhiye.service.llm.QuotaText;
 import com.tcl.csot.zhiye.service.llm.UsageHook;
 import com.tcl.csot.zhiye.service.mcp.McpRegistryService;
 import com.tcl.csot.zhiye.service.source.DataSourceService;
@@ -291,6 +293,7 @@ public class AppAssistantService {
             provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
         }
 
+        long chatStartedMs = System.currentTimeMillis();
         StringBuilder answer = new StringBuilder();
         long totalTokens = 0;
         int emptyNoToolRetries = 0;
@@ -325,14 +328,32 @@ public class AppAssistantService {
                             errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                         }
                         recordAssistantError(app, route, res.statusCode(), round, "HTTP " + res.statusCode(), errBody);
-                        String msg = "PROVIDER_QUOTA".equals(KimiClient.codeFor(res.statusCode(), errBody))
-                                ? "应用作者的模型配额已用完，请稍后再试"
-                                : "模型服务暂时不可用（HTTP " + res.statusCode() + "），请点击「重试」再试一次";
+                        if (!route.local() && LlmDiagnostics.isModelUnavailable(res.statusCode(), errBody)) {
+                            router.evict(route.account());
+                        }
+                        String errCode = KimiClient.codeFor(res.statusCode(), errBody);
+                        String apiErrCode = "AI_UNAVAILABLE";
+                        String msg;
+                        if ("PROVIDER_QUOTA".equals(errCode)) {
+                            apiErrCode = "AI_QUOTA_EXCEEDED";
+                            String hint = QuotaText.windowHint(errBody);
+                            msg = hint != null
+                                    ? "应用作者的模型配额已用完（" + hint + "），请稍后再试"
+                                    : "应用作者的模型配额已用完，请稍后再试";
+                        } else if ("PROVIDER_RATE_LIMIT".equals(errCode)) {
+                            apiErrCode = "AI_RATE_LIMITED";
+                            msg = "当前模型请求较密集触发临时限流，请稍等几秒后点击「重试」";
+                        } else if (LlmDiagnostics.isModelUnavailable(res.statusCode(), errBody)) {
+                            apiErrCode = "AI_MODEL_UNAVAILABLE";
+                            msg = "当前配置的模型暂未开通或已下线（HTTP " + res.statusCode() + "），请联系应用作者切换模型";
+                        } else {
+                            msg = "模型服务暂时不可用（HTTP " + res.statusCode() + "），请点击「重试」再试一次";
+                        }
                         if (!executedSteps.isEmpty()) {
                             emitUnfinishedAfterTools(sink, provenance, who, totalTokens, appId, uid, executedSteps,
                                     "UPSTREAM_HTTP_" + res.statusCode(), msg, "基于已获取的数据生成最终结论", answer);
                         } else {
-                            sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", msg));
+                            sink.emit("error", Json.obj().put("code", apiErrCode).put("message", msg));
                         }
                         return;
                     }
@@ -453,7 +474,7 @@ public class AppAssistantService {
                             totalTokens = runControlledWrapUpAndFinalize(
                                     app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
                                     provenance, executedSteps, who, totalTokens, uid, round,
-                                    readRes.finishReason(), roundThinking.length(), false);
+                                    readRes.finishReason(), roundThinking.length(), false, chatStartedMs);
                             return;
                         }
                         // 尚未调用任何工具：若耗尽 thinking/length 提升 maxTokens 重试 1 次；否则重试 1 次
@@ -491,7 +512,7 @@ public class AppAssistantService {
                         sink.emit("delta", Json.obj().put("text", cleanText));
                     }
                     finalizeWithAutoContinue(app, route, msgs, mode, maxTokens, compat, cancelled,
-                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, readRes.finishReason());
+                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, readRes.finishReason(), chatStartedMs);
                     return;
                 }
 
@@ -570,10 +591,11 @@ public class AppAssistantService {
                 runControlledWrapUpAndFinalize(
                         app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
                         provenance, executedSteps, who, totalTokens, uid, MAX_TOOL_ROUNDS,
-                        "max_rounds", 0, true);
+                        "max_rounds", 0, true, chatStartedMs);
                 return;
             }
             emitProvenanceAndDone(sink, provenance, who, totalTokens, appId, uid);
+            recordAssistantDone(app, route, uid, mode, currentRound, executedSteps.size(), totalTokens, answer.length(), chatStartedMs);
         } catch (Exception e) {
             if (cancelled.getAsBoolean()) return;
             log.warn("应用内 AI 助手调用失败 app={} round={} err={}", appId, currentRound, e.toString(), e);
@@ -607,7 +629,7 @@ public class AppAssistantService {
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
             List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
             long totalTokens, String uid, int round, String priorFinishReason, int priorThinkingLen,
-            boolean reachedMaxRounds) throws Exception {
+            boolean reachedMaxRounds, long chatStartedMs) throws Exception {
         sink.emit("status", Json.obj().put("label", "已获取数据，正在基于已有结果生成最终回复…"));
         int wrapMaxTokens = Math.max(baseMaxTokens, mode == ResponseMode.REPORT ? MAX_TOKENS_REPORT : MAX_TOKENS_WRAPUP);
         ArrayNode wrapMsgs = msgs.deepCopy();
@@ -670,7 +692,7 @@ public class AppAssistantService {
                         return totalTokens;
                     }
                     finalizeWithAutoContinue(app, route, wrapMsgs, mode, wrapMaxTokens, compat, cancelled,
-                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, wrapRead.finishReason());
+                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, wrapRead.finishReason(), chatStartedMs);
                     return totalTokens;
                 }
                 if (wrapRead.streamError() != null) {
@@ -722,7 +744,7 @@ public class AppAssistantService {
             AppRow app, LlmRoute route, ArrayNode msgs, ResponseMode mode, int maxTokens,
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
             List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
-            long totalTokens, String uid, int round, String finishReason) throws Exception {
+            long totalTokens, String uid, int round, String finishReason, long chatStartedMs) throws Exception {
         boolean initialLength = "length".equalsIgnoreCase(finishReason);
         boolean initialUnclosed = hasUnclosedVisualBlock(answer.toString());
         if ((initialLength || initialUnclosed) && !cancelled.getAsBoolean()) {
@@ -776,6 +798,7 @@ public class AppAssistantService {
             }
         }
         emitProvenanceAndDone(sink, provenance, who, totalTokens, app.id(), uid);
+        recordAssistantDone(app, route, uid, mode, round, executedSteps.size(), totalTokens, answer.length(), chatStartedMs);
     }
 
     /** 构造上游请求并在网关对 thinking / reasoning_effort / stream_options 返回 400/422 时自动阶梯降级。 */
@@ -1035,10 +1058,32 @@ public class AppAssistantService {
         try {
             platformLogs.error("app_assistant", "ASSISTANT_STREAM_ERROR", app.workspaceId(), null, app.id(), null,
                     status, null, "应用助手分析失败：" + reason + "（round=" + round + "）",
-                    cap(detail, 2000),
+                    LlmDiagnostics.scrubErrorBody(detail, 2000),
                     Map.of("model", route == null ? "" : String.valueOf(route.model()),
                             "provider", route == null ? "" : String.valueOf(route.provider()),
                             "round", round));
+        } catch (Exception ignored) {}
+    }
+
+    /** 轻量非 PII 成功埋点：补齐应用助手成功路径可观测性（不记录用户提问或回答正文）。 */
+    private void recordAssistantDone(AppRow app, LlmRoute route, String uid, ResponseMode mode,
+                                     int round, int stepsCount, long totalTokens, int charLen, long startedMs) {
+        if (platformLogs == null || app == null) return;
+        try {
+            int durMs = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - startedMs));
+            int roundsUsed = round + 1;
+            String summary = "应用助手完成（mode=" + mode.name() + ", rounds=" + roundsUsed
+                    + ", steps=" + stepsCount + ", chars=" + charLen + "）";
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("mode", mode.name());
+            meta.put("rounds", roundsUsed);
+            meta.put("stepsCount", stepsCount);
+            meta.put("tokens", totalTokens);
+            meta.put("charLen", charLen);
+            meta.put("model", route == null ? "" : String.valueOf(route.model()));
+            meta.put("provider", route == null ? "" : String.valueOf(route.provider()));
+            platformLogs.record("app_assistant", "INFO", "ASSISTANT_CHAT_DONE",
+                    app.workspaceId(), uid, app.id(), null, true, 200, durMs, summary, null, meta);
         } catch (Exception ignored) {}
     }
 

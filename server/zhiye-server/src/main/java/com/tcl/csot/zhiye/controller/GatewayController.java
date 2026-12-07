@@ -157,23 +157,58 @@ public class GatewayController {
         JsonNode lastUsage = null;
         String errBody = null;
         String streamErr = null;
+        boolean clientAbort = false;
         int respStatus = up.statusCode();
+        // 上下文贴边超限（例如 input=229377 + max_tokens=32768 = 262145 > 262144）：自动收紧 output token 重试 1 次，避免因差几个 token 打断长任务
+        if (up.statusCode() == 400 && parsed.isObject()) {
+            byte[] err400;
+            try (InputStream ein = up.body()) { err400 = ein.readAllBytes(); }
+            String raw400 = new String(err400, StandardCharsets.UTF_8);
+            var ov = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.parseContextOverflow(raw400);
+            int curMax = Math.max(parsed.path("max_tokens").asInt(0), parsed.path("max_completion_tokens").asInt(0));
+            int clamped = ov != null ? ov.safeOutputBudget(curMax) : -1;
+            if (clamped >= 1024) {
+                var obj = (com.fasterxml.jackson.databind.node.ObjectNode) parsed.deepCopy();
+                if (obj.has("max_completion_tokens")) obj.put("max_completion_tokens", clamped);
+                if (obj.has("max_tokens") || !obj.has("max_completion_tokens")) obj.put("max_tokens", clamped);
+                log.info("网关上下文贴边超限（input={}, ctx={}），自动收紧输出上限 {} → {} 重试一次（task={}）",
+                        ov.inputTokens(), ov.maxContextTokens(), curMax, clamped, tid);
+                try {
+                    up = upstream.send(route, "POST", "/chat/completions", Json.write(obj).getBytes(StandardCharsets.UTF_8));
+                    respStatus = up.statusCode();
+                } catch (IOException retryIo) {
+                    up = new BufferedStreamResponse(up, err400);
+                }
+            } else {
+                up = new BufferedStreamResponse(up, err400);
+            }
+        }
         try (InputStream in = up.body()) {
             if (stream && up.statusCode() < 400) {
                 res.setStatus(up.statusCode());
                 res.setContentType(up.headers().firstValue("content-type").orElse("text/event-stream"));
                 res.setHeader("Cache-Control", "no-cache");
                 long idleTimeoutMs = Math.max(15L, props.llm().streamIdleTimeoutSeconds()) * 1000L;
-                var lastChunkNs = new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
-                var timedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
+                long maxDurSec = props.llm().streamMaxDurationSeconds() > 0 ? Math.max(60L, props.llm().streamMaxDurationSeconds()) : 360L;
+                long maxDurationMs = maxDurSec * 1000L;
+                long streamStartNs = System.nanoTime();
+                var lastChunkNs = new java.util.concurrent.atomic.AtomicLong(streamStartNs);
+                var timedOutReason = new java.util.concurrent.atomic.AtomicReference<String>(null);
                 var streamDone = new java.util.concurrent.atomic.AtomicBoolean(false);
                 Thread watchdog = com.tcl.csot.zhiye.util.Threads.start("gw-idle-" + tid, () -> {
                     while (!streamDone.get()) {
                         try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
                         if (streamDone.get()) return;
-                        long idleMs = (System.nanoTime() - lastChunkNs.get()) / 1_000_000L;
+                        long nowNs = System.nanoTime();
+                        long idleMs = (nowNs - lastChunkNs.get()) / 1_000_000L;
+                        long totalMs = (nowNs - streamStartNs) / 1_000_000L;
                         if (idleMs >= idleTimeoutMs) {
-                            timedOut.set(true);
+                            timedOutReason.set("上游模型流式响应空闲超时（超过 " + props.llm().streamIdleTimeoutSeconds() + " 秒无新数据）");
+                            try { in.close(); } catch (IOException ignored) { }
+                            return;
+                        }
+                        if (totalMs >= maxDurationMs) {
+                            timedOutReason.set("上游模型流式响应总时长超时（超过 " + maxDurSec + " 秒仍未结束）");
                             try { in.close(); } catch (IOException ignored) { }
                             return;
                         }
@@ -197,12 +232,15 @@ public class GatewayController {
                     }
                     JsonNode u = usageFromLine(line.toString(StandardCharsets.UTF_8));
                     if (u != null) lastUsage = u;
-                    if (timedOut.get()) {
-                        throw new IOException("上游模型流式响应空闲超时（超过 " + props.llm().streamIdleTimeoutSeconds() + " 秒无新数据）");
+                    if (timedOutReason.get() != null) {
+                        throw new IOException(timedOutReason.get());
                     }
                 } catch (IOException ioe) {
-                    if (timedOut.get()) {
-                        throw new IOException("上游模型流式响应空闲超时（超过 " + props.llm().streamIdleTimeoutSeconds() + " 秒无新数据）", ioe);
+                    if (timedOutReason.get() != null) {
+                        throw new IOException(timedOutReason.get(), ioe);
+                    }
+                    if (com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isClientDisconnect(ioe)) {
+                        clientAbort = true;
                     }
                     throw ioe;
                 } finally {
@@ -217,14 +255,18 @@ public class GatewayController {
                     out.write(all);
                     try { lastUsage = UsageService.findUsage(Json.M.readTree(all)); } catch (Exception ignored) { }
                 } else {
-                    errBody = new String(all, 0, Math.min(all.length, 4000), StandardCharsets.UTF_8);
+                    String rawErr = new String(all, StandardCharsets.UTF_8);
+                    errBody = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.scrubErrorBody(rawErr, 2500);
                     log.warn("上游模型错误 {}：{}", up.statusCode(), errBody.substring(0, Math.min(errBody.length(), 500)));
-                    if (up.statusCode() == 401 && !route.local()) router.evict(route.account());
-                    if (isHardQuotaExhausted(up.statusCode(), errBody)) {
+                    if ((up.statusCode() == 401 || com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(up.statusCode(), rawErr))
+                            && !route.local()) {
+                        router.evict(route.account());
+                    }
+                    if (isHardQuotaExhausted(up.statusCode(), rawErr)) {
                         // 长周期配额耗尽（如周额度 60M/60M）：改写为 402 + insufficient_quota 阻止 Pi SDK 无意义重试，同时保留 reset_at 供前端展示重置时间
                         respStatus = 402;
-                        String detail = extractUpstreamErrorMessage(errBody);
-                        String resetAt = extractUpstreamResetAt(errBody);
+                        String detail = extractUpstreamErrorMessage(rawErr);
+                        String resetAt = extractUpstreamResetAt(rawErr);
                         res.setStatus(402);
                         res.setContentType("application/json;charset=UTF-8");
                         var n = Json.obj();
@@ -243,21 +285,43 @@ public class GatewayController {
             }
         } catch (IOException e) {
             streamErr = e.getMessage();
-            log.info("网关流中断（任务 {}）：{}", tid, e.getMessage());
+            log.info("网关流中断（任务 {}，clientAbort={}）：{}", tid, clientAbort, e.getMessage());
         } finally {
             if (lastUsage != null) usage.record(tid, route.provider(), model, lastUsage);
             if (platformLogs != null) {
                 int ms = (int) Math.max(0L, System.currentTimeMillis() - t0);
                 boolean ok = respStatus < 400 && streamErr == null;
                 String action = !ok ? (streamErr != null ? "GATEWAY_STREAM_BROKEN" : "GATEWAY_UPSTREAM_ERROR") : "GATEWAY_CHAT";
+                String level = ok ? "INFO" : (clientAbort ? "WARN" : "ERROR");
                 String summary = ok
                         ? String.format("%s / %s · HTTP %d · %dms", route.provider(), model, respStatus, ms)
-                        : String.format("%s / %s · 异常 HTTP %d · %s", route.provider(), model, respStatus, streamErr != null ? streamErr : "上游报错");
-                platformLogs.record("llm_gateway", ok ? "INFO" : "ERROR", action, null, null, null, tid, ok,
-                        respStatus, ms, summary, errBody != null ? errBody : streamErr,
-                        java.util.Map.of("provider", route.provider(), "model", model, "stream", stream, "local", route.local()));
+                        : (clientAbort
+                            ? String.format("%s / %s · 客户端主动断开 · %dms", route.provider(), model, ms)
+                            : String.format("%s / %s · 异常 HTTP %d · %s", route.provider(), model, respStatus, streamErr != null ? streamErr : "上游报错"));
+                java.util.Map<String, Object> meta = new java.util.LinkedHashMap<>();
+                meta.put("provider", route.provider());
+                meta.put("model", model);
+                meta.put("stream", stream);
+                meta.put("local", route.local());
+                if (clientAbort) meta.put("clientAbort", true);
+                platformLogs.record("llm_gateway", level, action, null, null, null, tid, ok,
+                        respStatus, ms, summary, errBody != null ? errBody : streamErr, meta);
             }
         }
+    }
+
+    private static final class BufferedStreamResponse implements HttpResponse<InputStream> {
+        private final HttpResponse<InputStream> delegate;
+        private final byte[] bytes;
+        BufferedStreamResponse(HttpResponse<InputStream> delegate, byte[] bytes) { this.delegate = delegate; this.bytes = bytes; }
+        @Override public int statusCode() { return delegate.statusCode(); }
+        @Override public java.net.http.HttpRequest request() { return delegate.request(); }
+        @Override public Optional<HttpResponse<InputStream>> previousResponse() { return delegate.previousResponse(); }
+        @Override public java.net.http.HttpHeaders headers() { return delegate.headers(); }
+        @Override public InputStream body() { return new java.io.ByteArrayInputStream(bytes); }
+        @Override public Optional<javax.net.ssl.SSLSession> sslSession() { return delegate.sslSession(); }
+        @Override public java.net.URI uri() { return delegate.uri(); }
+        @Override public java.net.http.HttpClient.Version version() { return delegate.version(); }
     }
 
     /** 判断上游错误是否属于不可通过秒级重试恢复的长周期配额耗尽（如周/日 Token 上限、账户余额不足），排除短时 TPM/RPM 限流。 */

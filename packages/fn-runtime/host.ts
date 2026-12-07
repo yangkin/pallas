@@ -41,6 +41,7 @@ const ctx = {
     list: (table: string, query?: Record<string, Json>) => call('/db/list', { table, query: query ?? {} }),
     get: async (table: string, id: number) => (await call('/db/get', { table, id })).row ?? null,
     insert: (table: string, row: Record<string, Json>) => call('/db/insert', { table, row }),
+    insertMany: async (table: string, rows: Record<string, Json>[]) => (await call('/db/insertMany', { table, rows })).inserted ?? 0,
     update: (table: string, id: number, patch: Record<string, Json>) => call('/db/update', { table, id, row: patch }),
     remove: async (table: string, id: number) => { await call('/db/remove', { table, id }) },
     increment: (table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }) =>
@@ -88,5 +89,10 @@ try {
   }
 } catch (e) {
   const err = e as Error & { code?: string };
-  await write({ ok: false, error: { message: String(err?.message ?? err), code: err?.code ?? null, stack: String(err?.stack ?? '').split('\n').slice(0, 6).join('\n') }, logs });
+  const cleanStack = String(err?.stack ?? '')
+    .replace(/data:application\/typescript;base64,[A-Za-z0-9+/=_-]+/g, `functions/${input.name}.ts`)
+    .split('\n')
+    .slice(0, 6)
+    .join('\n');
+  await write({ ok: false, error: { message: String(err?.message ?? err), code: err?.code ?? null, stack: cleanStack }, logs });
 }

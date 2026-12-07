@@ -86,6 +86,8 @@ public record ZhiyeProperties(
                       @DefaultValue("1000") long retryBackoffMillis,
                       /** 流式响应相邻分片最大静默超时（秒），避免上游假死拖满 10 分钟才重试 */
                       @DefaultValue("120") int streamIdleTimeoutSeconds,
+                      /** 单次流式响应总时长硬上限（秒），防止上游缓慢滴流挂死任务超过 10 分钟（默认 360 秒 = 6 分钟） */
+                      @DefaultValue("360") int streamMaxDurationSeconds,
                       /** runner 访问网关的地址；为空时为 http://127.0.0.1:{实际端口}/llm/v1 */
                       String gatewayUrl) {}
 

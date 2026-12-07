@@ -207,9 +207,23 @@ public class AppAiService {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "AI_VISION_UNAVAILABLE",
                             "当前模型（" + route.model() + "）不支持图片识别，请在模型配置中启用多模态视觉模型或改用纯文字输入");
                 }
-                if ("PROVIDER_QUOTA".equals(com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), text)))
-                    throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "AI_QUOTA_EXCEEDED", router.fivestar()
-                            ? "应用作者的模型额度已用完，请稍后再试" : "模型服务配额已用完，请稍后再试");
+                if ((res.statusCode() == 401 || com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(res.statusCode(), text))
+                        && !route.local()) {
+                    router.evict(route.account());
+                }
+                String errCode = com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), text);
+                if ("PROVIDER_QUOTA".equals(errCode)) {
+                    throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "AI_QUOTA_EXCEEDED",
+                            com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), text));
+                }
+                if ("PROVIDER_RATE_LIMIT".equals(errCode)) {
+                    throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "AI_RATE_LIMITED",
+                            com.tcl.csot.zhiye.service.llm.QuotaText.rateLimited());
+                }
+                if (com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(res.statusCode(), text)) {
+                    throw new ApiException(HttpStatus.BAD_GATEWAY, "AI_MODEL_UNAVAILABLE",
+                            "当前所选模型（" + route.model() + "）暂未开通或已下线，请切换可用模型后重试");
+                }
                 String detailSuffix = safeErr.isBlank() ? "" : "：" + safeErr;
                 HttpStatus status = res.statusCode() == 400 ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY;
                 throw new ApiException(status, "AI_UNAVAILABLE", "模型服务拒绝或暂时不可用（HTTP " + res.statusCode() + "）" + detailSuffix);
@@ -220,7 +234,7 @@ public class AppAiService {
             JsonNode msgNode = choice.path("message");
             String content = extractMessageText(msgNode);
             String finishReason = choice.path("finish_reason").asText("");
-            String reasoning = msgNode.path("reasoning_content").asText(msgNode.path("reasoning").asText(""));
+            String reasoning = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaThinking(msgNode);
 
             // 若推理模型把 max_tokens 全耗在 reasoning_content 上或触发 length 截断导致 content 为空，放宽 max_tokens 自动补救一次；
             // 仅在实际存在 reasoning 输出时才附带 reasoning_effort=low，若网关拒收（400/422）则去掉该字段重试一次

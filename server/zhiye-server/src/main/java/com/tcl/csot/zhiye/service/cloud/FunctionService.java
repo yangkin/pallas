@@ -38,7 +38,26 @@ import java.util.regex.Pattern;
 public class FunctionService {
     private static final Logger log = LoggerFactory.getLogger(FunctionService.class);
     public static final Pattern NAME = Pattern.compile("[a-z][a-z0-9_-]{0,47}");
-    static final int TIMEOUT_SECONDS = 10, MAX_OUTPUT = 1024 * 1024, TOKEN_TTL = 30;
+    static final int TIMEOUT_SECONDS = 10, IO_TIMEOUT_SECONDS = 30, AI_TIMEOUT_SECONDS = 90, MAX_OUTPUT = 1024 * 1024, TOKEN_TTL = 30;
+    private static final Pattern USES_AI_RE = Pattern.compile("\\bctx\\s*(?:\\?\\.)?\\s*\\.\\s*ai\\b|\\bctx\\?\\.ai\\b");
+    private static final Pattern USES_EXTERNAL_IO_RE = Pattern.compile("\\bctx\\s*(?:\\?\\.)?\\s*\\.\\s*(?:source|bitable|feishu|org)\\b|\\bctx\\?\\.(?:source|bitable|feishu|org)\\b");
+    private static final Pattern DATA_TS_B64_RE = Pattern.compile("data:application/typescript;base64,[A-Za-z0-9+/=_-]+");
+
+    /** 根据云函数是否调用 AI 或外部数据源/飞书动态决定超时：普通函数 10s，外部 I/O 30s，AI 调用 90s。 */
+    public static int timeoutSecondsFor(String code, boolean checkOnly) {
+        if (checkOnly || code == null || code.isBlank()) return TIMEOUT_SECONDS;
+        if (USES_AI_RE.matcher(code).find()) return AI_TIMEOUT_SECONDS;
+        if (USES_EXTERNAL_IO_RE.matcher(code).find()) return IO_TIMEOUT_SECONDS;
+        return TIMEOUT_SECONDS;
+    }
+
+    /** 清理 Deno 错误堆栈中内联的完整 base64 云函数源码并做敏感信息脱敏，避免日志膨胀和源码泄露。 */
+    public static String sanitizeStack(String fnName, String stack) {
+        if (stack == null || stack.isBlank()) return null;
+        String label = "functions/" + (fnName == null || fnName.isBlank() ? "fn" : fnName) + ".ts";
+        String cleaned = DATA_TS_B64_RE.matcher(stack).replaceAll(java.util.regex.Matcher.quoteReplacement(label));
+        return com.tcl.csot.zhiye.util.LogRedactor.redact(cleaned);
+    }
 
     private final ZhiyeProperties props;
     private final ServerPort port;
@@ -118,8 +137,11 @@ public class FunctionService {
             usage.after(appId, uid, "fn", 1);
             return r;
         } catch (FnError e) {
-            record(appId, name, versionId, false, (int) (System.currentTimeMillis() - t0), e.getMessage() + (e.stack == null ? "" : "\n" + e.stack), e.logs, caller);
-            throw new ApiException(e.status, e.code, "云函数 " + name + " 出错：" + e.getMessage());
+            String safeStack = sanitizeStack(name, e.stack);
+            String safeMsg = com.tcl.csot.zhiye.util.LogRedactor.redact(e.getMessage());
+            record(appId, name, versionId, false, (int) (System.currentTimeMillis() - t0),
+                    safeMsg + (safeStack == null ? "" : "\n" + safeStack), e.logs, caller);
+            throw new ApiException(e.status, e.code, "云函数 " + name + " 出错：" + safeMsg);
         }
     }
 
@@ -157,8 +179,9 @@ public class FunctionService {
         in.put("name", name);
         in.set("args", args == null || !args.isObject() ? Json.obj() : args);
         in.set("user", caller == null || caller.anonymous() ? null : Json.M.valueToTree(caller.view()));
+        int timeoutSec = timeoutSecondsFor(code, checkOnly);
         in.put("api", "http://127.0.0.1:" + port.port() + "/fnapi");
-        in.put("token", checkOnly ? "" : mint(appId, name, caller));
+        in.put("token", checkOnly ? "" : mint(appId, name, caller, Math.max(TOKEN_TTL, timeoutSec + 30)));
         in.put("checkOnly", checkOnly);
         ProcessBuilder pb = new ProcessBuilder(bin, "run", "--quiet", "--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote",
                 "--allow-net=127.0.0.1:" + port.port(), "--v8-flags=--max-old-space-size=128", host.toString());
@@ -180,9 +203,9 @@ public class FunctionService {
                     while ((n = is.read(b)) > 0) { if (buf.size() < MAX_OUTPUT + 4096) buf.write(b, 0, n); }
                 } catch (Exception ignored) { }
             });
-            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                throw new FnError(HttpStatus.GATEWAY_TIMEOUT, "FN_TIMEOUT", "运行超过 " + TIMEOUT_SECONDS + " 秒，已停止", null, null);
+                throw new FnError(HttpStatus.GATEWAY_TIMEOUT, "FN_TIMEOUT", "运行超过 " + timeoutSec + " 秒，已停止", null, null);
             }
             reader.join(2000);
             if (buf.size() > MAX_OUTPUT) throw new FnError(HttpStatus.BAD_GATEWAY, "FN_OUTPUT_TOO_LARGE", "返回内容超过 1 MB", null, null);
@@ -218,10 +241,14 @@ public class FunctionService {
     public record FnToken(String appId, String fn, CloudPolicy.Who who) {}
 
     String mint(String appId, String fn, CloudPolicy.Who caller) {
+        return mint(appId, fn, caller, TOKEN_TTL);
+    }
+
+    String mint(String appId, String fn, CloudPolicy.Who caller, int ttlSeconds) {
         ObjectNode t = Json.obj();
         t.put("a", appId);
         t.put("f", fn);
-        t.put("e", System.currentTimeMillis() / 1000 + TOKEN_TTL);
+        t.put("e", System.currentTimeMillis() / 1000 + Math.max(TOKEN_TTL, ttlSeconds));
         if (caller != null && !caller.anonymous()) {
             t.put("u", caller.userId());
             t.put("l", caller.loginName());

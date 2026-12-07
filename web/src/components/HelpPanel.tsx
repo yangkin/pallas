@@ -538,7 +538,23 @@ export function HelpPanel() {
             patchMsg(botKey, (x) => ({ ...x, id: d.messageId ?? undefined, status: d.status === 'stopped' ? 'stopped' : 'done' }));
             if (d.title) setTitle(d.title);
           },
-          onError: () => patchMsg(botKey, (x) => ({ ...x, content: (x.content ? x.content + '\n\n---\n\n' : '') + offlineAnswer(content), status: 'offline' })),
+          onError: (errMsg) => {
+            const trimmed = (errMsg || '').trim();
+            const isGenericOffline = !trimmed || trimmed === 'Pallas 暂时没连上，请稍后再试';
+            if (isGenericOffline) {
+              patchMsg(botKey, (x) => ({
+                ...x,
+                content: (x.content ? x.content + '\n\n---\n\n' : '') + offlineAnswer(content),
+                status: 'offline',
+              }));
+            } else {
+              patchMsg(botKey, (x) => ({
+                ...x,
+                content: x.content ? `${x.content}\n\n> ${trimmed}` : trimmed,
+                status: 'error',
+              }));
+            }
+          },
         },
         ctrl.signal,
       );

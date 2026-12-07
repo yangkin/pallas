@@ -21,11 +21,16 @@ export class RunnerError extends Error {
 /** 模型调用错误分类：与服务端 KimiClient.codeFor 保持同一套规则。 */
 export function classifyError(msg) {
   const m = String(msg || '')
-  // 每分钟限流（TPM/RPM）：临时限流，不是额度用完，单独错误码避免误导
-  if (/tokens?\s*per\s*minute|requests?\s*per\s*minute|\btpm\b|\brpm\b/i.test(m)) return 'PROVIDER_RATE_LIMIT'
-  // 供应商配额：上游 429 / 402 / usage limit / current_quota / token_limited / quota exceeded，和任务自身的 token 预算无关。
+  // 长周期硬配额优先判定（避免 "token_limited ... resets every 1w" 被误判为短时限流）
+  const hardLongQuota = /token_limited|user token limit exceeded|resets every 1[wdm]\b|current_quota|usage limit|quota exceeded/i.test(m)
+  if (hardLongQuota) return 'PROVIDER_QUOTA'
+  // 瞬时速率/并发限流（每分钟/每秒 TPM/RPM/QPS/RPS/concurrency）：临时限流，不是额度用完
+  if (/tokens?\s*per\s*(?:minute|second)|requests?\s*per\s*(?:minute|second)|\bper\s+(?:minute|second)\b|\b(?:tpm|rpm|qps|rps)\b|concurrency/i.test(m)) {
+    return 'PROVIDER_RATE_LIMIT'
+  }
+  // 供应商配额：上游 429 / 402 / rate_limit，和任务自身的 token 预算无关。
   // 429 要求与配额类词同现，避免把 "1429000 tokens" 这类文本误判成配额错误
-  if (/usage limit|current_quota|rate.?limit|token_limited|user token limit exceeded|quota exceeded/i.test(m)) return 'PROVIDER_QUOTA'
+  if (/rate.?limit/i.test(m)) return 'PROVIDER_QUOTA'
   if (/\b429\b/.test(m) && /quota|limit|usage|rate|exceed/i.test(m)) return 'PROVIDER_QUOTA'
   // 任务预算：仅明确包含 budget / 预算字样时归为任务预算，其余 insufficient_quota 一律归为供应商配额
   if (/insufficient_quota/i.test(m)) return /budget|预算/i.test(m) ? 'BUDGET_EXCEEDED' : 'PROVIDER_QUOTA'

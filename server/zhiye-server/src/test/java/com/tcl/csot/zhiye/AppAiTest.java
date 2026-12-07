@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.support.Client;
 import com.tcl.csot.zhiye.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.util.List;
 import java.util.Map;
@@ -12,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** 应用内 AI：预览带令牌调用、发布站点同源调用；没用到 zhiye.ai 的站点不开放；参数校验。 */
 class AppAiTest extends IntegrationTest {
+    @Autowired JdbcClient jdbc;
 
     @Test
     void previewAndPublishedChatOnlyWhenAppUsesAi() {
@@ -58,12 +61,30 @@ class AppAiTest extends IntegrationTest {
         assertThat(c.send("POST", "/cloud/app_other/ai/chat", Map.of("messages", List.of(Map.of("role", "user", "content", "x"))), auth).status()).isEqualTo(404);
         assertThat(c.send("POST", "/cloud/" + id + "/ai/chat", Map.of("messages", List.of(Map.of("role", "user", "content", "x"))), Map.of()).status()).isEqualTo(401);
 
-        // 上游出错：502 + 中文说明
+        // 上游出错：502 + 中文说明，且 platform_event_log 正确归属 app_id / workspace_id 且不打印无意义 Java 堆栈
+        String wsId = c.ok(c.get("/api/workspace")).path("id").asText();
         com.tcl.csot.zhiye.support.FakeUpstreamController.failNext = 5;
         var bad = c.send("POST", "/cloud/" + id + "/ai/chat", Map.of("messages", List.of(Map.of("role", "user", "content", "x"))), auth);
         assertThat(bad.status()).isEqualTo(502);
         assertThat(bad.code()).isEqualTo("AI_UNAVAILABLE");
         com.tcl.csot.zhiye.support.FakeUpstreamController.failNext = 0;
+        var evRow = jdbc.sql("select workspace_id, app_id, detail from platform_event_log where status_code = 502 and app_id = ? order by id desc limit 1")
+                .param(id)
+                .query((rs, i) -> new String[]{rs.getString(1), rs.getString(2), rs.getString(3)})
+                .single();
+        assertThat(evRow[0]).isEqualTo(wsId);
+        assertThat(evRow[1]).isEqualTo(id);
+        assertThat(evRow[2] == null ? "" : evRow[2]).doesNotContain("at com.tcl.csot.zhiye");
+
+        // 上游 403 模型未开通：返回 AI_MODEL_UNAVAILABLE（非笼统 AI_UNAVAILABLE）
+        com.tcl.csot.zhiye.support.FakeUpstreamController.simulateModel403WithRawReq = true;
+        try {
+            var bad403 = c.send("POST", "/cloud/" + id + "/ai/chat", Map.of("messages", List.of(Map.of("role", "user", "content", "x"))), auth);
+            assertThat(bad403.status()).isEqualTo(502);
+            assertThat(bad403.code()).isEqualTo("AI_MODEL_UNAVAILABLE");
+        } finally {
+            com.tcl.csot.zhiye.support.FakeUpstreamController.simulateModel403WithRawReq = false;
+        }
 
         // 重新发布后站点可用，页面里没有令牌
         c.ok(c.post("/api/apps/" + id + "/publish", Map.of()));

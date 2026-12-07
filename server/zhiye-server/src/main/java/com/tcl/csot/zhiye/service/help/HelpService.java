@@ -71,6 +71,9 @@ public class HelpService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RemoteStopService remoteStop;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
+
     public HelpService(HelpRepository repo, JdbcClient jdbc, ObjectStore store, UpstreamClient upstream, UsageService usage,
                        FaultState faults, ZhiyeProperties props) {
         this.repo = repo;
@@ -212,14 +215,16 @@ public class HelpService {
         String title = repo.find(ws, conversationId).map(HelpRepository.Conversation::title).orElse(conv.title());
 
         List<HelpRepository.Message> ctx = repo.recent(conversationId, CONTEXT_MESSAGES);
-        boolean needsVision = false;
+        // 仅对当前消息及已成功获得回复的历史消息携带图片；避免上一条因模型不支持图片失败的孤立截图污染后续所有轮次
+        Set<Integer> imageIndices = new HashSet<>();
         for (int i = 0; i < ctx.size(); i++) {
             var m = ctx.get(i);
-            if ("user".equals(m.role()) && !m.assetIds().isEmpty() && i >= ctx.size() - IMAGE_WINDOW) {
-                needsVision = true;
-                break;
-            }
+            if (!"user".equals(m.role()) || m.assetIds().isEmpty() || i < ctx.size() - IMAGE_WINDOW) continue;
+            boolean isCurrent = (i == ctx.size() - 1);
+            boolean answered = (i + 1 < ctx.size()) && "assistant".equals(ctx.get(i + 1).role());
+            if (isCurrent || answered) imageIndices.add(i);
         }
+        boolean needsVision = !imageIndices.isEmpty();
         if (needsVision && !route.local() && !route.multimodal()) {
             com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account());
             if (vision != null) route = vision;
@@ -229,7 +234,11 @@ public class HelpService {
         body.put("model", route.model());
         body.put("stream", true);
         body.put("max_tokens", MAX_TOKENS);
-        body.put("reasoning_effort", "low");
+        if (testBaseUrl == null && com.tcl.csot.zhiye.service.llm.LlmDiagnostics.supportsThinkingDisable(route)) {
+            body.putObject("thinking").put("type", "disabled");
+        } else {
+            body.put("reasoning_effort", "low");
+        }
         body.putObject("stream_options").put("include_usage", true);
         ArrayNode msgs = body.putArray("messages");
         if (memories != null) memories.learnFromPrompt(ws, c);
@@ -239,9 +248,10 @@ public class HelpService {
         // 上游要求对话以 user 开头
         int start = 0;
         while (start < ctx.size() && !"user".equals(ctx.get(start).role())) start++;
+        boolean attachedAnyImage = false;
         for (int i = start; i < ctx.size(); i++) {
             var m = ctx.get(i);
-            boolean withImages = allowImages && "user".equals(m.role()) && !m.assetIds().isEmpty() && i >= ctx.size() - IMAGE_WINDOW;
+            boolean withImages = allowImages && imageIndices.contains(i);
             if ("assistant".equals(m.role())) {
                 String text = m.content() + ("stopped".equals(m.status()) ? "\n（回答被用户中途停止）" : "");
                 msgs.addObject().put("role", "assistant").put("content", text);
@@ -254,6 +264,7 @@ public class HelpService {
                     if (url == null) continue;
                     parts.addObject().put("type", "image_url").putObject("image_url").put("url", url);
                     attached++;
+                    attachedAnyImage = true;
                 }
                 String text = m.content().isEmpty() ? "请看看这张截图。" : m.content();
                 if (attached < m.assetIds().size()) text += "\n（有 " + (m.assetIds().size() - attached) + " 张图片无法读取）";
@@ -272,11 +283,18 @@ public class HelpService {
         Instant startedAt = remoteStop != null ? remoteStop.clearAndMarkStart("help:" + conversationId) : Instant.now();
         Stream s = new Stream(ws, conversationId, startedAt);
         active.put(conversationId, s);
-        return new Prepared(s, view(ws, userMsg), title, Json.write(body).getBytes(StandardCharsets.UTF_8), route);
+        boolean currentImageOnly = c.isEmpty() && !ids.isEmpty();
+        return new Prepared(s, view(ws, userMsg), title, Json.write(body).getBytes(StandardCharsets.UTF_8), route,
+                attachedAnyImage, currentImageOnly);
     }
 
     public record Prepared(Stream stream, Map<String, Object> userMessage, String title, byte[] body,
-                           com.tcl.csot.zhiye.service.llm.LlmRoute route) {}
+                           com.tcl.csot.zhiye.service.llm.LlmRoute route, boolean hasImages, boolean imageOnly) {
+        public Prepared(Stream stream, Map<String, Object> userMessage, String title, byte[] body,
+                        com.tcl.csot.zhiye.service.llm.LlmRoute route) {
+            this(stream, userMessage, title, body, route, false, false);
+        }
+    }
 
     /** SSE 输出 */
     public interface Sink {
@@ -314,24 +332,79 @@ public class HelpService {
         StringBuilder text = new StringBuilder();
         String error = null;
         JsonNode lastUsage = null;
+        com.tcl.csot.zhiye.service.llm.LlmRoute route = p.route();
+        long t0 = System.currentTimeMillis();
         try {
             if (faults.llmError()) throw new java.io.IOException("注入的模型故障");
             if (s.cancelled()) throw new java.io.IOException("已停止");
-            HttpResponse<InputStream> res = callUpstream(p.route(), p.body());
-            try (InputStream in = res.body()) {
-                s.in = in;
-                if (s.cancelled()) throw new java.io.IOException("已停止");
-                if (res.statusCode() >= 400) {
-                    byte[] all = in.readAllBytes();
-                    String raw = new String(all, StandardCharsets.UTF_8);
-                    log.warn("Pallas 助手：上游模型返回 {}：{}", res.statusCode(), raw.length() > 300 ? raw.substring(0, 300) : raw);
-                    error = "PROVIDER_QUOTA".equals(com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), raw))
-                            ? com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), raw) : UPSTREAM_ERROR;
-                } else {
+            byte[] reqBytes = p.body();
+            boolean imagesStripped = false;
+            boolean lengthRetried = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                HttpResponse<InputStream> res = callUpstreamWithThinkingFallback(route, reqBytes);
+                try (InputStream in = res.body()) {
+                    s.in = in;
+                    if (s.cancelled()) throw new java.io.IOException("已停止");
+                    if (res.statusCode() >= 400) {
+                        byte[] all = in.readAllBytes();
+                        String raw = new String(all, StandardCharsets.UTF_8);
+                        String scrubbed = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.scrubErrorBody(raw, 1500);
+                        // 1) 多模态 400 自动回退视觉模型；若无可用视觉模型则降级纯文本或给出诚实提示，避免截图消息静默无回复
+                        if (p.hasImages() && !imagesStripped && res.statusCode() == 400
+                                && com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isVisionUnsupportedError(raw)) {
+                            if (!route.local() && router != null && attempt == 0) {
+                                com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account(), Set.of(route.model()));
+                                if (vision != null && !vision.model().equals(route.model())) {
+                                    log.info("Pallas 助手：模型 {} 不支持图片，自动回退视觉模型 {}", route.model(), vision.model());
+                                    route = vision;
+                                    reqBytes = replaceModelInBody(reqBytes, route.model());
+                                    continue;
+                                }
+                            }
+                            recordHelpLog("WARN", "HELP_VISION_UNSUPPORTED", s.ws, 400, (int) (System.currentTimeMillis() - t0),
+                                    "Pallas 助手模型不支持图片识别（" + route.model() + "）", scrubbed,
+                                    Map.of("model", route.model(), "imageOnly", p.imageOnly()));
+                            if (p.imageOnly()) {
+                                String reply = "当前模型（`" + route.model() + "`）暂不支持直接识别截图。你可以把页面上的报错文字、所在页面和操作步骤发给我，我继续帮你排查～";
+                                text.append(reply);
+                                try { sink.event("delta", Map.of("text", reply)); } catch (Exception ignored) { }
+                                error = null;
+                                break;
+                            }
+                            imagesStripped = true;
+                            reqBytes = stripImagesFromBody(reqBytes);
+                            continue;
+                        }
+                        if ((res.statusCode() == 401 || com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(res.statusCode(), raw))
+                                && !route.local() && router != null) {
+                            router.evict(route.account());
+                        }
+                        log.warn("Pallas 助手：上游模型返回 {}（model={}）：{}", res.statusCode(), route.model(),
+                                scrubbed.length() > 300 ? scrubbed.substring(0, 300) : scrubbed);
+                        recordHelpLog("ERROR", "HELP_UPSTREAM_ERROR", s.ws, res.statusCode(), (int) (System.currentTimeMillis() - t0),
+                                "Pallas 助手上游报错 HTTP " + res.statusCode() + "（" + route.model() + "）", scrubbed,
+                                Map.of("model", route.model(), "provider", route.provider(), "hasImages", p.hasImages()));
+                        String code = com.tcl.csot.zhiye.client.KimiClient.codeFor(res.statusCode(), raw);
+                        if ("PROVIDER_QUOTA".equals(code)) {
+                            error = com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), raw);
+                        } else if ("PROVIDER_RATE_LIMIT".equals(code)) {
+                            error = com.tcl.csot.zhiye.service.llm.QuotaText.rateLimited();
+                        } else if (com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(res.statusCode(), raw)) {
+                            error = "当前所选模型（" + route.model() + "）暂未开通或已下线，请切换其他可用模型后重试。";
+                        } else {
+                            error = UPSTREAM_ERROR;
+                        }
+                        break;
+                    }
                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
                     String line;
                     long lastPing = System.currentTimeMillis();
                     long lastStopCheck = 0L;
+                    boolean sawDone = false;
+                    String finishReason = "";
+                    String streamErr = null;
+                    int thinkingLen = 0;
+                    Set<String> deltaKeys = new TreeSet<>();
                     while (!s.cancelled() && (line = r.readLine()) != null) {
                         long nowMs = System.currentTimeMillis();
                         if (remoteStop != null && nowMs - lastStopCheck >= 250L) {
@@ -344,42 +417,87 @@ public class HelpService {
                         line = line.trim();
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
-                        if (data.equals("[DONE]")) break;
+                        if (data.equals("[DONE]")) { sawDone = true; break; }
                         if (data.isEmpty()) continue;
                         JsonNode n;
                         try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                        JsonNode errNode = n.get("error");
+                        if (errNode != null && !errNode.isNull()) {
+                            streamErr = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
+                            break;
+                        }
                         JsonNode u = UsageService.findUsage(n);
                         if (u != null) lastUsage = u;
-                        JsonNode delta = n.path("choices").path(0).path("delta");
-                        JsonNode c = delta.get("content");
-                        if (c != null && c.isTextual() && !c.asText().isEmpty()) {
-                            text.append(c.asText());
-                            try { sink.event("delta", Map.of("text", c.asText())); } catch (Exception e) { s.cancel(); break; }
+                        JsonNode choice0 = n.path("choices").path(0);
+                        String fr = choice0.path("finish_reason").asText("");
+                        if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
+                        JsonNode delta = choice0.path("delta");
+                        if (delta != null && delta.isObject() && deltaKeys.size() < 16) {
+                            delta.fieldNames().forEachRemaining(k -> {
+                                if (deltaKeys.size() < 16 && !delta.path(k).isNull()) deltaKeys.add(k);
+                            });
+                        }
+                        String th = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaThinking(delta);
+                        if (!th.isEmpty()) thinkingLen += th.length();
+                        String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(delta.get("content"));
+                        if (!piece.isEmpty()) {
+                            if (text.length() == 0 && piece.isBlank()) continue;
+                            text.append(piece);
+                            try { sink.event("delta", Map.of("text", piece)); } catch (Exception e) { s.cancel(); break; }
                             lastPing = System.currentTimeMillis();
                         } else if (System.currentTimeMillis() - lastPing > 1000) {
-                            // 推理阶段（reasoning_content）没有正文：定期发注释，及时发现客户端断开
+                            // 推理阶段没有正文：定期发注释，及时发现客户端断开
                             try { sink.ping(); } catch (Exception e) { s.cancel(); break; }
                             lastPing = System.currentTimeMillis();
                         }
                     }
-                    if (!s.cancelled() && text.isEmpty()) error = UPSTREAM_ERROR;
+                    if (!s.cancelled() && streamErr != null) {
+                        recordHelpLog("ERROR", "HELP_STREAM_ERROR", s.ws, 502, (int) (System.currentTimeMillis() - t0),
+                                "Pallas 助手流内报错（" + route.model() + "）", streamErr,
+                                Map.of("model", route.model(), "partialLen", text.length()));
+                        error = UPSTREAM_ERROR;
+                        break;
+                    }
+                    if (!s.cancelled() && text.toString().isBlank()) {
+                        if (!lengthRetried && ("length".equalsIgnoreCase(finishReason) || thinkingLen > 0)) {
+                            lengthRetried = true;
+                            reqBytes = bumpMaxTokensInBody(reqBytes, MAX_TOKENS * 2);
+                            log.warn("Pallas 助手首轮空正文（finish={}, thinkingLen={}），提升 max_tokens 重试一次", finishReason, thinkingLen);
+                            continue;
+                        }
+                        String diag = "finish_reason=" + finishReason + ", thinkingLen=" + thinkingLen
+                                + ", sawDone=" + sawDone + ", deltaKeys=[" + String.join(",", deltaKeys) + "]";
+                        recordHelpLog("ERROR", "HELP_EMPTY_ANSWER", s.ws, 200, (int) (System.currentTimeMillis() - t0),
+                                "Pallas 助手返回空正文（" + route.model() + "）", diag,
+                                Map.of("model", route.model(), "hasImages", p.hasImages()));
+                        error = UPSTREAM_ERROR;
+                    } else if (!s.cancelled() && !sawDone && finishReason.isEmpty()) {
+                        recordHelpLog("WARN", "HELP_STREAM_EOF_PARTIAL", s.ws, 200, (int) (System.currentTimeMillis() - t0),
+                                "Pallas 助手响应提前断流（保留已生成正文）", "partialLen=" + text.length(),
+                                Map.of("model", route.model()));
+                        error = "回答在生成过程中连接中断，以上内容可能不完整，请重试。";
+                    }
+                    break;
                 }
             }
         } catch (Exception e) {
             if (!s.cancelled()) {
                 log.warn("Pallas 助手：调用模型失败：{}", e.toString());
+                recordHelpLog("ERROR", "HELP_STREAM_FAILED", s.ws, 502, (int) (System.currentTimeMillis() - t0),
+                        "Pallas 助手调用异常：" + e.getMessage(), e.toString(),
+                        Map.of("model", route.model(), "hasImages", p.hasImages()));
                 error = UPSTREAM_ERROR;
             }
         } finally {
             active.remove(s.conversationId, s);
             if (lastUsage != null) {
-                try { usage.record(null, p.route().provider(), p.route().model(), lastUsage); } catch (Exception ignored) { }
+                try { usage.record(null, route.provider(), route.model(), lastUsage); } catch (Exception ignored) { }
             }
         }
         String status = s.cancelled() ? "stopped" : error != null ? "error" : "done";
         HelpRepository.Message saved = null;
         try {
-            if (repo.find(s.ws, s.conversationId).isPresent() && (!"error".equals(status) || !text.isEmpty())) {
+            if (repo.find(s.ws, s.conversationId).isPresent() && (!"error".equals(status) || !text.toString().isBlank())) {
                 saved = repo.addMessage(s.conversationId, "assistant", text.toString(), List.of(), status);
                 repo.touch(s.conversationId);
             }
@@ -396,6 +514,95 @@ public class HelpService {
                 sink.event("done", d);
             }
         } catch (Exception ignored) { /* 客户端已断开 */ }
+    }
+
+    private HttpResponse<InputStream> callUpstreamWithThinkingFallback(com.tcl.csot.zhiye.service.llm.LlmRoute route, byte[] body) throws Exception {
+        HttpResponse<InputStream> res = callUpstream(route, body);
+        if (testBaseUrl == null && (res.statusCode() == 400 || res.statusCode() == 422)) {
+            JsonNode tree = null;
+            try { tree = Json.M.readTree(body); } catch (Exception ignored) { }
+            if (tree instanceof ObjectNode obj && obj.has("thinking")) {
+                byte[] errBytes;
+                try (InputStream ignored = res.body()) { errBytes = ignored.readAllBytes(); }
+                String errRaw = new String(errBytes, StandardCharsets.UTF_8);
+                if (!com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isVisionUnsupportedError(errRaw)) {
+                    obj.remove("thinking");
+                    obj.put("reasoning_effort", "low");
+                    return callUpstream(route, Json.write(obj).getBytes(StandardCharsets.UTF_8));
+                }
+                return new BufferedErrorResponse(res, errBytes);
+            }
+        }
+        return res;
+    }
+
+    private static byte[] replaceModelInBody(byte[] body, String model) {
+        try {
+            if (Json.M.readTree(body) instanceof ObjectNode obj) {
+                obj.put("model", model);
+                return Json.write(obj).getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) { }
+        return body;
+    }
+
+    private static byte[] bumpMaxTokensInBody(byte[] body, int nextMax) {
+        try {
+            if (Json.M.readTree(body) instanceof ObjectNode obj) {
+                obj.put("max_tokens", nextMax);
+                return Json.write(obj).getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) { }
+        return body;
+    }
+
+    private static byte[] stripImagesFromBody(byte[] body) {
+        try {
+            if (Json.M.readTree(body) instanceof ObjectNode obj && obj.get("messages") instanceof ArrayNode msgs) {
+                for (JsonNode m : msgs) {
+                    if (!(m instanceof ObjectNode mo) || !(mo.get("content") instanceof ArrayNode parts)) continue;
+                    StringBuilder sb = new StringBuilder();
+                    int imgCount = 0;
+                    for (JsonNode pt : parts) {
+                        if ("image_url".equals(pt.path("type").asText())) imgCount++;
+                        else if ("text".equals(pt.path("type").asText())) {
+                            if (sb.length() > 0) sb.append('\n');
+                            sb.append(pt.path("text").asText(""));
+                        }
+                    }
+                    if (imgCount > 0) {
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append("（附了 ").append(imgCount).append(" 张截图；当前模型不支持图片识别，请在回答开头先简短说明无法查看截图，再基于文字内容尽力回答）");
+                        mo.put("content", sb.toString());
+                    }
+                }
+                return Json.write(obj).getBytes(StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) { }
+        return body;
+    }
+
+    private void recordHelpLog(String level, String action, String ws, Integer status, Integer durMs,
+                               String summary, String detail, Map<String, Object> meta) {
+        if (platformLogs == null) return;
+        try {
+            if ("WARN".equals(level)) platformLogs.warn("help_assistant", action, ws, null, null, null, status, durMs, summary, detail, meta);
+            else platformLogs.error("help_assistant", action, ws, null, null, null, status, durMs, summary, detail, meta);
+        } catch (Exception ignored) { }
+    }
+
+    private static final class BufferedErrorResponse implements HttpResponse<InputStream> {
+        private final HttpResponse<InputStream> delegate;
+        private final byte[] bytes;
+        BufferedErrorResponse(HttpResponse<InputStream> delegate, byte[] bytes) { this.delegate = delegate; this.bytes = bytes; }
+        @Override public int statusCode() { return delegate.statusCode(); }
+        @Override public java.net.http.HttpRequest request() { return delegate.request(); }
+        @Override public Optional<HttpResponse<InputStream>> previousResponse() { return delegate.previousResponse(); }
+        @Override public java.net.http.HttpHeaders headers() { return delegate.headers(); }
+        @Override public InputStream body() { return new java.io.ByteArrayInputStream(bytes); }
+        @Override public Optional<javax.net.ssl.SSLSession> sslSession() { return delegate.sslSession(); }
+        @Override public java.net.URI uri() { return delegate.uri(); }
+        @Override public java.net.http.HttpClient.Version version() { return delegate.version(); }
     }
 
     private HttpResponse<InputStream> callUpstream(com.tcl.csot.zhiye.service.llm.LlmRoute route, byte[] body) throws Exception {

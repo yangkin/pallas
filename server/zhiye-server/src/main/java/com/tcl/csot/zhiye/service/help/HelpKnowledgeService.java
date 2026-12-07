@@ -107,10 +107,10 @@ public class HelpKnowledgeService {
         sb.append("\n# 产品知识（实时同步自平台知识库）\n");
         for (Article a : botArticles) {
             sb.append("\n## ").append(a.title()).append("\n");
-            if (!a.summary().isBlank()) sb.append(a.summary()).append("\n");
-            sb.append(a.contentMd()).append("\n");
+            if (!a.summary().isBlank()) sb.append(com.tcl.csot.zhiye.service.llm.LlmDiagnostics.unwrapBacktickHelpLinks(a.summary())).append("\n");
+            sb.append(com.tcl.csot.zhiye.service.llm.LlmDiagnostics.unwrapBacktickHelpLinks(a.contentMd())).append("\n");
         }
-        sb.append("\n").append(Capabilities.HELP);
+        sb.append("\n").append(com.tcl.csot.zhiye.service.llm.LlmDiagnostics.unwrapBacktickHelpLinks(Capabilities.HELP));
         return sb.toString();
     }
 

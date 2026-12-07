@@ -32,9 +32,14 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final java.util.regex.Pattern APP_ID_URI_RE =
+            java.util.regex.Pattern.compile("/(?:cloud|api/apps)/(app_[a-zA-Z0-9]+)(?:/|$)");
+
     private final MessageSource messages;
     @Autowired(required = false)
     private PlatformLogService platformLogs;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.repository.AppRepository apps;
 
     public GlobalExceptionHandler(MessageSource messages) { this.messages = messages; }
 
@@ -51,7 +56,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> api(ApiException e, HttpServletRequest req) {
         String resolved = e.messageKey() == null ? e.getMessage() : msg(e.messageKey(), e.getMessage(), e.args());
         if (e.status().is5xxServerError() || (e.status().is4xxClientError() && e.status() != HttpStatus.NOT_FOUND)) {
-            recordHttpError(req, e.status(), e.code(), resolved, e.status().is5xxServerError() ? e : null);
+            Throwable stackErr = (e.status() == HttpStatus.INTERNAL_SERVER_ERROR || e.getCause() != null) ? e : null;
+            recordHttpError(req, e.status(), e.code(), resolved, stackErr);
         }
         return body(e.status(), e.code(), resolved);
     }
@@ -94,14 +100,23 @@ public class GlobalExceptionHandler {
         if (platformLogs == null || req == null) return;
         String uri = req.getRequestURI();
         if (uri != null && uri.startsWith("/api/logs/")) return;
+        Object appAttr = req.getAttribute(com.tcl.csot.zhiye.controller.CloudDataController.ATTR_APP);
+        String appId = appAttr instanceof String s && !s.isBlank() ? s : null;
+        if (appId == null && uri != null) {
+            var m = APP_ID_URI_RE.matcher(uri);
+            if (m.find()) appId = m.group(1);
+        }
         Object wsAttr = req.getAttribute(RequestPrincipal.ATTR_WS);
-        String ws = wsAttr instanceof String s ? s : null;
+        String ws = wsAttr instanceof String s && !s.isBlank() ? s : null;
+        if (ws == null && appId != null && apps != null) {
+            try { ws = apps.findById(appId).map(a -> a.workspaceId()).orElse(null); } catch (Exception ignored) { }
+        }
         Object userAttr = req.getAttribute(SsoAuthFilter.ATTR_USER);
         String userId = userAttr instanceof SsoUser u ? u.id() : null;
         String level = status.is5xxServerError() ? "ERROR" : "WARN";
         String summary = req.getMethod() + " " + uri + " → " + status.value() + " " + code + (message != null ? " · " + message : "");
         String detail = err != null ? PlatformLogService.stackTrace(err) : null;
-        platformLogs.record("api_error", level, code, ws, userId, null, null, false, status.value(), null,
+        platformLogs.record("api_error", level, code, ws, userId, appId, null, false, status.value(), null,
                 summary, detail, Map.of("method", req.getMethod(), "uri", uri == null ? "" : uri));
     }
 }

@@ -757,13 +757,19 @@ public class AskService {
         int emptyRetries = 0;
         java.util.Set<String> unlockedTools = autoUnlockedTools(c, sourceContext, history, hasFeishuUserDocs);
         try {
+            boolean forceWrapNoTools = false;
+            int executedToolRounds = 0;
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (cancelled.getAsBoolean()) return;
-                boolean allowTools = (hasApp || commit != null || hasSkillTool || hasQuestionTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets) && round < MAX_TOOL_ROUNDS;
+                boolean allowTools = !forceWrapNoTools
+                        && (hasApp || commit != null || hasSkillTool || hasQuestionTool || hasMcp || hasSources || hasConnectors || hasFeishuUserDocs || hasUploadedAssets)
+                        && round < MAX_TOOL_ROUNDS;
                 ObjectNode req = Json.obj();
                 req.put("model", route.model());
                 req.put("stream", true);
-                req.put("max_tokens", hasApp ? MAX_TOKENS : CONVERSATION_MAX_TOKENS);
+                int roundMaxTokens = hasApp ? MAX_TOKENS : CONVERSATION_MAX_TOKENS;
+                if (forceWrapNoTools) roundMaxTokens = Math.max(roundMaxTokens, 6144);
+                req.put("max_tokens", roundMaxTokens);
                 req.put("reasoning_effort", hasApp ? "low" : "medium");
                 req.putObject("stream_options").put("include_usage", true);
                 req.set("messages", msgs.deepCopy());
@@ -775,11 +781,15 @@ public class AskService {
                 StringBuilder roundPending = new StringBuilder();
                 boolean roundFlushed = false;
                 String finish = "";
+                boolean sawDone = false;
+                long completionTokens = 0;
+                long reasoningTokens = 0;
+                java.util.Set<String> seenDeltaKeys = new java.util.TreeSet<>();
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = res.body()) {
                     if (cancelled.getAsBoolean()) return;
                     if (res.statusCode() >= 400) {
-                        emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes())));
+                        emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes(), ws, hasApp ? appId : null, route)));
                         return;
                     }
                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -789,7 +799,7 @@ public class AskService {
                         line = line.trim();
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
-                        if (data.equals("[DONE]")) break;
+                        if (data.equals("[DONE]")) { sawDone = true; break; }
                         if (data.isEmpty()) continue;
                         JsonNode n;
                         try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
@@ -798,9 +808,21 @@ public class AskService {
                             String em = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
                             throw new com.tcl.csot.zhiye.exception.LlmException("UPSTREAM_ERROR", em);
                         }
+                        JsonNode usageNode = n.get("usage");
+                        if (usageNode != null && usageNode.isObject()) {
+                            completionTokens = Math.max(completionTokens, usageNode.path("completion_tokens").asLong(0));
+                            long rt = usageNode.path("completion_tokens_details").path("reasoning_tokens").asLong(0);
+                            if (rt == 0) rt = usageNode.path("reasoning_tokens").asLong(0);
+                            reasoningTokens = Math.max(reasoningTokens, rt);
+                        }
                         String fr = n.path("choices").path(0).path("finish_reason").asText("");
                         if (!fr.isEmpty() && !"null".equals(fr)) finish = fr;
                         JsonNode delta = n.path("choices").path(0).path("delta");
+                        if (delta != null && delta.isObject() && seenDeltaKeys.size() < 20) {
+                            delta.fieldNames().forEachRemaining(k -> {
+                                if (seenDeltaKeys.size() < 20 && !delta.path(k).isNull()) seenDeltaKeys.add(k);
+                            });
+                        }
                         JsonNode tc = delta.get("tool_calls");
                         boolean hasTool = tc != null && tc.isArray() && !tc.isEmpty();
                         if (hasTool) mergeToolCalls(toolCalls, tc);
@@ -809,13 +831,13 @@ public class AskService {
                             roundThinking.append(rcText);
                         }
                         streamThinking(delta, thinking, sink);
-                        JsonNode cont = delta.get("content");
-                        if (cont != null && cont.isTextual() && !cont.asText().isEmpty()) {
-                            String piece = cont.asText();
+                        String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(delta.get("content"));
+                        if (!piece.isEmpty()) {
                             text.append(piece);
                             // 工具轮次仅暂存像「我先查一下…」这类过渡废话：正常回复首字零延迟直出，过渡废话则在调用工具时静默吞掉（0 闪烁撤回）
                             if (toolCalls.isEmpty()) {
                                 if (!allowTools || roundFlushed) {
+                                    if (answer.length() == 0 && piece.isBlank()) continue;
                                     answer.append(piece);
                                     emit(sink, "delta", Json.obj().put("text", piece));
                                 } else {
@@ -835,23 +857,43 @@ public class AskService {
                 }
                 if (cancelled.getAsBoolean()) return;
                 if (toolCalls.isEmpty()) {
-                    if (!roundPending.isEmpty()) {
+                    if (!roundPending.isEmpty() && !roundPending.toString().isBlank()) {
                         String flush = roundPending.toString();
                         roundPending.setLength(0);
                         answer.append(flush);
                         emit(sink, "delta", Json.obj().put("text", flush));
+                    } else {
+                        roundPending.setLength(0);
                     }
-                    if (text.length() == 0) {
-                        if (emptyRetries < 1 && answer.length() == 0) {
+                    if (text.toString().isBlank()) {
+                        if (answer.length() > 0 && answer.toString().isBlank()) {
+                            answer.setLength(0);
+                            emit(sink, "reset_delta", Json.obj());
+                        }
+                        if (emptyRetries < 1 && answer.toString().isBlank()) {
                             emptyRetries++;
-                            log.warn("问答空回答，按一次重试处理：finish_reason={}", finish);
+                            log.warn("问答空回答，启动受控重试：round={}, toolRounds={}, finish_reason={}, thinkingLen={}",
+                                    round, executedToolRounds, finish, roundThinking.length());
+                            if (executedToolRounds > 0 || "length".equalsIgnoreCase(finish) || roundThinking.length() > 0) {
+                                forceWrapNoTools = true;
+                                msgs.addObject().put("role", "user")
+                                        .put("content", "上一轮未输出正文。请不要再调用工具或停留在思考过程，直接基于已有上下文和工具结果用简洁中文给出最终回答。");
+                            }
                             continue;
                         }
                         if (platformLogs != null) {
+                            String diag = "round=" + round + ", toolRounds=" + executedToolRounds
+                                    + ", finish_reason=" + finish + ", thinking=" + roundThinking.length()
+                                    + ", completionTokens=" + completionTokens + ", reasoningTokens=" + reasoningTokens
+                                    + ", sawDone=" + sawDone + ", deltaKeys=[" + String.join(",", seenDeltaKeys) + "]";
                             platformLogs.error("llm_gateway", "ASK_EMPTY_ANSWER", ws, null, hasApp ? appId : null, null,
-                                    null, null, "模型返回空回答", "finish_reason=" + finish + "，thinking=" + roundThinking.length(), java.util.Map.of());
+                                    200, null, "模型返回空回答", diag,
+                                    java.util.Map.of("model", route.model(), "provider", route.provider(), "round", round));
                         }
-                        emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR));
+                        String emptyMsg = executedToolRounds > 0
+                                ? "已完成 " + executedToolRounds + " 轮信息查询，但模型最后一轮未输出正文，请点击重试。"
+                                : UPSTREAM_ERROR;
+                        emit(sink, "error", Json.obj().put("message", emptyMsg));
                     }
                     else {
                         if (answer.length() == 0) answer.append(text);
@@ -860,6 +902,7 @@ public class AskService {
                     }
                     return;
                 }
+                executedToolRounds++;
                 // 本轮包含工具调用：若前段过渡语仍在缓冲区未发出，直接静默吞掉（0 闪烁、不发 reset_delta）；仅在极少数已流出超长正文后仍调工具时才回退
                 if (!roundPending.isEmpty()) {
                     String prelude = roundPending.toString().trim();
@@ -1057,12 +1100,12 @@ public class AskService {
             }
             if (cancelled.getAsBoolean()) return;
             // 工具轮次用完：不再直接报错，先补一轮只用已获取信息的总结回答，用户无感
-            if (answer.length() == 0) {
+            if (answer.toString().isBlank()) {
                 try {
                     ObjectNode req = Json.obj();
                     req.put("model", route.model());
                     req.put("stream", true);
-                    req.put("max_tokens", 1600);
+                    req.put("max_tokens", 4096);
                     req.put("reasoning_effort", "low");
                     req.putObject("stream_options").put("include_usage", true);
                     ArrayNode finalMsgs = msgs.deepCopy();
@@ -1073,7 +1116,8 @@ public class AskService {
                     try (InputStream in = res2.body()) {
                         if (res2.statusCode() >= 400) {
                             String errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-                            log.warn("问答收尾轮上游返回 HTTP {}：{}", res2.statusCode(), cap(errBody, 300));
+                            log.warn("问答收尾轮上游返回 HTTP {}：{}", res2.statusCode(),
+                                    com.tcl.csot.zhiye.service.llm.LlmDiagnostics.scrubErrorBody(errBody, 300));
                         } else {
                             BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
                             String line;
@@ -1086,10 +1130,14 @@ public class AskService {
                                 if (data.isEmpty()) continue;
                                 JsonNode n;
                                 try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
-                                JsonNode cont = n.path("choices").path(0).path("delta").path("content");
-                                if (cont.isTextual() && !cont.asText().isEmpty()) {
-                                    answer.append(cont.asText());
-                                    emit(sink, "delta", Json.obj().put("text", cont.asText()));
+                                String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(n.path("choices").path(0).path("delta").get("content"));
+                                if (!piece.isEmpty()) {
+                                    if (answer.length() == 0) {
+                                        piece = piece.stripLeading();
+                                        if (piece.isEmpty()) continue;
+                                    }
+                                    answer.append(piece);
+                                    emit(sink, "delta", Json.obj().put("text", piece));
                                 }
                             }
                         }
@@ -1100,7 +1148,7 @@ public class AskService {
                 }
             }
             if (cancelled.getAsBoolean()) return;
-            if (answer.length() == 0) emit(sink, "error", Json.obj().put("message", "我这次查到的信息还不够完整，你可以告诉我是哪张报表/哪个字段，我接着查。"));
+            if (answer.toString().isBlank()) emit(sink, "error", Json.obj().put("message", "我这次查到的信息还不够完整，你可以告诉我是哪张报表/哪个字段，我接着查。"));
             else {
                 done.accept(new Reply(answer.toString(), thinking.toString()));
                 emit(sink, "done", Json.obj());
@@ -2509,12 +2557,9 @@ public class AskService {
     }
 
     /** 后台线程：把增量写给客户端 */
-    /** 兼容主流推理模型流式字段：优先 reasoning_content（Kimi/DeepSeek/GLM），回退 reasoning（部分 OpenAI 兼容网关） */
+    /** 兼容主流推理模型流式字段（reasoning_content / reasoning / thinking / reasoning_text / reasoning_details） */
     private static String reasoningDelta(JsonNode delta) {
-        if (delta == null || !delta.isObject()) return "";
-        JsonNode r = delta.get("reasoning_content");
-        if (r == null || !r.isTextual() || r.asText().isEmpty()) r = delta.get("reasoning");
-        return r != null && r.isTextual() ? r.asText() : "";
+        return com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaThinking(delta);
     }
 
     /** 模型的思考过程（reasoning_content / reasoning）：原样流给界面（可折叠显示），并攒起来随回答一起保存 */
@@ -2525,16 +2570,37 @@ public class AskService {
         emit(sink, "thinking", Json.obj().put("text", piece));
     }
 
-    /** 上游错误给用户的话：额度用完要说清楚（五星AI岛个人额度 + 重置时间），其他错误统一一句 */
+    /** 上游错误给用户的话：额度/限流/模型不可用分类说明，日志剥离 raw_request 防止系统提示词泄露并补齐 ws/appId/model 归因 */
     private String upstreamError(int status, byte[] all) {
+        return upstreamError(status, all, null, null, null);
+    }
+
+    private String upstreamError(int status, byte[] all, String ws, String appId, com.tcl.csot.zhiye.service.llm.LlmRoute route) {
         String raw = new String(all, StandardCharsets.UTF_8);
-        log.warn("问答：上游返回 {}：{}", status, raw.length() > 300 ? raw.substring(0, 300) : raw);
-        if (platformLogs != null) {
-            platformLogs.error("llm_gateway", "ASK_UPSTREAM_ERROR", null, null, null, null, status, null,
-                    "对话/问答上游模型报错 HTTP " + status, raw.length() > 4000 ? raw.substring(0, 4000) : raw, java.util.Map.of());
+        String scrubbed = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.scrubErrorBody(raw, 2000);
+        if ((status == 401 || com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(status, raw))
+                && route != null && !route.local()) {
+            router.evict(route.account());
         }
-        return "PROVIDER_QUOTA".equals(com.tcl.csot.zhiye.client.KimiClient.codeFor(status, raw))
-                ? com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), raw) : UPSTREAM_ERROR;
+        log.warn("问答：上游返回 {}（model={}）：{}", status, route == null ? "-" : route.model(),
+                scrubbed.length() > 300 ? scrubbed.substring(0, 300) : scrubbed);
+        if (platformLogs != null) {
+            java.util.Map<String, Object> meta = new java.util.LinkedHashMap<>();
+            if (route != null) {
+                meta.put("model", route.model());
+                meta.put("provider", route.provider());
+            }
+            platformLogs.error("llm_gateway", "ASK_UPSTREAM_ERROR", ws, null, appId, null, status, null,
+                    "对话/问答上游模型报错 HTTP " + status + (route == null ? "" : "（" + route.model() + "）"),
+                    scrubbed, meta);
+        }
+        String code = com.tcl.csot.zhiye.client.KimiClient.codeFor(status, raw);
+        if ("PROVIDER_QUOTA".equals(code)) return com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), raw);
+        if ("PROVIDER_RATE_LIMIT".equals(code)) return com.tcl.csot.zhiye.service.llm.QuotaText.rateLimited();
+        if (com.tcl.csot.zhiye.service.llm.LlmDiagnostics.isModelUnavailable(status, raw)) {
+            return "当前所选模型" + (route == null ? "" : "（" + route.model() + "）") + "暂未开通或已下线，请切换其他可用模型后重试。";
+        }
+        return UPSTREAM_ERROR;
     }
 
     public void run(com.tcl.csot.zhiye.service.llm.LlmRoute route, byte[] body, java.util.function.Consumer<Reply> done, Sink sink) {
@@ -2543,7 +2609,7 @@ public class AskService {
             HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", body);
             try (InputStream in = res.body()) {
                 if (res.statusCode() >= 400) {
-                    emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes())));
+                    emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes(), null, null, route)));
                     return;
                 }
                 BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -2558,11 +2624,16 @@ public class AskService {
                     if (data.isEmpty()) continue;
                     JsonNode n;
                     try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                    JsonNode errNode = n.get("error");
+                    if (errNode != null && !errNode.isNull()) {
+                        String em = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
+                        throw new com.tcl.csot.zhiye.exception.LlmException("UPSTREAM_ERROR", em);
+                    }
                     streamThinking(n.path("choices").path(0).path("delta"), thinking, sink);
-                    JsonNode c = n.path("choices").path(0).path("delta").get("content");
-                    if (c != null && c.isTextual() && !c.asText().isEmpty()) {
-                        text.append(c.asText());
-                        emit(sink, "delta", Json.obj().put("text", c.asText()));
+                    String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(n.path("choices").path(0).path("delta").get("content"));
+                    if (!piece.isEmpty()) {
+                        text.append(piece);
+                        emit(sink, "delta", Json.obj().put("text", piece));
                     }
                 }
                 if (text.isEmpty()) emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR));
@@ -2791,7 +2862,7 @@ public class AskService {
                     if (onStreamOpen != null) onStreamOpen.accept(in);
                     if (stopped.getAsBoolean()) return;
                     if (res.statusCode() >= 400) {
-                        emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes())));
+                        emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes(), ws, app.id(), route)));
                         return;
                     }
                     BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -2812,9 +2883,8 @@ public class AskService {
                         if (!rcText.isEmpty()) roundThinking.append(rcText);
                         streamThinking(delta, thinking, sink);
                         if (stopped.getAsBoolean()) return;
-                        JsonNode cont = delta.get("content");
-                        if (cont == null || !cont.isTextual() || cont.asText().isEmpty()) continue;
-                        String piece = cont.asText();
+                        String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(delta.get("content"));
+                        if (piece.isEmpty()) continue;
                         roundText.append(piece);
                         if (!toolCalls.isEmpty()) continue;
                         roundRaw.append(piece);

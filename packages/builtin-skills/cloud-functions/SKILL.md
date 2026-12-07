@@ -32,6 +32,7 @@ export interface FnContext {
     list(table: string, query?: Record<string, unknown>): Promise<{ rows: Row[]; total: number }>
     get(table: string, id: number): Promise<Row | null>
     insert(table: string, row: Row): Promise<Row>
+    insertMany(table: string, rows: Row[]): Promise<number>
     update(table: string, id: number, patch: Row): Promise<Row>
     remove(table: string, id: number): Promise<void>
     increment(table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }): Promise<Row>
@@ -81,5 +82,6 @@ const updated = await window.zhiye.fn.call('approve', { id, decision: '通过' }
 
 - `ctx.db` 不受表的权限预设限制（函数是服务端代码），所以**权限判断要写在函数里**（`ctx.user` 为 null 表示未登录，`admin` 表示管理员；注意预览模式下 `ctx.user.loginName` 为 `author`，如果页面带有演示角色切换，请结合 `ctx.user.admin` 与前端显式传入的角色参数判断）；字段规则和状态流转仍然生效。
 - 抛出的 `Error` 的 message 会以「云函数 xxx 出错：…」返回给页面，写成用户能看懂的中文。
-- 限制：10 秒超时、128 MB 内存、返回 1 MB；不能读写文件、读环境变量、访问外网（外部数据只能用 `ctx.source`）。
+- 批量初始化或同步多行数据时，**优先用 `ctx.db.insertMany(table, rows)` 或 `ctx.db.transaction(ops)`**（整批只计 1 次写入速率，避免 `for` 循环逐行 `insert` 触发 `30 次/秒` 限流）；`seed` 类初始化函数开头务必先 `list(table, { limit: 1 })` 判断是否已有数据，做到幂等。
+- 限制：默认 10 秒超时（调用 `ctx.source` / 多维表格 / 飞书 / 组织架构等外部 I/O 自动放宽至 30 秒，调用 `ctx.ai` 自动放宽至 90 秒）、128 MB 内存、返回 1 MB；不能读写文件、读环境变量、访问外网（外部数据只能用 `ctx.source`）。
 - 函数的报错会记录下来，用户下次说「按钮报错了」时，修改任务里会附带最近的报错，按报错修对应的函数。

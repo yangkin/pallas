@@ -47,7 +47,9 @@ public class FnApiController {
         if (!("127.0.0.1".equals(addr) || "0:0:0:0:0:0:0:1".equals(addr) || "::1".equals(addr)))
             throw new ApiException(HttpStatus.FORBIDDEN, "FN_ONLY", "只供云函数调用");
         String h = req.getHeader("Authorization");
-        return fns.verify(h != null && h.startsWith("Bearer ") ? h.substring(7) : h);
+        var tok = fns.verify(h != null && h.startsWith("Bearer ") ? h.substring(7) : h);
+        req.setAttribute(CloudDataController.ATTR_APP, tok.appId());
+        return tok;
     }
 
     private static String table(JsonNode b) { return b.path("table").asText(null); }
@@ -64,6 +66,7 @@ public class FnApiController {
             }
             case "get" -> Collections.singletonMap("row", cloud.get(c, table(b), b.path("id").asLong(), t.who()).orElse(null));
             case "insert" -> cloud.insert(c, table(b), b.get("row"), t.who());
+            case "insertMany" -> Map.of("inserted", cloud.insertMany(c, table(b), b.get("rows"), t.who()));
             case "update" -> cloud.update(c, table(b), b.path("id").asLong(), b.get("row"), t.who());
             case "remove" -> { cloud.delete(c, table(b), b.path("id").asLong(), t.who()); yield Map.of(); }
             case "increment" -> cloud.increment(c, table(b), b.path("id").asLong(), b, t.who());

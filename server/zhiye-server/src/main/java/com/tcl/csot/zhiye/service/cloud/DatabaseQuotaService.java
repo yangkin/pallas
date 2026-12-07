@@ -147,10 +147,25 @@ public class DatabaseQuotaService {
 
     /** 按应用维度的写入速率限流（每秒 / 每分钟双窗口），防止脚本死循环刷库 */
     public void checkCloudWriteRateLimit(String appId) {
+        checkCloudWriteRateLimit(appId, false);
+    }
+
+    /**
+     * 按应用维度的写入速率限流：
+     * - 浏览器直写：严格执行配置的 perSec / perMin（默认 30/s、600/min）；
+     * - 服务端受控云函数（via=fn:*，如 seed / migrate 初始化批量写入）：放宽突发窗口（4x perSec ≥ 120/s，3x perMin ≥ 1800/min），仍保留防死循环硬顶。
+     */
+    public void checkCloudWriteRateLimit(String appId, boolean trustedFunction) {
         var c = config();
         if (c.cloudWritesPerSecond() <= 0 && c.cloudWritesPerMinute() <= 0) return;
+        int perSec = c.cloudWritesPerSecond();
+        int perMin = c.cloudWritesPerMinute();
+        if (trustedFunction) {
+            if (perSec > 0) perSec = Math.max(perSec * 4, 120);
+            if (perMin > 0) perMin = Math.max(perMin * 3, 1800);
+        }
         WriteRateWindow win = writeRateWindows.computeIfAbsent(appId, k -> new WriteRateWindow());
-        String err = win.tryAcquire(System.currentTimeMillis(), c.cloudWritesPerSecond(), c.cloudWritesPerMinute());
+        String err = win.tryAcquire(System.currentTimeMillis(), perSec, perMin);
         if (err != null) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "CLOUD_WRITE_RATE_LIMITED", err);
         }

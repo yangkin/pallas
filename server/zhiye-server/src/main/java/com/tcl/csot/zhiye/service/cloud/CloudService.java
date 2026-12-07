@@ -805,6 +805,8 @@ public class CloudService {
     public List<Object> transaction(Cloud c, JsonNode ops, CloudPolicy.Who who) {
         if (ops == null || !ops.isArray() || ops.isEmpty()) throw ApiException.validation("事务里没有操作");
         if (ops.size() > 50) throw ApiException.validation("一个事务最多 50 个操作");
+        // 整批事务仅计 1 次写入速率配额（与 insertMany 一致），避免 >30 步事务必然在第 31 步触发 30/s 限流回滚
+        if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         List<Object> out = new ArrayList<>();
         int i = 0;
         for (JsonNode op : ops) {
@@ -813,8 +815,8 @@ public class CloudService {
             long id = op.path("id").asLong(0);
             try {
                 switch (op.path("op").asText("")) {
-                    case "insert" -> out.add(insert(c, table, op.get("row"), who));
-                    case "update" -> out.add(update(c, table, id, op.get("row"), who));
+                    case "insert" -> out.add(insertInternal(c, table, op.get("row"), who, false));
+                    case "update" -> out.add(updateInternal(c, table, id, op.get("row"), who, false));
                     case "remove" -> { delete(c, table, id, who); out.add(null); }
                     case "increment" -> out.add(increment(c, table, id, op, who));
                     default -> throw ApiException.validation("op 只能是 insert / update / remove / increment");
@@ -831,7 +833,11 @@ public class CloudService {
     }
 
     public Map<String, Object> insert(Cloud c, String table, JsonNode body, CloudPolicy.Who who) {
-        if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId());
+        return insertInternal(c, table, body, who, true);
+    }
+
+    private Map<String, Object> insertInternal(Cloud c, String table, JsonNode body, CloudPolicy.Who who, boolean checkRateLimit) {
+        if (checkRateLimit && dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
         CloudPolicy.checkInsert(CloudPolicy.preset(policy), who);
@@ -890,7 +896,7 @@ public class CloudService {
     public int insertMany(Cloud c, String table, JsonNode rows, CloudPolicy.Who who) {
         if (rows == null || !rows.isArray() || rows.isEmpty()) throw ApiException.validation("没有要导入的数据");
         if (rows.size() > 5000) throw ApiException.validation("一次最多导入 5000 行");
-        if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId());
+        if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
         if (dbQuota != null) {
@@ -914,7 +920,11 @@ public class CloudService {
     }
 
     public Map<String, Object> update(Cloud c, String table, long id, JsonNode body, CloudPolicy.Who who) {
-        if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId());
+        return updateInternal(c, table, id, body, who, true);
+    }
+
+    private Map<String, Object> updateInternal(Cloud c, String table, long id, JsonNode body, CloudPolicy.Who who, boolean checkRateLimit) {
+        if (checkRateLimit && dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
         String filter = CloudPolicy.writeFilter(CloudPolicy.preset(policy), who);

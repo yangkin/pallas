@@ -126,8 +126,16 @@ test('guard.mjs allows cd into agentDir/skills & read-only git, while blocking /
 test('classifyError maps rewritten 402 hard weekly quota errors to PROVIDER_QUOTA (not BUDGET_EXCEEDED)', () => {
   const msg = '402 quota exceeded (insufficient_quota): User-level rate limit exceeded: user token limit exceeded (60030818/60000000, resets every 1w)'
   assert.equal(classifyError(msg), 'PROVIDER_QUOTA')
+  assert.equal(classifyError('429 {"type":"token_limited","message":"user token limit exceeded (60036472/60000000, resets every 1w)"}'), 'PROVIDER_QUOTA')
+  assert.equal(classifyError('429 token_limited: requests per minute also mentioned, resets every 1w'), 'PROVIDER_QUOTA')
   assert.equal(classifyError('402 insufficient_quota: monthly token limit reached'), 'PROVIDER_QUOTA')
   assert.equal(classifyError('insufficient_quota: token budget'), 'BUDGET_EXCEEDED')
+  // Transient short-window rate limits must map to PROVIDER_RATE_LIMIT (not PROVIDER_QUOTA)
+  assert.equal(classifyError('429 Too many requests per second (QPS limit exceeded)'), 'PROVIDER_RATE_LIMIT')
+  assert.equal(classifyError('429 RPS exceeded, please retry'), 'PROVIDER_RATE_LIMIT')
+  assert.equal(classifyError('429 concurrency limit reached'), 'PROVIDER_RATE_LIMIT')
+  assert.equal(classifyError('429 tokens per minute limit (TPM) exceeded'), 'PROVIDER_RATE_LIMIT')
+  assert.equal(classifyError('1429000 tokens processed ok'), 'MODEL_ERROR')
 })
 
 test('SCREENSHOT prompt aligns with verify_app without demanding duplicate screenshot calls', () => {

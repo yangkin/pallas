@@ -35,6 +35,7 @@ public class AppAiController {
         String header = req.getHeader("Authorization");
         String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : header;
         if (!cloud.verifyToken(token).equals(appId)) throw ApiException.notFound("应用");
+        req.setAttribute(CloudDataController.ATTR_APP, appId);
         String role = cloud.tokenRole(token);
         return ai.chat(appId, access.previewWho(appId, role), body);
     }

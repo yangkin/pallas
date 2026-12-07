@@ -83,14 +83,18 @@ class HelpKnowledgeAndMemoryTest extends IntegrationTest {
             assertThat(c.ok(c.get("/api/help/docs")).path("items").toString()).contains("T11 产线接入规范");
             assertThat(knowledgeService.buildBotSystemPrompt()).contains("MES_TOKEN");
 
-            // 4. 在线修改：设为仅机器人可见（forDocs=false, forBot=true），并更新正文
+            // 4. 在线修改：设为仅机器人可见（forDocs=false, forBot=true），并更新正文（含反引号包裹的 /help 链接应自动解包）
             c.ok(c.send("PATCH", "/api/admin/help-knowledge/" + id, Map.of(
-                    "contentMd", "T11 产线已升级至 v2 网关，令牌字段改为 MES_V2_KEY。",
+                    "contentMd", "T11 产线已升级至 v2 网关，令牌字段改为 `MES_V2_KEY`，详见 `[云服务指南](/help/cloud)`。",
                     "forDocs", false,
                     "forBot", true
             ), ADMIN_HEADERS));
             assertThat(c.ok(c.get("/api/help/docs")).path("items").toString()).doesNotContain("T11 产线接入规范");
-            assertThat(knowledgeService.buildBotSystemPrompt()).contains("MES_V2_KEY").doesNotContain("MES_TOKEN");
+            assertThat(knowledgeService.buildBotSystemPrompt())
+                    .contains("`MES_V2_KEY`")
+                    .contains("[云服务指南](/help/cloud)")
+                    .doesNotContain("`[云服务指南](/help/cloud)`")
+                    .doesNotContain("MES_TOKEN");
 
             // 5. 删除条目 → 文档与机器人知识同步移除
             c.ok(c.send("DELETE", "/api/admin/help-knowledge/" + id, null, ADMIN_HEADERS));

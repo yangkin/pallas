@@ -139,7 +139,7 @@ export const CLOUD_USAGE = `- 页面里已经注入了 \`window.zhiye.cloud\`（
 - 表名/字段名只用小写字母、数字、下划线。未知字段、类型不符、违反规则的写入会被拒绝（返回中文说明，错误对象有 code 和 status），页面要把 error.message 提示给用户；
   status 为 401 表示需要登录，403 表示没有权限。
 - 云函数（服务端逻辑）：业务规则校验、审批等状态流转、多表一起写（事务）、组合调用数据源或企业飞书连接器时，写 \`functions/{name}.ts\`（默认导出 \`async (args, ctx) => 返回值\`），
-  页面**必须真实通过 \`await window.zhiye.fn.call('name', { ... })\` 调用它们**，不能只写云函数文件却在前端算完直写 db；简单增删改查才直接用 zhiye.cloud.db。函数可使用 \`ctx\` 全部平台能力（\`ctx.db\` / \`ctx.storage\` / \`ctx.source\` / \`ctx.ai\` / \`ctx.feishu.sendCard\` / \`ctx.bitable.list|create|update\` / \`ctx.org.searchEmployees\` / \`ctx.log\` / \`ctx.user\`），密钥由平台托管、不进沙箱，10 秒超时。
+  页面**必须真实通过 \`await window.zhiye.fn.call('name', { ... })\` 调用它们**，不能只写云函数文件却在前端算完直写 db；简单增删改查才直接用 zhiye.cloud.db。函数可使用 \`ctx\` 全部平台能力（\`ctx.db\`（含批量 \`insertMany(table, rows)\` 与原子 \`transaction(ops)\`，初始化/导入务必批量写入且先检查表是否已有数据再幂等跳过，禁止每次页面刷新反复逐条 \`insert\`）/ \`ctx.storage\` / \`ctx.source\` / \`ctx.ai\` / \`ctx.feishu.sendCard\` / \`ctx.bitable.list|create|update\` / \`ctx.org.searchEmployees\` / \`ctx.log\` / \`ctx.user\`），密钥由平台托管、不进沙箱，普通函数 10 秒超时（调用 \`ctx.source/bitable/feishu/org\` 自动放宽至 30 秒，调用 \`ctx.ai\` 自动放宽至 90 秒）。
   - 发飞书卡片：\`await ctx.feishu.sendCard({ connectorId, title, content, templateColor: 'blue'|'green'|'orange'|'red', fields: [{ label, value }] })\`（自定义机器人已绑定目标飞书群，无需传 groupId / FEISHU_GROUP_ID）
   - 飞书多维表格 CRUD：\`await ctx.bitable.list(connectorId)\` / \`await ctx.bitable.create(connectorId, fields)\` / \`await ctx.bitable.update(connectorId, recordId, fields)\`
   - 组织员工检索：\`await ctx.org.searchEmployees(keyword)\`（查看 \`.zhiye/connectors.json\` 获取已启用连接器 ID）

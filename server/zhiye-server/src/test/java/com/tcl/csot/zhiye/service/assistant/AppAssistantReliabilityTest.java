@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -79,6 +80,8 @@ class AppAssistantReliabilityTest {
         final List<JsonNode> requests = new ArrayList<>();
         final List<RecordedEvent> events = new ArrayList<>();
         final StringBuilder deltas = new StringBuilder();
+        final LlmRouter router;
+        final com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
         final AppAssistantService service;
 
         Fixture(LlmRoute route, java.util.function.Function<Integer, HttpResponse<InputStream>> responder) throws Exception {
@@ -89,7 +92,8 @@ class AppAssistantReliabilityTest {
             CloudService cloud = mock(CloudService.class);
             DataSourceService sources = mock(DataSourceService.class);
             UpstreamClient upstream = mock(UpstreamClient.class);
-            LlmRouter router = mock(LlmRouter.class);
+            this.router = mock(LlmRouter.class);
+            this.platformLogs = mock(com.tcl.csot.zhiye.service.ops.PlatformLogService.class);
             UsageHook usage = mock(UsageHook.class);
 
             AppRow row = new AppRow(
@@ -122,6 +126,9 @@ class AppAssistantReliabilityTest {
                     });
 
             service = new AppAssistantService(configs, apps, versions, git, cloud, sources, upstream, router, usage);
+            var plField = AppAssistantService.class.getDeclaredField("platformLogs");
+            plField.setAccessible(true);
+            plField.set(service, platformLogs);
         }
 
         void run(String message) {
@@ -347,5 +354,47 @@ class AppAssistantReliabilityTest {
         // 嵌套未闭合块检测
         assertThat(AppAssistantService.hasUnclosedVisualBlock(
                 ":::report\n{\"title\":\"A\"\n:::kpi\n{\"items\":[]}\n:::")).isTrue();
+    }
+
+    @Test
+    void recordsNonPiiDoneEventScrubsRawRequestAndClassifies403QuotaRateLimit() throws Exception {
+        // 1) 成功路径写入轻量非 PII ASSISTANT_CHAT_DONE 埋点
+        Fixture fOk = new Fixture(deepSeekRoute(), idx ->
+                fakeResp(200, sseChunk(Map.of("content", "今天还有 **2** 条未处理。"), "stop",
+                        Map.of("prompt_tokens", 100, "completion_tokens", 20)) + "data: [DONE]\n\n"));
+        fOk.run("机密提问：只告诉我今天还有几条未处理。");
+        var summaryCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(fOk.platformLogs).record(
+                eq("app_assistant"), eq("INFO"), eq("ASSISTANT_CHAT_DONE"),
+                eq("ws_test"), eq("u1"), eq("app_test"), isNull(),
+                eq(true), eq(200), anyInt(), summaryCap.capture(), isNull(), anyMap());
+        assertThat(summaryCap.getValue()).contains("mode=DIRECT_LOOKUP").doesNotContain("机密提问");
+
+        // 2) 403 模型未开通：剥离 raw_request 并驱逐缓存路由（仅非 local）
+        LlmRoute remoteRoute = new LlmRoute("https://gw.local/v1", "k", "qwen-max", "bailian", Map.of(), "acct_1", "bailian/qwen-max", false, false);
+        Fixture f403 = new Fixture(remoteRoute, idx ->
+                fakeResp(403, "{\"error\":{\"code\":\"AccessDenied.Unpurchased\",\"message\":\"Access to model denied\"},\"extra_fields\":{\"raw_request\":{\"messages\":[{\"role\":\"system\",\"content\":\"SECRET_ASSISTANT_PROMPT\"}]}}}"));
+        f403.run("查一下工单");
+        assertThat(f403.lastTerminal().name()).isEqualTo("error");
+        assertThat(f403.lastTerminal().data().path("code").asText()).isEqualTo("AI_MODEL_UNAVAILABLE");
+        verify(f403.router).evict("acct_1");
+        var detailCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(f403.platformLogs).error(
+                eq("app_assistant"), eq("ASSISTANT_STREAM_ERROR"),
+                eq("ws_test"), isNull(), eq("app_test"), isNull(),
+                eq(403), isNull(), anyString(), detailCap.capture(), anyMap());
+        assertThat(detailCap.getValue()).contains("AccessDenied.Unpurchased").doesNotContain("SECRET_ASSISTANT_PROMPT");
+
+        // 3) 429 周配额 token_limited vs 瞬时 QPS 限流区分错误码并带窗口提示
+        Fixture fQuota = new Fixture(deepSeekRoute(), idx ->
+                fakeResp(429, "{\"error\":{\"type\":\"token_limited\",\"message\":\"user token limit exceeded (60036472/60000000, resets every 1w)\"}}"));
+        fQuota.run("查一下工单");
+        assertThat(fQuota.lastTerminal().data().path("code").asText()).isEqualTo("AI_QUOTA_EXCEEDED");
+        assertThat(fQuota.lastTerminal().data().path("message").asText()).contains("60.0M/60.0M，每周重置");
+
+        Fixture fRate = new Fixture(deepSeekRoute(), idx ->
+                fakeResp(429, "{\"error\":{\"message\":\"Too many requests per second (QPS limit)\"}}"));
+        fRate.run("查一下工单");
+        assertThat(fRate.lastTerminal().data().path("code").asText()).isEqualTo("AI_RATE_LIMITED");
     }
 }

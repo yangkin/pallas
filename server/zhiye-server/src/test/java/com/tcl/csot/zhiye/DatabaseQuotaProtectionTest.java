@@ -119,6 +119,21 @@ class DatabaseQuotaProtectionTest extends IntegrationTest {
         // 管理员清理限流窗口可立即恢复
         c.ok(c.send("POST", "/api/admin/rate-limits/clear", Map.of(), ADMIN));
 
+        // 1f. 服务端受控云函数（trustedFunction=true）放宽突发窗口（≥ 120/s），仍保留硬顶；浏览器直写保持严格 6/s
+        for (int i = 0; i < 40; i++) {
+            dbQuota.checkCloudWriteRateLimit(appId, true);
+        }
+        // 超过浏览器直写 6/s 的窗口后，非函数直写仍被拦截
+        assertThatThrownBy(() -> dbQuota.checkCloudWriteRateLimit(appId, false))
+                .hasMessageContaining("写入过于频繁");
+        // 继续写到 120/s 硬顶以上时，受控云函数也必须被防死循环兜底拦截
+        for (int i = 40; i < 120; i++) {
+            dbQuota.checkCloudWriteRateLimit(appId, true);
+        }
+        assertThatThrownBy(() -> dbQuota.checkCloudWriteRateLimit(appId, true))
+                .hasMessageContaining("写入过于频繁");
+        dbQuota.clearWriteRateLimits(appId);
+
         // 3a. 管理员非授权访问必须被拒绝
         assertThat(c.get("/api/admin/database-usage").status()).isEqualTo(403);
 
