@@ -1017,6 +1017,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
+          // 必须等服务端 /api/chat/ask/stop 完成 markCancelledIfUnlinked 再拉取消息，避免竞态读到旧的 status='ok' 导致未刷新前漏显「已停止」或串入下一轮历史
+          await api.stopAsk(app.id).catch(() => undefined);
           const freshMsgs = await api.messages(app.id).catch(() => null);
           if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
           else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
@@ -2076,8 +2078,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     aria-label="停止回复"
                     title="停止当前回答"
                     onClick={() => {
+                      const stopPromise = api.stopAsk(app.id).catch(() => undefined);
                       askAbortRef.current?.abort();
-                      void api.stopAsk(app.id).catch(() => undefined);
+                      void stopPromise.then(() => qc.invalidateQueries({ queryKey: qk.messages(app.id) }));
                     }}
                   >
                     <i className="stop-glyph" aria-hidden="true" />
