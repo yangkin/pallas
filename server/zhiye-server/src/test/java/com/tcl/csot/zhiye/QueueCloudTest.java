@@ -33,20 +33,31 @@ class QueueCloudTest extends IntegrationTest {
         assertThat(c.send("DELETE", "/api/queued/" + first.path("id").asText(), null, Map.of()).status()).isEqualTo(204);
         assertThat(cloudOn(c, appId)).isFalse();
 
-        // 不撤回：排队期间仍未启用，轮到它时才启用
+        // 不撤回：先验证取消运行中任务绝不静默消费排队消息（也不提前启用云服务）
         c.ok(c.post("/api/tasks/" + running + "/queued", Map.of("content", "设计表结构", "enableCloud", true)));
         assertThat(cloudOn(c, appId)).isFalse();
+        c.waitUntil(running, t -> "RUNNING".equals(t.path("status").asText()));
         c.ok(c.post("/api/tasks/" + running + "/cancel", Map.of()));
-        c.waitTask(running);
+        assertThat(c.waitTask(running).path("status").asText()).isEqualTo("CANCELLED");
+        assertThat(cloudOn(c, appId)).as("任务取消时绝不自动续跑排队消息或启用云服务").isFalse();
+        assertThat(c.ok(c.get("/api/apps/" + appId + "/queued")).size()).isEqualTo(1);
+
+        // 当任务正常 SUCCEEDED 完成后，排队消息自动续跑并启用云服务
+        String succeeding = c.ok(c.post("/api/apps/" + appId + "/messages", Map.of("content", "优化页脚文案")))
+                .path("task").path("id").asText();
+        assertThat(c.waitTask(succeeding).path("status").asText()).isEqualTo("SUCCEEDED");
         JsonNode next = null;
         long deadline = System.currentTimeMillis() + 15_000;
         while (System.currentTimeMillis() < deadline) {
             next = c.ok(c.get("/api/apps/" + appId)).path("activeTask");
-            if (next.hasNonNull("id") && !next.path("id").asText().equals(running)) break;
+            if (next.hasNonNull("id") && !next.path("id").asText().equals(succeeding)) break;
+            if (cloudOn(c, appId) && c.ok(c.get("/api/apps/" + appId + "/queued")).isEmpty()) break;
             try { Thread.sleep(200); } catch (InterruptedException e) { throw new RuntimeException(e); }
         }
-        assertThat(next).isNotNull();
         assertThat(cloudOn(c, appId)).isTrue();
-        c.waitTask(next.path("id").asText(), Duration.ofSeconds(60));
+        if (next != null && next.hasNonNull("id") && !next.path("id").asText().equals(succeeding)) {
+            c.waitTask(next.path("id").asText(), Duration.ofSeconds(60));
+        }
+        assertThat(c.ok(c.get("/api/apps/" + appId + "/queued")).isEmpty()).isTrue();
     }
 }

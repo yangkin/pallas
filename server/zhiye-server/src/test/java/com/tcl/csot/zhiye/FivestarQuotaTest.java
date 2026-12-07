@@ -57,7 +57,7 @@ class FivestarQuotaTest extends IntegrationTest {
         assertThat(m.path("defaultId").asText()).isEqualTo("1:glm-4.5-flash-free");
         List<String> ids = m.path("models").findValuesAsText("id");
         assertThat(ids).containsExactly("auto", "11:deepseek-v4-flash", "11:deepseek-v4-pro", "12:kimi-k2.6", "1:glm-4.5-flash-free");
-        assertThat(m.path("models").get(0).path("desc").asText()).contains("DeepSeek V4 Flash");
+        assertThat(m.path("models").get(0).path("desc").asText()).contains("GLM-4.5 Flash");
         assertThat(m.path("models").findValuesAsText("billingType")).contains("PAID", "FREE");
 
         JsonNode q = c.ok(c.send("GET", "/api/llm/quota", null, bearer("fs-alice")));

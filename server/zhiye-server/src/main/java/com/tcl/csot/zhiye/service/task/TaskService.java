@@ -269,8 +269,11 @@ public class TaskService {
         String base = old.baseVersionId();
         if (cp.isPresent() && ("generate".equals(old.type()) || "modify".equals(old.type()))) {
             ObjectNode resume = checkpointJson(cp.get(), true);
-            // 上一轮是做到上限才停的：重试要接着做，不要把原指令当新任务从头做
-            if (java.util.Set.of("TOO_LARGE", "TIMEOUT", "PAUSED", "BUDGET_EXCEEDED", "PROVIDER_QUOTA", "PROVIDER_RATE_LIMIT").contains(old.errorCode())) resume.put("continueWork", true);
+            // 检查点带有已落盘的 sessionFile 或因配额/步数/超时上限暂停：重试按续跑模式继续，避免把整份长指令二次重复注入
+            boolean hasSession = cp.get().sessionFile() != null && !cp.get().sessionFile().isBlank();
+            if (hasSession || java.util.Set.of("TOO_LARGE", "TIMEOUT", "PAUSED", "BUDGET_EXCEEDED", "PROVIDER_QUOTA", "PROVIDER_RATE_LIMIT").contains(old.errorCode())) {
+                resume.put("continueWork", true);
+            }
             input.set("resume", resume);
         } else if (!"clone".equals(old.type())) {
             base = input.hasNonNull("manualVersionId") ? input.path("manualVersionId").asText() : app.currentVersionId();
@@ -356,8 +359,10 @@ public class TaskService {
                 }
                 case "modify" -> {
                     messages.setStatusByTask(t.id(), "failed");
-                    String text = errorMessage != null && errorMessage.startsWith("你的手动修改") ? errorMessage
-                            : cancelled ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。" : "Pallas 的回复被用户取消。没有生成新版本。"
+                    String text = errorMessage != null && (errorMessage.startsWith("你的手动修改") || errorMessage.startsWith("新版本 V"))
+                            ? errorMessage
+                            : cancelled
+                            ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。" : "Pallas 的回复被用户取消。没有生成新版本。"
                             : "修改失败：" + errorMessage + "。没有生成新版本，你的输入已保留。";
                     messages.insert(app.id(), "system", text, null, t.id(), "ok");
                 }
@@ -390,7 +395,9 @@ public class TaskService {
                 default -> { }
             }
         } finally {
-            drainQueued(t);
+            if ("SUCCEEDED".equals(status)) {
+                drainQueued(t);
+            }
         }
     }
 

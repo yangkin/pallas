@@ -282,6 +282,22 @@ public final class Prompts {
         return "上次的工作被中断了。请先查看当前项目的实际状态，然后继续完成下面的任务（已经完成的部分不用重做）。" + extraSection + "\n\n---\n" + original;
     }
 
+    /** 已有完整会话历史（sessionFile 已含首轮指令）时的精简续跑指令，避免把完整仓库地图/技能/记忆二次重复注入。 */
+    static String resumeCompact(String shortTaskBrief, String extraNote) {
+        String extra = extraNote == null ? "" : extraNote.trim();
+        String brief = shortTaskBrief == null ? "" : shortTaskBrief.trim();
+        if (brief.length() > 600) brief = brief.substring(0, 600) + "…";
+        StringBuilder sb = new StringBuilder(
+                "上次的工作被中断了。请先查看当前项目的实际状态，接着已有会话上下文继续完成尚未完成的部分（已完成的工作无需重做）。");
+        if (!brief.isEmpty()) {
+            sb.append("\n\n原任务概要：").append(brief);
+        }
+        if (!extra.isEmpty()) {
+            sb.append("\n\n用户恢复任务时同时补充了要求：").append(extra);
+        }
+        return sb.toString();
+    }
+
     /** 上一轮被用户停止，这一句接着同一个工作区做：先补完上一轮，再做新要求 */
     static String continuePrevious(String previous, String instruction) {
         String prev = previous == null ? "" : previous.trim();

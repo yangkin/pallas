@@ -29,6 +29,9 @@ class TaskContext {
     boolean draftApplied;
     /** 对话修改先保存的手动修改版本号（0 = 没有） */
     int manualVersionNumber;
+    /** 本任务 main 阶段已提交的版本（用于 deployPreview 失败或取消时如实汇报，不谎称未创建版本） */
+    volatile String committedVersionId;
+    volatile int committedVersionNumber;
     boolean ownsDirs = true;
     /** 延迟到 finally（runner / 沙箱 Pod 关闭退出后）再删除工作区，避免 NFS .git/objects/pack 句柄未释放导致清理失败 */
     boolean cleanupOnExit;

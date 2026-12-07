@@ -347,19 +347,21 @@ public class TaskExecutor {
             return;
         }
         boolean keep = ctx.prepared && ("generate".equals(t.type()) || "modify".equals(t.type())) && ctx.workspace != null;
-        String savedVersion = null;
-        if (keep) {
+        String savedVersion = ctx.committedVersionId;
+        if (keep && savedVersion == null) {
             // 中断前把工作区快照存成一个版本；构建失败也保留源码快照，不顶替当前版本
             savedVersion = snapshotInterrupted(ctx, t);
             tasks.saveCheckpoint(new TaskRepository.Checkpoint(t.id(), ctx.workspace.toString(),
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, ctx.draftApplied));
-        } else ctx.cleanupOnExit = true;
+        } else if (!keep || savedVersion != null) {
+            ctx.cleanupOnExit = true;
+        }
         boolean won = tasks.finish(t.id(), "CANCELLED", "已停止", currentProgress(t.id()), null, null, savedVersion, null);
         if (!won) return;
         taskService.afterTerminal(t, "CANCELLED", null, null);
         recordTaskMetric(t, "CANCELLED", null);
         events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
-        events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", null, null, null));
+        events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", savedVersion, null, null));
     }
 
     private void onFailed(TaskContext ctx, String code, String message) {
@@ -370,18 +372,19 @@ public class TaskExecutor {
         TaskRow t = ctx.task;
         if (ctx.manualVersionNumber > 0 && !message.startsWith("你的手动修改"))
             message = "你的手动修改已保存为 V" + ctx.manualVersionNumber + "；AI 修改没有完成：" + message;
-        boolean keep = ctx.prepared && ctx.sessionFile != null && ("generate".equals(t.type()) || "modify".equals(t.type()));
+        String committedVerId = ctx.committedVersionId;
+        boolean keep = committedVerId == null && ctx.prepared && ctx.sessionFile != null && ("generate".equals(t.type()) || "modify".equals(t.type()));
         if (keep) {
             tasks.saveCheckpoint(new TaskRepository.Checkpoint(t.id(), ctx.workspace.toString(),
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, ctx.draftApplied));
         } else ctx.cleanupOnExit = true;
         // 先原子落终态，再执行 afterTerminal（以便排队消息 drainNext 能看到 current.terminal() == true 并可靠派发）
-        boolean won = tasks.finish(t.id(), "FAILED", "失败", currentProgress(t.id()), code, message, null, null);
+        boolean won = tasks.finish(t.id(), "FAILED", "失败", currentProgress(t.id()), code, message, committedVerId, null);
         if (!won) return;
         taskService.afterTerminal(t, "FAILED", code, message);
         recordTaskMetric(t, "FAILED", code);
         events.emit(t.id(), "status", Map.of("status", "FAILED", "phaseLabel", "失败", "progress", currentProgress(t.id())));
-        events.emit(t.id(), "finished", taskService.finishedPayload("FAILED", null, code, message));
+        events.emit(t.id(), "finished", taskService.finishedPayload("FAILED", committedVerId, code, message));
     }
 
     private void succeed(TaskContext ctx, String versionId, JsonNode result) {
@@ -621,8 +624,12 @@ public class TaskExecutor {
         if (enterpriseConnectors != null && !app.isSkill()) {
             enterpriseConnectors.writeConnectorsCatalogForAgent(ctx.agentDir, app.workspaceId());
         }
+        boolean modify = "modify".equals(t.type());
+        String modifyProbeText = modify
+                ? (input.path("content").asText("") + "\n" + input.path("rawUserContent").asText("")).trim()
+                : "";
         if (!app.isSkill()) {
-            writeSourcesInspectSnapshot(ctx.agentDir, app.id());
+            writeSourcesInspectSnapshot(ctx.agentDir, app.id(), modify, modifyProbeText);
         }
         // 任务开始前自动打一份前置检查点（便于时间旅行一键回退到改动前状态）
         if (checkpoints != null && !resumed && app.currentVersionId() != null) {
@@ -633,7 +640,6 @@ public class TaskExecutor {
                     checkpoints.readSchemaSqlFromCommit(preTaskApp.id(), prev.gitCommit()), null));
         }
         startRunner(ctx, false);
-        boolean modify = "modify".equals(t.type());
         JsonNode elementContext = input.get("elementContext");
         JsonNode patches = input.path("draftPatches");
         if (modify && patches.isArray() && !patches.isEmpty() && !ctx.draftApplied)
@@ -644,6 +650,7 @@ public class TaskExecutor {
         init.putObject("model").put("provider", props.runner().modelProvider()).put("id", props.runner().modelId());
         init.put("thinking", Catalog.thinking(app.mode()));
         init.put("projectKind", app.projectKind());
+        init.put("isModify", modify);
         // 启用了云服务的应用：告诉 agent 怎么用（预览页已经注入了 SDK 和令牌）
         boolean cloudOn = jdbc.sql("select count(*) from app_cloud where app_id = ? and status = 'on'").params(app.id()).query(Long.class).single() > 0;
         init.put("cloudEnabled", cloudOn);
@@ -697,6 +704,9 @@ public class TaskExecutor {
                 events.emit(ctx.id(), "tool", Map.of("id", "fn-logs", "name", "read", "summary", "读取云函数报错日志", "state", "end", "ok", true));
             }
         }
+        String matchProbe = modify
+                ? modifyProbeText
+                : (Objects.toString(app.prompt(), "") + "\n" + Objects.toString(app.planDoc(), ""));
         Set<String> taken = new HashSet<>();
         for (com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed s : skills) taken.add(s.name());
         if (app.isSkill()) {
@@ -706,29 +716,10 @@ public class TaskExecutor {
             }
         } else if (app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
             taken.add("skill-creator");
-            // 按项目形态过滤不相关的内置技能，让编码智能体只看到高相关精品技能
-            if (app.isScript()) {
-                taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
-                        "app-ai", "data-sources", "forms-and-tables", "enterprise-ui-craft",
-                        "frontend-design-system", "pptx-slide-deck",
-                        "vue-springboot-enterprise", "zhiye-deploy-preflight"));
-            } else if ("static".equals(app.projectKind())) {
-                taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
-                        "app-ai", "data-sources", "forms-and-tables", "vue-springboot-enterprise",
-                        "python-js-automation-scripts", "zhiye-deploy-preflight"));
-            } else if (app.isVue()) {
-                taken.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app",
-                        "vue-springboot-enterprise", "python-js-automation-scripts"));
-            } else if (app.isService()) {
-                taken.addAll(List.of("cloud-functions", "app-ai", "data-sources", "python-js-automation-scripts"));
-            } else {
-                taken.addAll(List.of("fullstack-app", "vue-springboot-enterprise", "python-js-automation-scripts"));
-            }
+            taken.addAll(blacklistedBuiltinSkills(app.projectKind(), cloudOn, !bound.isEmpty(), matchProbe));
         }
         if (app.isSkill() || app.isTemplateLike() || app.isService() || app.isScript() || "static".equals(app.projectKind())) {
             List<com.tcl.csot.zhiye.service.skillhub.SkillRefs.Builtin> placedBuiltins = skillRefs.placeBuiltin(ctx.agentDir, taken);
-            String matchProbe = (modify ? input.path("content").asText("") : Objects.toString(app.prompt(), ""))
-                    + "\n" + Objects.toString(app.planDoc(), "");
             List<String> allAssetPaths = modify ? assetPaths(ctx, app, msgAssets) : assetPaths(ctx, app, app.assetIds());
             List<String> autoNames = com.tcl.csot.zhiye.service.skillhub.SkillRefs.autoMatchBuiltinSkills(
                     matchProbe, app.projectKind(), allAssetPaths, !modify);
@@ -750,7 +741,7 @@ public class TaskExecutor {
             instruction += com.tcl.csot.zhiye.service.skillhub.SkillRefs.catalogInstruction(lazyBuiltins);
         }
         if (memories != null) {
-            String memSection = memories.promptSection(app.workspaceId());
+            String memSection = memories.promptSection(app.workspaceId(), modify);
             if (!memSection.isBlank()) instruction += memSection;
         }
         if (mcpRegistry != null) {
@@ -765,8 +756,22 @@ public class TaskExecutor {
                 resumeNote = resumeNote.isBlank() ? addedBlock : resumeNote + "\n\n" + addedBlock;
             }
         }
-        String text = continuing && resumed ? Prompts.continuePrevious(input.path("continueContent").asText(), instruction)
-                : resumed && (!retry || resume.path("continueWork").asBoolean(false)) ? Prompts.resume(instruction, resumeNote) : instruction;
+        String text;
+        if (continuing && resumed) {
+            text = Prompts.continuePrevious(input.path("continueContent").asText(), instruction);
+        } else if (resumed && (!retry || resume.path("continueWork").asBoolean(false))) {
+            boolean dirtySession = hasExistingSessionTurns(ctx.sessionFile);
+            if (dirtySession) {
+                String shortBrief = modify
+                        ? (!input.path("rawUserContent").asText("").isBlank() ? input.path("rawUserContent").asText("") : input.path("content").asText(""))
+                        : Objects.toString(app.prompt(), "");
+                text = Prompts.resumeCompact(shortBrief, resumeNote);
+            } else {
+                text = Prompts.resume(instruction, resumeNote);
+            }
+        } else {
+            text = instruction;
+        }
         String summary = prompt(ctx, text);
 
         // 代码驱动的 project_kind 演进（校验前只做只读探查与工作区内临时调整，绝不提前改库或停掉线上旧服务，待校验通过 commit 前再落库）
@@ -779,8 +784,8 @@ public class TaskExecutor {
         List<String> fixes = new ArrayList<>();
         for (int round = 0; ; round++) {
             phase(ctx, "VERIFYING", verifyPhaseLabel(app.projectKind()), Math.max(ctx.lastProgress, 78 + round * 3));
-            JsonNode baseVerify;
-            if (round == 0 && canReuseAgentVerify(ctx, app)) {
+            JsonNode v;
+            if (canReuseAgentVerifyWithPublishFallback(ctx, app)) {
                 ObjectNode reused = Json.obj().put("ok", true);
                 ArrayNode checks;
                 if (ctx.freshVerifyChecks != null && ctx.freshVerifyChecks.isArray()) {
@@ -790,12 +795,11 @@ public class TaskExecutor {
                     checks.addObject().put("name", "工程自检").put("ok", true).put("detail", "");
                 }
                 reused.set("checks", checks);
-                events.emit(ctx.id(), "verify", Map.of("checks", checks));
-                baseVerify = reused;
+                v = withFunctionCheck(ctx, withSchemaCheck(ctx, reused));
+                events.emit(ctx.id(), "verify", Map.of("checks", v.path("checks")));
             } else {
-                baseVerify = verify(ctx, app, round);
+                v = verifyWithCloudChecks(ctx, app, round, app.projectKind());
             }
-            JsonNode v = withFunctionCheck(ctx, withSchemaCheck(ctx, baseVerify));
             if (v.path("ok").asBoolean(false)) {
                 completeSystemTodo(ctx, "修复校验发现的问题并复检");
                 passed = v;
@@ -857,7 +861,7 @@ public class TaskExecutor {
 
                 // 修复后重新走一次构建与冒烟门禁
                 phase(ctx, "VERIFYING", "QA 修复后重新校验构建与冒烟", Math.max(ctx.lastProgress, 87));
-                JsonNode recheck = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app, fixRounds + qaRound)));
+                JsonNode recheck = verifyWithCloudChecks(ctx, app, fixRounds + qaRound, app.projectKind());
                 if (recheck.path("ok").asBoolean(false)) {
                     completeSystemTodo(ctx, "修复独立 QA 发现的问题并复检");
                     passed = recheck;
@@ -885,11 +889,13 @@ public class TaskExecutor {
             liveWorkspace.syncAfterTask(app, ctx.workspace, ver.gitCommit());
         }
         if (app.isService() && monolithService != null) {
+            ctx.checkCancelled();
             phase(ctx, "COMMITTING", "正在构建并更新预览服务", 92);
             try {
                 monolithService.deployPreview(app, ver);
             } catch (Exception e) {
-                throw new TaskContext.Fail("BUILD_FAILED", "单体服务预览部署失败（已发布线上版本不受影响）：" + e.getMessage());
+                throw new TaskContext.Fail("BUILD_FAILED",
+                        "新版本 V" + ver.number() + " 代码已保存，但预览服务启动失败（已发布线上版本不受影响）：" + e.getMessage());
             }
         }
         String cloudNote = app.isService() ? null : applyCloudSchema(ctx, app);
@@ -947,11 +953,77 @@ public class TaskExecutor {
         return c.length() > 24 ? c.substring(0, 24) + "…" : c;
     }
 
+    private record CachedSourceProbe(int status, String sample, long fetchedAtMs) {}
+
+    private static final long SOURCE_PROBE_TTL_MS = 5 * 60 * 1000L;
+    private static final java.util.regex.Pattern SOURCE_PROBE_HINT = java.util.regex.Pattern.compile(
+            "(?i)数据源|source|接口|同步|刷新|api|查数|字段|agw");
+    private static final java.util.regex.Pattern STATIC_CLOUD_FN_HINT = java.util.regex.Pattern.compile(
+            "(?i)云函数|function|deno|zhiye\\.fn|后端接口");
+    private static final java.util.regex.Pattern STATIC_SOURCE_HINT = java.util.regex.Pattern.compile(
+            "(?i)数据源|source|agw|接口|zhiye\\.source");
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedSourceProbe> sourceProbeCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 按项目形态与当前云/数据源上下文计算应过滤的内置技能（static 保留 app-ai 与 charts-dashboard，按需放行 cloud-functions/data-sources）。 */
+    static Set<String> blacklistedBuiltinSkills(String projectKind, boolean cloudEnabled, boolean hasBoundSources, String probeText) {
+        String kind = projectKind == null ? "template" : projectKind;
+        String probe = probeText == null ? "" : probeText;
+        Set<String> out = new LinkedHashSet<>();
+        if ("script".equals(kind)) {
+            out.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app", "cloud-functions",
+                    "app-ai", "data-sources", "forms-and-tables", "enterprise-ui-craft",
+                    "frontend-design-system", "pptx-slide-deck",
+                    "vue-springboot-enterprise", "zhiye-deploy-preflight"));
+        } else if ("static".equals(kind)) {
+            out.addAll(List.of("multi-page-app", "fullstack-app", "forms-and-tables",
+                    "vue-springboot-enterprise", "python-js-automation-scripts", "zhiye-deploy-preflight"));
+            if (!cloudEnabled && !STATIC_CLOUD_FN_HINT.matcher(probe).find()) {
+                out.add("cloud-functions");
+            }
+            if (!cloudEnabled && !hasBoundSources && !STATIC_SOURCE_HINT.matcher(probe).find()) {
+                out.add("data-sources");
+            }
+        } else if ("vue".equals(kind)) {
+            out.addAll(List.of("charts-dashboard", "multi-page-app", "fullstack-app",
+                    "vue-springboot-enterprise", "python-js-automation-scripts"));
+        } else if ("service".equals(kind)) {
+            out.addAll(List.of("cloud-functions", "app-ai", "data-sources", "python-js-automation-scripts"));
+        } else {
+            out.addAll(List.of("fullstack-app", "vue-springboot-enterprise", "python-js-automation-scripts"));
+        }
+        return out;
+    }
+
+    private static final Set<String> SESSION_TURN_TYPES = Set.of(
+            "message", "prompt", "compaction", "custom_message", "branch_summary", "user", "assistant");
+
+    /** 判断检查点 sessionFile 是否已经包含至少一轮真实对话消息（排除 init/session/model_change 等元数据头），避免重试时把完整上下文指令二次重复注入。 */
+    static boolean hasExistingSessionTurns(String sessionFile) {
+        if (sessionFile == null || sessionFile.isBlank()) return false;
+        Path p = Path.of(sessionFile);
+        if (!Files.isRegularFile(p)) return false;
+        try {
+            for (String line : Files.readAllLines(p, java.nio.charset.StandardCharsets.UTF_8)) {
+                String trimmed = line == null ? "" : line.trim();
+                if (trimmed.isEmpty()) continue;
+                try {
+                    JsonNode node = Json.M.readTree(trimmed);
+                    String type = node.path("type").asText("").toLowerCase(Locale.ROOT);
+                    if (SESSION_TURN_TYPES.contains(type)) return true;
+                    if (node.has("message") || node.has("role")) return true;
+                } catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
     /** 将绑定数据源的元信息与可选安全探活样例写入 {agentDir}/sources-inspect.json，供 inspect_source 读取。 */
-    private void writeSourcesInspectSnapshot(Path agentDir, String appId) {
+    private void writeSourcesInspectSnapshot(Path agentDir, String appId, boolean modify, String probeText) {
         try {
             var list = dataSources.boundSources(appId);
             if (list.isEmpty()) return;
+            boolean allowLiveProbe = !modify || (probeText != null && SOURCE_PROBE_HINT.matcher(probeText).find());
+            long now = System.currentTimeMillis();
             ObjectNode root = Json.obj();
             ArrayNode arr = root.putArray("sources");
             for (var s : list) {
@@ -962,17 +1034,31 @@ public class TaskExecutor {
                 item.put("description", s.description() == null ? "" : s.description());
                 item.put("sample", s.sample() == null ? "" : s.sample());
                 item.set("params", Json.M.valueToTree(s.params()));
-                // 对于无必填参数的 GET 只读数据源，启动前尝试一次安全探活获取真实 JSON 字段样例
+                // 对于无必填参数的 GET 只读数据源：优先命中 5 分钟缓存；modify 且未涉及数据源/接口时跳过外部 HTTP 探活
                 boolean safeGet = "GET".equalsIgnoreCase(s.method())
                         && s.params().stream().noneMatch(com.tcl.csot.zhiye.service.source.DataSourceService.Param::required);
                 if (safeGet) {
-                    try {
-                        Map<String, Object> probe = dataSources.query(appId, s.key(), null, "agent_probe");
+                    String cacheKey = appId + ":" + s.key();
+                    CachedSourceProbe cached = sourceProbeCache.get(cacheKey);
+                    if (cached != null && now - cached.fetchedAtMs() < SOURCE_PROBE_TTL_MS) {
                         ObjectNode lp = item.putObject("liveProbe");
-                        lp.put("status", probe.get("status") instanceof Number n ? n.intValue() : 200);
-                        String json = Json.write(probe.get("data"));
-                        lp.put("sample", json.length() > 2500 ? json.substring(0, 2500) : json);
-                    } catch (Exception ignored) {}
+                        lp.put("status", cached.status());
+                        lp.put("sample", cached.sample());
+                    } else if (allowLiveProbe) {
+                        try {
+                            Map<String, Object> probe = dataSources.query(appId, s.key(), null, "agent_probe");
+                            int st = probe.get("status") instanceof Number n ? n.intValue() : 200;
+                            String json = Json.write(probe.get("data"));
+                            String sample = json.length() > 2500 ? json.substring(0, 2500) : json;
+                            if (sourceProbeCache.size() > 512) {
+                                sourceProbeCache.entrySet().removeIf(e -> now - e.getValue().fetchedAtMs() >= SOURCE_PROBE_TTL_MS);
+                            }
+                            sourceProbeCache.put(cacheKey, new CachedSourceProbe(st, sample, now));
+                            ObjectNode lp = item.putObject("liveProbe");
+                            lp.put("status", st);
+                            lp.put("sample", sample);
+                        } catch (Exception ignored) {}
+                    }
                 }
             }
             Files.createDirectories(agentDir);
@@ -1070,7 +1156,7 @@ public class TaskExecutor {
             succeed(ctx, ver.id(), Json.obj().put("files", files.size()));
             return;
         }
-        JsonNode v = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app.projectKind())));
+        JsonNode v = verifyWithCloudChecks(ctx, null, -1, app.projectKind());
         if (!v.path("ok").asBoolean(false)) throw new TaskContext.Fail("VERIFY_FAILED", "检查没有通过，修改未保存：" + failedSummary(v));
         app = finalizeReconcileProjectKind(originalApp, reconciled);
         VersionRow ver = commit(ctx, app, "代码编辑 · " + files.size() + " 个文件", "code", false);
@@ -1248,7 +1334,7 @@ public class TaskExecutor {
             if (ins.has("ok") && !ins.path("ok").asBoolean()) throw new TaskContext.Fail("INSTALL_FAILED", "安装依赖失败：" + ins.path("log").asText(""));
         }
         phase(ctx, "VERIFYING", "正在构建与校验", 60);
-        JsonNode v = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app.projectKind())));
+        JsonNode v = verifyWithCloudChecks(ctx, null, -1, app.projectKind());
         ctx.checkCancelled();
         if (!v.path("ok").asBoolean(false)) throw new TaskContext.Fail("BUILD_FAILED", "构建或校验失败：" + failedSummary(v));
         VersionRow ver = commit(ctx, app, "从模板「" + t.input().path("templateName").asText("") + "」复刻", "import", false);
@@ -1969,26 +2055,38 @@ public class TaskExecutor {
         return new TaskContext.Fail("MODEL_ERROR", "模型服务暂不可用，请稍后重试" + (detail == null || detail.isBlank() ? "" : "（" + truncate(detail, 200) + "）"));
     }
 
-    /** 编码代理刚通过 verify_app 且之后未再改文件、且所需构建产物已就绪时，直接复用校验结果免去重复构建。 */
-    private boolean canReuseAgentVerify(TaskContext ctx, AppRow app) {
+    /** 编码代理刚通过 verify_app 且之后未再改文件、且所需构建产物已就绪时，直接复用校验结果；若仅缺 dist-publish，快速补构 publishOnly。 */
+    private boolean canReuseAgentVerifyWithPublishFallback(TaskContext ctx, AppRow app) throws Exception {
         if (!ctx.freshVerifyOk || faults.buildError()) return false;
         if (app.noPreview() || app.isService()) return true;
         Path dist = ctx.workspace == null ? null : ctx.workspace.resolve(".zhiye");
         if (dist == null) return false;
         boolean previewReady = Files.isRegularFile(dist.resolve("dist-preview/index.html"));
+        if (!previewReady) return false;
         boolean publishReady = Files.isRegularFile(dist.resolve("dist-publish/index.html"));
-        return previewReady && publishReady;
+        if (publishReady) return true;
+        // 中间 verify_app 跳过 dist-publish 时，仅补跑 publishOnly 构建，避免重复 tsc/preview/smoke
+        try {
+            JsonNode pubRes = call(ctx, "verify", Json.obj().put("projectKind", app.projectKind()).put("publishOnly", true));
+            return pubRes != null && pubRes.path("ok").asBoolean(false)
+                    && Files.isRegularFile(dist.resolve("dist-publish/index.html"));
+        } catch (TaskContext.Cancelled c) {
+            throw c;
+        } catch (Exception e) {
+            log.warn("任务 {} publishOnly 补构失败，回退全量校验：{}", ctx.id(), e.getMessage());
+            return false;
+        }
     }
 
     private JsonNode verify(TaskContext ctx, String projectKind) throws Exception {
-        return verify(ctx, null, -1, projectKind);
+        return verifyInternal(ctx, null, -1, projectKind, false);
     }
 
-    private JsonNode verify(TaskContext ctx, AppRow app, int round) throws Exception {
-        return verify(ctx, app, round, app.projectKind());
+    private JsonNode verifyWithCloudChecks(TaskContext ctx, AppRow app, int round, String projectKind) throws Exception {
+        return verifyInternal(ctx, app, round, projectKind, true);
     }
 
-    private JsonNode verify(TaskContext ctx, AppRow app, int round, String projectKind) throws Exception {
+    private JsonNode verifyInternal(TaskContext ctx, AppRow app, int round, String projectKind, boolean includeCloudChecks) throws Exception {
         JsonNode v;
         try {
             v = call(ctx, "verify", Json.obj().put("projectKind", projectKind));
@@ -2022,8 +2120,11 @@ public class TaskExecutor {
                 checks.addObject().put("name", "视觉自查").put("ok", true).put("detail", "");
             }
         }
+        if (includeCloudChecks) {
+            v = withFunctionCheck(ctx, withSchemaCheck(ctx, v));
+        }
         Map<String, Object> verifyPayload = new LinkedHashMap<>();
-        verifyPayload.put("checks", checks);
+        verifyPayload.put("checks", v.path("checks").isArray() ? v.get("checks") : checks);
         if (shotUrl != null) verifyPayload.put("imageUrl", shotUrl);
         events.emit(ctx.id(), "verify", verifyPayload);
         return v;
@@ -2318,16 +2419,24 @@ public class TaskExecutor {
     private VersionRow commit(TaskContext ctx, AppRow app, String title, String source, boolean clearDraft, String stage) throws Exception {
         phase(ctx, "COMMITTING", "visual".equals(stage) ? "正在保存你的手动修改" : "正在保存版本", "visual".equals(stage) ? 18 : 90);
         GitService.CommitResult c = git.commitWorkspace(app.id(), ctx.workspace, title + "\n\nPallas 任务 " + ctx.id(), ctx.id());
-        if (app.noPreview() || app.isService()) // 技能包、脚本和单体后端项目没有静态前端构建产物，版本不关联 build
-            return versionService.createForTask(app.id(), ctx.id(), stage, title, source, c.commit(), c.tree(), null, clearDraft);
-        Path dist = ctx.workspace.resolve(".zhiye");
-        VersionRepository.BuildRow build;
-        try {
-            build = versionService.ensureBuild(app.id(), c.tree(), dist.resolve("dist-preview"), dist.resolve("dist-publish"), app.visualEditable());
-        } catch (IllegalStateException e) {
-            throw new TaskContext.Fail("BUILD_MISSING", e.getMessage());
+        VersionRow ver;
+        if (app.noPreview() || app.isService()) { // 技能包、脚本和单体后端项目没有静态前端构建产物，版本不关联 build
+            ver = versionService.createForTask(app.id(), ctx.id(), stage, title, source, c.commit(), c.tree(), null, clearDraft);
+        } else {
+            Path dist = ctx.workspace.resolve(".zhiye");
+            VersionRepository.BuildRow build;
+            try {
+                build = versionService.ensureBuild(app.id(), c.tree(), dist.resolve("dist-preview"), dist.resolve("dist-publish"), app.visualEditable());
+            } catch (IllegalStateException e) {
+                throw new TaskContext.Fail("BUILD_MISSING", e.getMessage());
+            }
+            ver = versionService.createForTask(app.id(), ctx.id(), stage, title, source, c.commit(), c.tree(), build.id(), clearDraft);
         }
-        return versionService.createForTask(app.id(), ctx.id(), stage, title, source, c.commit(), c.tree(), build.id(), clearDraft);
+        if ("main".equals(stage)) {
+            ctx.committedVersionId = ver.id();
+            ctx.committedVersionNumber = ver.number();
+        }
+        return ver;
     }
 
     // ================= runner 事件 → TaskEvent =================
@@ -2350,8 +2459,7 @@ public class TaskExecutor {
                     boolean ok = ev.path("ok").asBoolean(false) && ev.path("detail").path("ok").asBoolean(false);
                     ctx.freshVerifyOk = ok;
                     ctx.freshVerifyChecks = ok && ev.path("detail").has("checks") ? ev.path("detail").get("checks") : null;
-                } else if ("write".equals(toolName) || "edit".equals(toolName) || "multi_edit".equals(toolName) || "bash".equals(toolName)
-                        || "install_package".equals(toolName) || "enable_cloud".equals(toolName)) {
+                } else if ("end".equals(toolState) && shouldInvalidateFreshVerify(toolName, ev.path("summary").asText(""), ev.path("detail"))) {
                     ctx.freshVerifyOk = false;
                     ctx.freshVerifyChecks = null;
                 }
@@ -2393,6 +2501,74 @@ public class TaskExecutor {
             }
             default -> events.emit(ctx.id(), "log", Map.of("line", ev.toString()));
         }
+    }
+
+    private static final Set<String> READ_ONLY_BASH_BINS = Set.of(
+            "ls", "cat", "head", "tail", "grep", "rg", "egrep", "fgrep", "find",
+            "wc", "pwd", "stat", "file", "tree", "sort", "uniq", "cut", "tr", "echo", "diff", "which");
+    private static final Set<String> READ_ONLY_GIT_SUBCMDS = Set.of(
+            "status", "diff", "log", "show", "branch", "ls-files", "rev-parse", "shortlog");
+
+    /** 判断某次工具调用是否会污染已通过的 verify_app 构建产物（只读 bash 与更新 docs/PROJECT_NOTES.md 不使其失效）。 */
+    static boolean shouldInvalidateFreshVerify(String toolName, String summary, JsonNode detail) {
+        if (toolName == null) return false;
+        if ("install_package".equals(toolName) || "enable_cloud".equals(toolName)) return true;
+        if ("write".equals(toolName) || "edit".equals(toolName) || "multi_edit".equals(toolName)) {
+            String path = detail != null ? detail.path("path").asText("").trim() : "";
+            String norm = path.replace('\\', '/').replaceFirst("^\\./", "");
+            if ("docs/PROJECT_NOTES.md".equals(norm)) return false;
+            if (norm.isEmpty() && summary != null && summary.contains("docs/PROJECT_NOTES.md")) return false;
+            return true;
+        }
+        if ("bash".equals(toolName)) {
+            String cmd = detail != null ? detail.path("command").asText("").trim() : "";
+            if (cmd.isEmpty() && summary != null) {
+                cmd = summary.replaceFirst("^(?:执行命令|运行)[：:\\s]*", "").trim();
+            }
+            return !isReadOnlyBashCommand(cmd);
+        }
+        return false;
+    }
+
+    /** 严格判定 bash 命令是否为纯只读检查（禁止重定向、命令拼接、命令替换与写操作）。 */
+    static boolean isReadOnlyBashCommand(String rawCmd) {
+        if (rawCmd == null || rawCmd.isBlank()) return false;
+        String cmd = rawCmd.trim();
+        // 任何重定向、多命令分隔、命令替换、换行均视为非纯只读
+        if (cmd.contains(">") || cmd.contains(";") || cmd.contains("&&") || cmd.contains("||")
+                || cmd.contains("$(") || cmd.contains("`") || cmd.contains("\n") || cmd.contains("\r")) {
+            return false;
+        }
+        String[] segments = cmd.split("\\|");
+        for (String seg : segments) {
+            String s = seg.trim();
+            if (s.isEmpty()) return false;
+            String[] toks = s.split("\\s+");
+            String bin = toks[0];
+            if (bin.contains("/")) bin = bin.substring(bin.lastIndexOf('/') + 1);
+            if ("git".equals(bin)) {
+                int idx = 1;
+                while (idx < toks.length && toks[idx].startsWith("-")) {
+                    // 跳过如 -C <dir> 的单参数选项
+                    if ("-C".equals(toks[idx]) || "--git-dir".equals(toks[idx]) || "--work-tree".equals(toks[idx])) idx += 2;
+                    else idx++;
+                }
+                if (idx >= toks.length || !READ_ONLY_GIT_SUBCMDS.contains(toks[idx])) return false;
+                if ("branch".equals(toks[idx])) {
+                    for (int k = idx + 1; k < toks.length; k++) {
+                        if (toks[k].equals("-d") || toks[k].equals("-D") || toks[k].equals("-m") || toks[k].equals("-M")) return false;
+                    }
+                }
+                continue;
+            }
+            if (!READ_ONLY_BASH_BINS.contains(bin)) return false;
+            if ("find".equals(bin)) {
+                for (int k = 1; k < toks.length; k++) {
+                    if (toks[k].equals("-exec") || toks[k].equals("-execdir") || toks[k].equals("-delete") || toks[k].equals("-ok")) return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** 按待办项完成比例实时推进 RUNNING 进度（15%～72% 严格单调递增），确保进度数字与待办完全一致。 */

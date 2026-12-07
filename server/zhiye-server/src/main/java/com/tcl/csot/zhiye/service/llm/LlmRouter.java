@@ -184,7 +184,7 @@ public class LlmRouter {
                 multimodal, m.path("preferred").asBoolean(false), billingOf(m));
     }
 
-    static boolean parseMultimodal(JsonNode m) {
+    public static boolean parseMultimodal(JsonNode m) {
         if (m == null || !m.isObject()) return true;
         if (m.has("multimodal")) return m.path("multimodal").asBoolean(true);
         if (m.has("isMultimodal")) return m.path("isMultimodal").asBoolean(true);

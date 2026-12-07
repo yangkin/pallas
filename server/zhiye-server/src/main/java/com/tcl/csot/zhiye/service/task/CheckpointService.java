@@ -5,6 +5,8 @@ import com.tcl.csot.zhiye.entity.AppRow;
 import com.tcl.csot.zhiye.entity.VersionRow;
 import com.tcl.csot.zhiye.exception.ApiException;
 import com.tcl.csot.zhiye.repository.AppRepository;
+import com.tcl.csot.zhiye.repository.DraftRepository;
+import com.tcl.csot.zhiye.repository.TaskRepository;
 import com.tcl.csot.zhiye.repository.VersionRepository;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.repo.GitService;
@@ -16,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -56,6 +59,10 @@ public class CheckpointService {
     private final GitService git;
     @Autowired(required = false)
     private CloudService cloud;
+    @Autowired(required = false)
+    private TaskRepository tasks;
+    @Autowired(required = false)
+    private DraftRepository drafts;
 
     public CheckpointService(JdbcClient jdbc, AppRepository apps, VersionRepository versions, GitService git) {
         this.jdbc = jdbc;
@@ -92,9 +99,14 @@ public class CheckpointService {
                 .param(appId).query(CheckpointRow::map).list().stream().map(CheckpointService::view).toList();
     }
 
-    /** 一键时间旅行回退到指定检查点（无损创建新版本指向该检查点文件树，同时恢复云数据库 Schema 声明）。 */
+    /** 一键时间旅行回退到指定检查点（事务加锁防并发，校验无活跃任务与未保存草稿，无损创建新版本指向该检查点文件树）。 */
+    @Transactional
     public Map<String, Object> restore(String workspaceId, String appId, String checkpointId) throws Exception {
+        apps.find(workspaceId, appId).orElseThrow(() -> ApiException.notFound("应用"));
+        apps.lock(appId);
         AppRow app = apps.find(workspaceId, appId).orElseThrow(() -> ApiException.notFound("应用"));
+        if (tasks != null && tasks.activeForApp(appId).isPresent()) throw ApiException.busy();
+        if (drafts != null && drafts.exists(appId)) throw ApiException.draftPending();
         CheckpointRow cp = jdbc.sql("select * from app_checkpoint where id = ? and app_id = ?")
                 .params(checkpointId, appId).query(CheckpointRow::map).optional()
                 .orElseThrow(() -> ApiException.notFound("检查点"));

@@ -80,6 +80,11 @@ public class Views {
         m.put("error", t.errorCode() == null ? null : Map.of("code", t.errorCode(), "message", Objects.toString(t.errorMessage(), "")));
         m.put("resultVersionId", t.resultVersionId());
         if (t.result() != null && !t.result().isNull()) m.put("result", t.result());
+        JsonNode in = t.input();
+        m.put("instruction", in == null ? null : in.path("content").asText(null));
+        m.put("rawUserContent", in == null ? null : in.path("rawUserContent").asText(null));
+        m.put("model", in == null ? null : in.path("model").asText(null));
+        m.put("modelBilling", in == null ? null : in.path("modelBilling").asText(null));
         m.put("tokenUsed", t.tokenUsed());
         boolean discarded = t.result() != null && t.result().path("discarded").asBoolean(false);
         m.put("discarded", discarded);

@@ -55,20 +55,57 @@ public class LlmController {
         if (account == null)
             throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "使用模型需要先用公司统一账号登录");
         JsonNode available = router.availableModels(account);
-        String defaultId = LlmRouter.AUTO, defaultLabel = null, freeId = null;
+        String defaultId = LlmRouter.AUTO, defaultLabel = null;
+        String freeId = null, freeLabel = null;
+        String firstLabel = null;
+        boolean freePreferred = false, freeMultimodal = false, defaultMultimodal = false, firstMultimodal = false;
         for (JsonNode m : available) {
             String id = m.path("providerId").asText() + ":" + m.path("modelId").asText();
+            String label = m.path("modelName").asText(m.path("modelId").asText());
             String billing = billing(m);
-            if (LlmRouter.FREE.equals(billing) && freeId == null) freeId = id;
-            if (m.path("preferred").asBoolean(false)) {
-                defaultId = id;
-                defaultLabel = m.path("modelName").asText(m.path("modelId").asText());
+            boolean preferred = m.path("preferred").asBoolean(false);
+            boolean multimodal = LlmRouter.parseMultimodal(m);
+            if (firstLabel == null) {
+                firstLabel = label;
+                firstMultimodal = multimodal;
             }
-            list.add(model(id, m.path("modelName").asText(m.path("modelId").asText()),
+            if (LlmRouter.FREE.equals(billing)) {
+                if (preferred && !freePreferred) {
+                    freeId = id;
+                    freeLabel = label;
+                    freePreferred = true;
+                    freeMultimodal = multimodal;
+                } else if (freeId == null) {
+                    freeId = id;
+                    freeLabel = label;
+                    freeMultimodal = multimodal;
+                }
+            }
+            if (preferred) {
+                defaultId = id;
+                defaultLabel = label;
+                defaultMultimodal = multimodal;
+            }
+            list.add(model(id, label,
                     m.path("providerName").asText(""), m.path("providerName").asText(null),
-                    m.path("multimodal").asBoolean(false) || m.path("isMultimodal").asBoolean(false), billing));
+                    multimodal, billing));
         }
-        list.add(0, model(LlmRouter.AUTO, "五星默认", defaultLabel == null ? "使用当前账号的首选可用模型" : "跟随五星AI岛默认模型：" + defaultLabel, null, false, null));
+        String autoDesc;
+        boolean autoMultimodal;
+        if (freeId != null) {
+            autoDesc = "优先免费模型：" + freeLabel;
+            autoMultimodal = freeMultimodal;
+        } else if (defaultLabel != null) {
+            autoDesc = "跟随五星AI岛默认模型：" + defaultLabel;
+            autoMultimodal = defaultMultimodal;
+        } else if (firstLabel != null) {
+            autoDesc = "使用当前账号的首选可用模型：" + firstLabel;
+            autoMultimodal = firstMultimodal;
+        } else {
+            autoDesc = "使用当前账号的首选可用模型";
+            autoMultimodal = false;
+        }
+        list.add(0, model(LlmRouter.AUTO, "五星默认", autoDesc, null, autoMultimodal, null));
         out.put("source", "fivestar");
         out.put("models", list);
         // 新会话优先选免费模型；没有免费模型时跟随五星AI岛的默认模型

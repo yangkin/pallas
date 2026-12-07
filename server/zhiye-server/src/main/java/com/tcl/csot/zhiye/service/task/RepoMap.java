@@ -61,7 +61,7 @@ public final class RepoMap {
                                 + "\n…（中间章节已省略，可用 read 查看全文）…\n"
                                 + notes.substring(notes.length() - tailLen).trim();
                     }
-                    out.append("\n\n## 项目工程笔记（").append(PROJECT_NOTES_PATH).append("，优先展示最新记录）\n").append(notes).append('\n');
+                    out.append("\n\n## 项目工程笔记（").append(PROJECT_NOTES_PATH).append("）\n").append(notes).append('\n');
                 }
             } catch (IOException ignored) { }
         }

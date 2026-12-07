@@ -173,16 +173,16 @@ public class SkillRefs {
         return sb.toString();
     }
 
-    private static final java.util.regex.Pattern RE_VISUAL = java.util.regex.Pattern.compile("(?i)视觉|风格|主题|美化|配色|布局|改版|设计|高级感|大屏|排版|界面优化|ui|ux");
-    private static final java.util.regex.Pattern RE_EXCEL_DASH = java.util.regex.Pattern.compile("(?i)(excel|xlsx|csv).*(看板|分析|报表|图表|大屏)|(看板|分析|报表).*(excel|xlsx|csv)");
-    private static final java.util.regex.Pattern RE_EXCEL_IO = java.util.regex.Pattern.compile("(?i)excel|xlsx|csv|导入表格|导出表格|导出.*表");
-    private static final java.util.regex.Pattern RE_DOCX = java.util.regex.Pattern.compile("(?i)word|docx|打印.*pdf|导出.*pdf|报告.*导出|8d|评审单|对账单|周报|月报|验收报告|公文");
-    private static final java.util.regex.Pattern RE_PPTX = java.util.regex.Pattern.compile("(?i)ppt|pptx|幻灯片|演示|述职|复盘|路演|宣讲|汇报页");
-    private static final java.util.regex.Pattern RE_CHARTS = java.util.regex.Pattern.compile("(?i)看板|大屏|驾驶舱|图表|折线|柱状|饼图|面积图|趋势|统计|kpi|指标卡|报表|分析|可视化");
-    private static final java.util.regex.Pattern RE_FORMS = java.util.regex.Pattern.compile("(?i)台账|表单|审批|申请|登记|录入|列表|管理系统|工作台|crud|工单|排班|库存|索赔|巡检|明细|筛选");
-    private static final java.util.regex.Pattern RE_MFG = java.util.regex.Pattern.compile("(?i)良率|spc|cpk|fab|产线|晶圆|面板|机台|点检|8d|mes|oee|缺陷|制程|华星|良率异常");
-    private static final java.util.regex.Pattern RE_FEISHU = java.util.regex.Pattern.compile("(?i)飞书|feishu|多维表格|bitable|机器人|群通知|飞书卡片");
-    private static final java.util.regex.Pattern RE_SPRING = java.util.regex.Pattern.compile("(?i)spring\\s*boot|springboot|java.*后端|maven");
+    private static final java.util.regex.Pattern RE_VISUAL = java.util.regex.Pattern.compile("(?i)视觉|风格|主题|美化|配色|布局|改版|设计|高级感|大屏|排版|界面优化|(?<![a-z0-9])(ui|ux)(?![a-z0-9])");
+    private static final java.util.regex.Pattern RE_EXCEL_DASH = java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(excel|xlsx|csv)(?![a-z0-9]).*(看板|分析|报表|图表|大屏|仪表盘)|(看板|分析|报表|仪表盘).*(?<![a-z0-9])(excel|xlsx|csv)(?![a-z0-9])");
+    private static final java.util.regex.Pattern RE_EXCEL_IO = java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(excel|xlsx|csv)(?![a-z0-9])|导入表格|导出表格|导出.*表");
+    private static final java.util.regex.Pattern RE_DOCX = java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(word|docx|8d)(?![a-z0-9])|打印.*pdf|导出.*pdf|报告.*导出|评审单|对账单|周报|月报|验收报告|公文");
+    private static final java.util.regex.Pattern RE_PPTX = java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(ppt|pptx)(?![a-z0-9])|幻灯片|演示文稿|演示稿|述职|复盘|路演|宣讲|汇报页");
+    private static final java.util.regex.Pattern RE_CHARTS = java.util.regex.Pattern.compile("(?i)数据面板|看板|大屏|驾驶舱|仪表盘|图表|折线|柱状|饼图|面积图|趋势|统计|(?<![a-z0-9])kpi(?![a-z0-9])|指标卡|报表|分析|可视化");
+    private static final java.util.regex.Pattern RE_FORMS = java.util.regex.Pattern.compile("(?i)台账|表单|审批|申请|登记|录入|列表|管理系统|工作台|(?<![a-z0-9])crud(?![a-z0-9])|工单|排班|库存|索赔|巡检|明细|筛选");
+    private static final java.util.regex.Pattern RE_MFG = java.util.regex.Pattern.compile("(?i)良率|(?<![a-z0-9])(spc|cpk|fab|8d|mes|oee)(?![a-z0-9])|产线|晶圆|面板厂|液晶面板|显示面板|机台|点检|缺陷|制程|华星|良率异常");
+    private static final java.util.regex.Pattern RE_FEISHU = java.util.regex.Pattern.compile("(?i)飞书|(?<![a-z0-9])(feishu|bitable)(?![a-z0-9])|多维表格|飞书机器人|群通知|飞书卡片");
+    private static final java.util.regex.Pattern RE_SPRING = java.util.regex.Pattern.compile("(?i)(?<![a-z0-9])(spring\\s*boot|springboot|maven)(?![a-z0-9])|(?<![a-z0-9])java(?![a-z0-9]).*后端");
 
     /**
      * 高命中率内置技能自动匹配器：按项目形态、上传附件与用户需求精准挑选 1～2 个收益最高的内置技能直接内联生效，

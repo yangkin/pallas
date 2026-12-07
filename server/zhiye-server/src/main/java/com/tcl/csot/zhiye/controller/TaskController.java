@@ -48,6 +48,18 @@ public class TaskController {
     private final com.tcl.csot.zhiye.config.ZhiyeProperties props;
     private final com.tcl.csot.zhiye.repository.TaskRepository taskRepo;
     private final com.tcl.csot.zhiye.storage.ObjectStore store;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.CloudService cloud;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AccessService access;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.source.DataSourceService dataSources;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.assistant.AppAssistantService appAssistantService;
 
     public TaskController(TaskService tasks, TaskEventRepository eventRepo, TaskEvents events, Views views, CurrentPrincipal principal,
                           com.tcl.csot.zhiye.repository.AppRepository apps, TaskSignals signals, com.tcl.csot.zhiye.repository.MessageRepository messages,
@@ -158,6 +170,10 @@ public class TaskController {
             return ResponseEntity.status(403).build();
         }
         byte[] body = Files.readAllBytes(realTarget);
+        String lowerRel = rel.toLowerCase(Locale.ROOT);
+        if (lowerRel.endsWith(".html") || lowerRel.endsWith(".htm")) {
+            body = injectDraftCloudSdkIfNeeded(id, realRoot, body);
+        }
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(draftMime(rel)))
                 .header("Cache-Control", "no-store")
@@ -166,6 +182,91 @@ public class TaskController {
                 .header("Access-Control-Allow-Origin", "*")
                 .header("Cross-Origin-Resource-Policy", "cross-origin")
                 .body(body);
+    }
+
+    /** 实时草稿预览 HTML 自动注入 window.__ZHIYE_CLOUD__ 与预览 SDK，避免云服务/AI/云函数应用在草稿预览报 window.zhiye is undefined。 */
+    private byte[] injectDraftCloudSdkIfNeeded(String taskId, Path realRoot, byte[] body) {
+        if (cloud == null || body == null || body.length == 0) return body;
+        TaskRow task = taskRepo.findById(taskId).orElse(null);
+        if (task == null || task.appId() == null || task.appId().isBlank()) return body;
+        String appId = task.appId();
+        boolean cloudOn = cloud.isOn(appId);
+        boolean storageOn = appStorage != null && appStorage.isOn(appId);
+        boolean hasSources = dataSources != null && dataSources.hasBindings(appId);
+        Map<String, Object> astCfg = null;
+        if (assistantConfigs != null) {
+            try {
+                var cfg = assistantConfigs.runtimeConfigFresh(appId);
+                if (cfg.enabled()) {
+                    boolean hasFeishu = appAssistantService != null && appAssistantService.hasFeishuPushTarget(appId, cfg);
+                    astCfg = cfg.clientView(hasFeishu);
+                }
+            } catch (Exception ignored) { }
+        }
+        if (!cloudOn && !storageOn && !hasSources && astCfg == null && !draftUsesZhiyeSdk(realRoot, body)) {
+            return body;
+        }
+        String html = new String(body, java.nio.charset.StandardCharsets.UTF_8);
+        if (html.contains("window.__ZHIYE_CLOUD__")) return body;
+        String base = props.publicBaseUrl().replaceAll("/+$", "");
+        Map<String, Object> cfg = new LinkedHashMap<>();
+        cfg.put("appId", appId);
+        cfg.put("api", base + "/cloud/" + appId);
+        cfg.put("token", cloud.mint(appId, 1800, "admin"));
+        cfg.put("cloud", cloudOn);
+        cfg.put("storage", storageOn);
+        cfg.put("preview", "admin");
+        if (access != null) {
+            cfg.put("user", access.previewWho(appId, "admin").view());
+        }
+        if (astCfg != null) cfg.put("assistant", astCfg);
+        String script = "<script>window.__ZHIYE_CLOUD__=" + com.tcl.csot.zhiye.filter.SiteFilter.safeInlineJson(cfg) + ";</script>"
+                + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
+                + (astCfg != null ? "<script src=\"" + base + "/cloud/assistant.js\" defer></script>" : "");
+        return injectScriptIntoHtml(html, script).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static boolean draftUsesZhiyeSdk(Path realRoot, byte[] htmlBytes) {
+        String html = new String(htmlBytes, java.nio.charset.StandardCharsets.UTF_8);
+        if (containsZhiyeSdkToken(html)) return true;
+        if (realRoot == null || !Files.isDirectory(realRoot)) return false;
+        long budget = 2L * 1024 * 1024;
+        for (Path dir : List.of(realRoot, realRoot.resolve("assets"))) {
+            if (!Files.isDirectory(dir)) continue;
+            try (var stream = Files.list(dir)) {
+                for (Path p : stream.toList()) {
+                    if (!Files.isRegularFile(p)) continue;
+                    String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (!fn.endsWith(".js") && !fn.endsWith(".mjs")) continue;
+                    long sz = Files.size(p);
+                    if (sz <= 0 || sz > budget) continue;
+                    budget -= sz;
+                    String js = Files.readString(p, java.nio.charset.StandardCharsets.UTF_8);
+                    if (containsZhiyeSdkToken(js)) return true;
+                }
+            } catch (Exception ignored) { }
+        }
+        return false;
+    }
+
+    private static boolean containsZhiyeSdkToken(String text) {
+        if (text == null || text.isEmpty()) return false;
+        return text.contains("zhiye.ai") || text.contains("zhiye.db") || text.contains("zhiye.fn")
+                || text.contains("zhiye.storage") || text.contains("zhiye.source")
+                || text.contains("zhiye.feishu") || text.contains("zhiye.bitable");
+    }
+
+    private static String injectScriptIntoHtml(String html, String script) {
+        String lower = html.toLowerCase(Locale.ROOT);
+        int headClose = lower.indexOf("</head>");
+        if (headClose >= 0) {
+            return html.substring(0, headClose) + script + html.substring(headClose);
+        }
+        int bodyClose = lower.indexOf("</body>");
+        if (bodyClose >= 0) {
+            return html.substring(0, bodyClose) + script + html.substring(bodyClose);
+        }
+        return script + html;
     }
 
     /** 兼容多副本 API：优先查本机内存，未命中时通过共享 PVC 的 draft-previews/{taskId}.meta 与数据库任务非终态校验 */

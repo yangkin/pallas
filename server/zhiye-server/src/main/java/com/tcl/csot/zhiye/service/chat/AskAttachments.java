@@ -47,10 +47,26 @@ public class AskAttachments {
     static final int MAX_DOCX_VISION_IMAGES = 4;
     static final long MAX_DOCX_VISION_IMAGE_BYTES = 2L * 1024 * 1024;
     static final long MAX_DOCX_VISION_TOTAL_BYTES = 5L * 1024 * 1024;
+    static final int HISTORICAL_CACHE_MAX_ENTRIES = 256;
+
+    private record CachedHistorical(String name, boolean image, String text) {}
+
+    private final Map<String, CachedHistorical> historicalCache = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<>(HISTORICAL_CACHE_MAX_ENTRIES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedHistorical> eldest) {
+                    return size() > HISTORICAL_CACHE_MAX_ENTRIES;
+                }
+            });
 
     private final AssetService assets;
 
     public AskAttachments(AssetService assets) { this.assets = assets; }
+
+    /** 供测试清理历史附件提取缓存。 */
+    public void clearHistoricalCache() { historicalCache.clear(); }
+
+    int historicalCacheSize() { return historicalCache.size(); }
 
     /** 校验归属并按类型整理。找不到或不属于这个工作空间的素材直接报错（请求线程里返回 404）。 */
     public List<Attached> load(String ws, List<String> assetIds) {
@@ -159,50 +175,77 @@ public class AskAttachments {
         final int totalCap = 24000;
         for (String id : earlierAssetIds) {
             if (id == null || id.isBlank()) continue;
-            AssetService.Content c;
-            try {
-                c = assets.content(ws, id);
-            } catch (Exception ignored) {
-                continue;
-            }
-            if (c == null) continue;
-            if (c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml")) {
-                sb.append("- 前序上传图片：`").append(c.name()).append("` (assetId=").append(id)
-                        .append(")（已持久化保存，已在上传当轮完成视觉识别；构建或修改应用时原图会自动拷贝至 `public/assets/`，无需用户重传）\n");
-                continue;
-            }
             if (docCount >= maxDocs || totalChars >= totalCap) {
-                sb.append("- 前序上传文件：`").append(c.name()).append("` (assetId=").append(id)
-                        .append(")（已持久化保存，可调用 `read_uploaded_asset` 读取完整内容；构建/修改应用时原文件会自动拷贝至 `public/assets/`）\n");
+                // 超出文本预算时尽量复用已有缓存文件名，避免无谓重读大文件
+                CachedHistorical meta = historicalCache.get(ws + ":" + id + ":" + perDocCap);
+                String name = meta != null ? meta.name() : null;
+                boolean isImg = meta != null && meta.image();
+                if (name == null) {
+                    AssetService.Content c;
+                    try { c = assets.content(ws, id); } catch (Exception ignored) { continue; }
+                    if (c == null) continue;
+                    name = c.name();
+                    isImg = c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml");
+                }
+                if (isImg) {
+                    sb.append("- 前序上传图片：`").append(name).append("` (assetId=").append(id)
+                            .append(")（已持久化保存，已在上传当轮完成视觉识别；构建或修改应用时原图会自动拷贝至 `public/assets/`，无需用户重传）\n");
+                } else {
+                    sb.append("- 前序上传文件：`").append(name).append("` (assetId=").append(id)
+                            .append(")（已持久化保存，可调用 `read_uploaded_asset` 读取完整内容；构建/修改应用时原文件会自动拷贝至 `public/assets/`）\n");
+                }
                 continue;
             }
             int room = Math.min(perDocCap, totalCap - totalChars);
-            String lower = c.name() == null ? "" : c.name().toLowerCase();
-            boolean isZip = lower.endsWith(".zip")
-                    || "application/zip".equalsIgnoreCase(c.mime())
-                    || "application/x-zip-compressed".equalsIgnoreCase(c.mime());
-            String text;
-            if (isZip && !EncryptedDocs.isEncryptedContainer(c.data())) {
+            String cacheKey = ws + ":" + id + ":" + room;
+            CachedHistorical cached = historicalCache.get(cacheKey);
+            if (cached == null) {
+                AssetService.Content c;
                 try {
-                    text = zipSummaryBounded(c.name(), c.data(), room);
-                } catch (Exception e) {
-                    text = extract(c.name(), c.mime(), c.data());
+                    c = assets.content(ws, id);
+                } catch (Exception ignored) {
+                    continue;
                 }
-            } else {
-                text = extract(c.name(), c.mime(), c.data());
+                if (c == null) continue;
+                boolean isImg = c.mime().startsWith("image/") && !c.mime().equals("image/svg+xml");
+                if (isImg) {
+                    cached = new CachedHistorical(c.name(), true, null);
+                } else {
+                    String lower = c.name() == null ? "" : c.name().toLowerCase();
+                    boolean isZip = lower.endsWith(".zip")
+                            || "application/zip".equalsIgnoreCase(c.mime())
+                            || "application/x-zip-compressed".equalsIgnoreCase(c.mime());
+                    String text;
+                    if (isZip && !EncryptedDocs.isEncryptedContainer(c.data())) {
+                        try {
+                            text = zipSummaryBounded(c.name(), c.data(), room);
+                        } catch (Exception e) {
+                            text = extract(c.name(), c.mime(), c.data());
+                        }
+                    } else {
+                        text = extract(c.name(), c.mime(), c.data());
+                    }
+                    if (text != null && !text.isBlank() && text.length() > room) {
+                        text = text.substring(0, room) + "\n……（历史附件摘要已截断；如需查看完整正文或压缩包内指定文件，请调用 read_uploaded_asset(asset_id=\"" + id + "\")，切勿要求用户重新上传）";
+                    }
+                    cached = new CachedHistorical(c.name(), false, (text == null || text.isBlank()) ? null : text);
+                }
+                historicalCache.put(cacheKey, cached);
             }
-            if (text == null || text.isBlank()) {
-                sb.append("- 前序上传文件：`").append(c.name()).append("` (assetId=").append(id)
+            if (cached.image()) {
+                sb.append("- 前序上传图片：`").append(cached.name()).append("` (assetId=").append(id)
+                        .append(")（已持久化保存，已在上传当轮完成视觉识别；构建或修改应用时原图会自动拷贝至 `public/assets/`，无需用户重传）\n");
+                continue;
+            }
+            if (cached.text() == null) {
+                sb.append("- 前序上传文件：`").append(cached.name()).append("` (assetId=").append(id)
                         .append(")（已持久化保存；构建/修改应用时原文件会自动拷贝至 `public/assets/`）\n");
                 continue;
             }
-            if (text.length() > room) {
-                text = text.substring(0, room) + "\n……（历史附件摘要已截断；如需查看完整正文或压缩包内指定文件，请调用 read_uploaded_asset(asset_id=\"" + id + "\")，切勿要求用户重新上传）";
-            }
-            totalChars += text.length();
+            totalChars += cached.text().length();
             docCount++;
-            sb.append("### 前序上传文件：").append(c.name()).append(" (assetId=").append(id).append(")\n")
-                    .append(text).append("\n\n");
+            sb.append("### 前序上传文件：").append(cached.name()).append(" (assetId=").append(id).append(")\n")
+                    .append(cached.text()).append("\n\n");
         }
         if (sb.isEmpty()) return "";
         return "\n\n【本会话/本应用前序轮次已上传的附件上下文（已持久化保存在素材库中，多轮对话持续有效；构建或修改应用时原文件会自动拷贝/解压至 public/assets/。严禁要求用户「重新上传 / 再发一次」以下任何文件！如需查看某个文件或压缩包内某个具体源码文件，请直接调用 read_uploaded_asset 工具读取）】\n"

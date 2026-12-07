@@ -106,6 +106,8 @@ public class WorkspaceMemoryService {
     private final UpstreamClient upstream;
     private final LlmRouter router;
     private final ConcurrentHashMap<String, Long> lastExtractAtMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> recentLearnDedup = new ConcurrentHashMap<>();
+    private static final long LEARN_DEDUP_WINDOW_MS = 30_000L;
 
     @Autowired
     public WorkspaceMemoryService(JdbcClient jdbc,
@@ -178,11 +180,23 @@ public class WorkspaceMemoryService {
 
     /** 拼装给 AI 的个人记忆上下文块（无启用记忆时返回空串，保证零干扰） */
     public String promptSection(String ws) {
+        return promptSection(ws, false);
+    }
+
+    /**
+     * 拼装给 AI 的个人记忆上下文块：
+     * - modifyMode=false（新建/规划）：作为默认偏好遵循；
+     * - modifyMode=true（工作台修改/增量迭代）：显式标为低优先级软默认值，绝不覆盖当前应用既有风格或本次修改指令。
+     */
+    public String promptSection(String ws, boolean modifyMode) {
         if (ws == null || ws.isBlank()) return "";
         List<MemoryRow> rows = jdbc.sql("select * from workspace_memory where workspace_id = ? and enabled = true order by updated_at desc, id desc")
                 .param(ws).query(MemoryRow::map).list();
         if (rows.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder("\n\n# 用户个人工作空间记忆（以下为该用户长期偏好与背景，除非本次需求明确覆盖，否则默认遵循）\n");
+        String header = modifyMode
+                ? "\n\n# 用户个人工作空间偏好（软默认值，仅供参考：绝不可覆盖当前应用的既有视觉风格、布局或本次明确修改指令；仅在涉及新增未指定细节时参考）\n"
+                : "\n\n# 用户个人工作空间记忆（以下为该用户长期偏好与背景，除非本次需求明确覆盖，否则默认遵循）\n";
+        StringBuilder sb = new StringBuilder(header);
         int used = 0;
         for (MemoryRow r : rows) {
             String line = "- [" + CATEGORY_LABELS.getOrDefault(r.category(), r.category()) + "] " + r.content() + "\n";
@@ -204,8 +218,16 @@ public class WorkspaceMemoryService {
      */
     public void learnFromPrompt(String ws, String prompt) {
         if (ws == null || ws.isBlank() || prompt == null || prompt.isBlank()) return;
-        String text = prompt.trim();
+        String stripped = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(prompt);
+        String text = (stripped.isEmpty() ? prompt : stripped).trim();
         if (text.length() < 6 || SECRET_LIKE.matcher(text).find()) return;
+        long nowMs = System.currentTimeMillis();
+        String dedupKey = ws + "\0" + text;
+        Long lastSeen = recentLearnDedup.put(dedupKey, nowMs);
+        if (lastSeen != null && nowMs - lastSeen < LEARN_DEDUP_WINDOW_MS) return;
+        if (recentLearnDedup.size() > 512) {
+            recentLearnDedup.entrySet().removeIf(e -> nowMs - e.getValue() > LEARN_DEDUP_WINDOW_MS);
+        }
         try {
             if (!isAutoLearnEnabled(ws)) return;
             long count = jdbc.sql("select count(*) from workspace_memory where workspace_id = ?").param(ws).query(Long.class).single();

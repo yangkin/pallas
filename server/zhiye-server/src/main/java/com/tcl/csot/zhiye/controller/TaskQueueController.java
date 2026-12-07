@@ -35,7 +35,7 @@ public class TaskQueueController {
     @PostMapping("/api/tasks/{taskId}/queued")
     public Map<String, Object> enqueue(@PathVariable String taskId, @RequestBody(required = false) JsonNode body) {
         return queued.enqueue(principal.workspaceId(), taskId, body == null ? "" : body.path("content").asText(""),
-                body != null && body.path("enableCloud").asBoolean(false));
+                body != null && body.path("enableCloud").asBoolean(false), body);
     }
 
     @DeleteMapping("/api/queued/{id}")

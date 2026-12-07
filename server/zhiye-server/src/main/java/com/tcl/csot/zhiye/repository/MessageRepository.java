@@ -94,6 +94,11 @@ public class MessageRepository {
         jdbc.sql("update message set status = ? where id = ?").params(status, id).update();
     }
 
+    public void attachTask(String id, String taskId, String status) {
+        if (id == null || id.isBlank() || taskId == null || taskId.isBlank()) return;
+        jdbc.sql("update message set task_id = ?, status = ? where id = ?").params(taskId, status, id).update();
+    }
+
     public void retarget(String oldTaskId, String newTaskId) {
         jdbc.sql("update message set task_id = ?, status = 'pending' where task_id = ? and role = 'user' and not steer").params(newTaskId, oldTaskId).update();
     }

@@ -1,6 +1,8 @@
 package com.tcl.csot.zhiye.repository;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.util.Db;
+import com.tcl.csot.zhiye.util.Json;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -11,11 +13,19 @@ import java.util.Optional;
 @Repository
 public class TaskQueueRepository {
     public record QueuedMessage(String id, String taskId, String appId, String workspaceId, String content,
-                                String status, Instant createdAt, String sentTaskId, boolean enableCloud) {
+                                String status, Instant createdAt, String sentTaskId, boolean enableCloud,
+                                JsonNode options) {
+        public QueuedMessage(String id, String taskId, String appId, String workspaceId, String content,
+                             String status, Instant createdAt, String sentTaskId, boolean enableCloud) {
+            this(id, taskId, appId, workspaceId, content, status, createdAt, sentTaskId, enableCloud, null);
+        }
+
         private static QueuedMessage map(java.sql.ResultSet rs, int i) throws java.sql.SQLException {
+            String rawOpt = rs.getString("options_json");
+            JsonNode opt = (rawOpt == null || rawOpt.isBlank()) ? null : Json.read(rawOpt);
             return new QueuedMessage(rs.getString("id"), rs.getString("task_id"), rs.getString("app_id"),
                     rs.getString("workspace_id"), rs.getString("content"), rs.getString("status"),
-                    Db.ts(rs, "created_at"), rs.getString("sent_task_id"), rs.getBoolean("enable_cloud"));
+                    Db.ts(rs, "created_at"), rs.getString("sent_task_id"), rs.getBoolean("enable_cloud"), opt);
         }
     }
 
@@ -24,10 +34,16 @@ public class TaskQueueRepository {
     public TaskQueueRepository(JdbcClient jdbc) { this.jdbc = jdbc; }
 
     public QueuedMessage insert(String id, String taskId, String appId, String workspaceId, String content, boolean enableCloud) {
+        return insert(id, taskId, appId, workspaceId, content, enableCloud, null);
+    }
+
+    public QueuedMessage insert(String id, String taskId, String appId, String workspaceId, String content,
+                                boolean enableCloud, JsonNode options) {
+        String optJson = (options == null || options.isNull() || options.isEmpty()) ? null : Json.write(options);
         jdbc.sql("""
-                insert into task_message_queue (id, task_id, app_id, workspace_id, content, status, created_at, enable_cloud)
-                values (?, ?, ?, ?, ?, 'pending', clock_timestamp(), ?)
-                """).params(id, taskId, appId, workspaceId, content, enableCloud).update();
+                insert into task_message_queue (id, task_id, app_id, workspace_id, content, status, created_at, enable_cloud, options_json)
+                values (?, ?, ?, ?, ?, 'pending', clock_timestamp(), ?, ?::jsonb)
+                """).params(id, taskId, appId, workspaceId, content, enableCloud, optJson).update();
         return find(workspaceId, id).orElseThrow();
     }
 

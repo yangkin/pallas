@@ -57,6 +57,49 @@ public class FakeUpstreamController {
         JsonNode last = body.path("messages").get(body.path("messages").size() - 1);
         String bodyStr = body.toString();
         String toolsStr = body.path("tools").toString();
+        // 模拟「start_modify 参数因 MAX_TOKENS 被截断成非法 JSON」及「混合工具调用 + 截断 start_modify」的自愈闭环
+        if (body.path("stream").asBoolean(false)
+                && (bodyStr.contains("[truncated_start_modify]") || bodyStr.contains("[mixed_truncated_start_modify]"))
+                && toolsStr.contains("start_modify")) {
+            res.setContentType("text/event-stream");
+            var out = res.getOutputStream();
+            if ("tool".equals(last.path("role").asText())) {
+                String toolFeedback = last.path("content").asText("");
+                if (toolFeedback.contains("start_modify 参数被截断或无效") && !toolFeedback.contains("未知工具")) {
+                    var tc = Json.obj().put("index", 0).put("id", "retry_mod_1").put("type", "function");
+                    tc.putObject("function").put("name", "start_modify")
+                            .put("arguments", Json.write(Json.obj()
+                                    .put("summary", "精简重试修改标题")
+                                    .put("instruction", "把标题改成“精简标题”")
+                                    .put("scope", "src/App.tsx")
+                                    .put("doNotTouch", "不要改动按钮逻辑")));
+                    String c2 = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                            .set("delta", Json.obj().set("tool_calls", Json.M.createArrayNode().add(tc))))));
+                    out.write(("data: " + c2 + "\n\n").getBytes(StandardCharsets.UTF_8));
+                } else {
+                    String cErr = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                            .set("delta", Json.obj().put("content", "收到错误工具反馈：" + toolFeedback)))));
+                    out.write(("data: " + cErr + "\n\n").getBytes(StandardCharsets.UTF_8));
+                }
+            } else {
+                var arr = Json.M.createArrayNode();
+                int idx = 0;
+                if (bodyStr.contains("[mixed_truncated_start_modify]")) {
+                    var tc0 = Json.obj().put("index", idx++).put("id", "mix_list_1").put("type", "function");
+                    tc0.putObject("function").put("name", "list_files").put("arguments", "{}");
+                    arr.add(tc0);
+                }
+                var tcMod = Json.obj().put("index", idx).put("id", "trunc_mod_1").put("type", "function");
+                tcMod.putObject("function").put("name", "start_modify").put("arguments", "{\"summary\":\"改标题\",\"instruction\":\"很长的未闭合JSON");
+                arr.add(tcMod);
+                String c1 = Json.write(Json.obj().set("choices", Json.M.createArrayNode().add(Json.obj().put("index", 0)
+                        .put("finish_reason", "length")
+                        .set("delta", Json.obj().set("tool_calls", arr)))));
+                out.write(("data: " + c1 + "\n\n").getBytes(StandardCharsets.UTF_8));
+            }
+            out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         // 模拟「中间轮次先说一句过渡废话再调工具」的场景，验证 AskService 会发 reset_delta 与 status 且落库不含废话
         if (body.path("stream").asBoolean(false) && bodyStr.contains("[babble_tool]") && toolsStr.contains("list_files")) {
             res.setContentType("text/event-stream");

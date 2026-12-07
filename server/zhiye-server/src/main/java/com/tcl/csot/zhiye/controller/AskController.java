@@ -35,7 +35,35 @@ public class AskController {
     private final CurrentPrincipal principal;
     private final AppRepository apps;
     private final MessageRepository messages;
-    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean> activeAsks = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final class ActiveAsk {
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final SseEmitter emitter = new SseEmitter(0L);
+        private boolean closed;
+
+        synchronized void send(String name, Object data) throws Exception {
+            if (closed || cancelled.get()) throw new java.io.IOException("用户已停止回答");
+            emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+        }
+
+        synchronized void complete() {
+            if (closed) return;
+            closed = true;
+            try { emitter.complete(); } catch (Exception ignored) { }
+        }
+
+        synchronized void completeWithError(Throwable t) {
+            if (closed) return;
+            closed = true;
+            try { emitter.completeWithError(t); } catch (Exception ignored) { }
+        }
+
+        void cancelAndClose() {
+            cancelled.set(true);
+            complete();
+        }
+    }
+
+    private final java.util.concurrent.ConcurrentHashMap<String, ActiveAsk> activeAsks = new java.util.concurrent.ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -98,9 +126,9 @@ public class AskController {
         if (appId.isEmpty()) return Map.of("stopped", false);
         String key = ws + ":" + appId;
         if (remoteStop != null) remoteStop.signalStop("ask:" + key);
-        var flag = activeAsks.remove(key);
-        if (flag != null) {
-            flag.set(true);
+        var active = activeAsks.remove(key);
+        if (active != null) {
+            active.cancelAndClose();
             return Map.of("stopped", true);
         }
         return Map.of("stopped", false, "remoteSignaled", remoteStop != null);
@@ -132,23 +160,27 @@ public class AskController {
         // 消息里附带的素材：图片走视觉、文档提取文本，问答时能读
         java.util.List<String> assetIds = AskService.assetIds(body);
         java.util.List<AskAttachments.Attached> attached = attachments.load(ws, assetIds);
+        String insertedUserMsgId = null;
         if (app != null) {
             if (!assetIds.isEmpty() && appService != null) {
                 appService.mergeAppAssets(ws, app, assetIds);
             }
-            messages.insert(app, "user", c, null, null, "ok",
-                    assetIds.isEmpty() ? null : assetIds, skillIds.isEmpty() ? null : skillIds);
+            insertedUserMsgId = messages.insert(app, "user", c, null, null, "ok",
+                    assetIds.isEmpty() ? null : assetIds, skillIds.isEmpty() ? null : skillIds).id();
         }
         final String appForSave = app;
+        final String userMsgId = insertedUserMsgId;
         final java.util.List<JsonNode> hist = java.util.List.copyOf(history);
         final java.util.List<String> savedAssetIds = java.util.List.copyOf(assetIds);
         final String modelRef = body.path("model").asText("");
         final String billingType = body.path("billingType").asText("");
-        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final ActiveAsk active = new ActiveAsk();
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = active.cancelled;
+        final SseEmitter emitter = active.emitter;
         final String runKey = appForSave != null ? ws + ":" + appForSave : null;
         if (runKey != null) {
-            var prev = activeAsks.put(runKey, cancelled);
-            if (prev != null) prev.set(true);
+            var prev = activeAsks.put(runKey, active);
+            if (prev != null) prev.cancelAndClose();
         }
         final java.time.Instant startedAt = (runKey != null && remoteStop != null)
                 ? remoteStop.clearAndMarkStart("ask:" + runKey)
@@ -168,39 +200,49 @@ public class AskController {
             }
             return false;
         };
-        SseEmitter emitter = new SseEmitter(0L);
-        emitter.onTimeout(() -> cancelled.set(true));
+        emitter.onTimeout(active::cancelAndClose);
         emitter.onError((ex) -> cancelled.set(true));
+        final java.util.concurrent.atomic.AtomicBoolean savedOrStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
         Threads.start("ask", () -> {
             try {
                 // appId 非空时进入工作台单入口自主调度器（可对话、读代码、改名/回退、服务端直接起修改任务）
                 ask.answer(ws, c, skillIds, appForSave, hist, null, attached, savedAssetIds, "", modelRef, billingType,
+                        userMsgId,
                         isCancelled,
                         (reply) -> {
                             boolean remoteHit = runKey != null && remoteStop != null && remoteStop.isStopped("ask:" + runKey, startedAt);
                             if (remoteHit) cancelled.set(true);
                             if (appForSave != null && !cancelled.get()) {
                                 messages.insertAssistant(appForSave, reply.content(), reply.thinking(), null, "ok");
+                                savedOrStarted.set(true);
                             }
                         },
                         (name, data) -> {
                             if (isCancelled.getAsBoolean()) throw new java.io.IOException("用户已停止回答");
+                            if ("task_started".equals(name) || "handoff".equals(name) || "suggest_new_app".equals(name)) {
+                                savedOrStarted.set(true);
+                            }
                             try {
-                                emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+                                active.send(name, data);
                             } catch (Exception sendErr) {
                                 cancelled.set(true);
                                 throw sendErr;
                             }
                         });
-                emitter.complete();
+                active.complete();
             } catch (Exception e) {
                 if (cancelled.get()) {
-                    try { emitter.complete(); } catch (Exception ignored) { }
+                    active.complete();
                 } else {
-                    emitter.completeWithError(e);
+                    active.completeWithError(e);
                 }
             } finally {
-                if (runKey != null) activeAsks.remove(runKey, cancelled);
+                if (appForSave != null && userMsgId != null && !savedOrStarted.get()) {
+                    try {
+                        messages.setStatus(userMsgId, cancelled.get() ? "cancelled" : "failed");
+                    } catch (Exception ignored) { }
+                }
+                if (runKey != null) activeAsks.remove(runKey, active);
             }
         });
         return emitter;

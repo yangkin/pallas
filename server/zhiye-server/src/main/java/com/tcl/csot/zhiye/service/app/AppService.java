@@ -617,7 +617,9 @@ public class AppService {
             if (!summary.isEmpty()) input.put("displayTitle", summary);
         }
         if (ctx != null) input.set("elementContext", ctx);
-        drafts.find(app.id()).ifPresent(d -> input.set("draftPatches", d.patches()));
+        drafts.find(app.id())
+                .filter(d -> Objects.equals(d.baseVersionId(), app.currentVersionId()))
+                .ifPresent(d -> input.set("draftPatches", d.patches()));
         List<String> msgAssets = validAssets(ws, body.has("assetIds") && !body.get("assetIds").isNull()
                 ? Json.M.convertValue(body.get("assetIds"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {}) : null);
         List<String> msgSkills = skillRefs.validate(ws, body.get("skillAppIds"));
@@ -660,6 +662,13 @@ public class AppService {
                                                      String instruction, String summary, String rawUserContent,
                                                      List<String> assetIds, List<String> skillAppIds,
                                                      String modelRef, String billingType) {
+        return startAutonomousModify(ws, appId, instruction, summary, rawUserContent, assetIds, skillAppIds, modelRef, billingType, null);
+    }
+
+    public Map<String, Object> startAutonomousModify(String ws, String appId,
+                                                     String instruction, String summary, String rawUserContent,
+                                                     List<String> assetIds, List<String> skillAppIds,
+                                                     String modelRef, String billingType, String userMessageId) {
         AppRow app = require(ws, appId);
         String clean = instruction == null ? "" : instruction.trim();
         if (clean.isEmpty()) throw ApiException.validation("修改指令不能为空");
@@ -679,7 +688,9 @@ public class AppService {
             display = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(rawUserContent).trim();
         }
         if (!display.isEmpty()) input.put("displayTitle", display);
-        drafts.find(app.id()).ifPresent(d -> input.set("draftPatches", d.patches()));
+        drafts.find(app.id())
+                .filter(d -> Objects.equals(d.baseVersionId(), app.currentVersionId()))
+                .ifPresent(d -> input.set("draftPatches", d.patches()));
         List<String> msgAssets = validAssets(ws, assetIds);
         if (!msgAssets.isEmpty()) {
             mergeAppAssets(ws, app.id(), msgAssets);
@@ -722,8 +733,12 @@ public class AppService {
         if (!msgSkills.isEmpty()) input.set("skillAppIds", Json.M.valueToTree(msgSkills));
         taskService.discardPendingStoppedCheckpoints(app.id());
         TaskRow t = taskService.create(ws, app.id(), "modify", base.id(), input, null, 1, null);
-        if (memories != null && rawUserContent != null && !rawUserContent.isBlank()) {
-            memories.learnFromPrompt(ws, rawUserContent);
+        if (userMessageId != null && !userMessageId.isBlank()) {
+            messages.attachTask(userMessageId, t.id(), "pending");
+        } else if (memories != null && rawUserContent != null && !rawUserContent.isBlank()) {
+            // 通过 AskService 触发时已在 baseMessages 调用过 learnFromPrompt；仅直接调用方在此补记（且剥离生态块）
+            String stripped = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(rawUserContent);
+            memories.learnFromPrompt(ws, stripped.isEmpty() ? rawUserContent : stripped);
         }
         apps.touch(app.id());
         return views.task(t);

@@ -35,6 +35,10 @@ public class TaskQueueService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TaskQueueService.class);
     @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
     private com.tcl.csot.zhiye.service.cloud.CloudService cloud;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.repository.DraftRepository drafts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.skillhub.SkillRefs skillRefs;
 
     public TaskQueueService(TaskQueueRepository queued, TaskRepository tasks, AppRepository apps,
                             MessageRepository messages, QuotaService quota, PlatformTransactionManager txManager) {
@@ -52,22 +56,60 @@ public class TaskQueueService {
     }
 
     public Map<String, Object> enqueue(String workspaceId, String taskId, String content) {
-        return enqueue(workspaceId, taskId, content, false);
+        return enqueue(workspaceId, taskId, content, false, null);
     }
 
     /** enableCloud：轮到这条消息时先启用云服务再执行；撤回就不启用 */
     public Map<String, Object> enqueue(String workspaceId, String taskId, String content, boolean enableCloud) {
+        return enqueue(workspaceId, taskId, content, enableCloud, null);
+    }
+
+    /** 支持同时保留排队消息附带的模型、计费类型、技能与生态上下文选项 */
+    public Map<String, Object> enqueue(String workspaceId, String taskId, String content, boolean enableCloud,
+                                       com.fasterxml.jackson.databind.JsonNode rawOptions) {
         String text = content == null ? "" : content.trim();
         if (text.isEmpty()) throw ApiException.validation("请输入要补充的内容");
         if (text.length() > 2000) throw ApiException.validation("补充内容最多 2000 字");
+        com.fasterxml.jackson.databind.node.ObjectNode sanitizedOptions = sanitizeOptions(workspaceId, rawOptions);
         QueuedMessage row = quota.withWorkspaceLock(workspaceId, () -> tx.execute(status -> {
             TaskRow task = tasks.find(workspaceId, taskId).orElseThrow(() -> ApiException.notFound("任务"));
             apps.find(workspaceId, task.appId()).orElseThrow(() -> ApiException.notFound("应用"));
             if (!task.active() || !QUEUEABLE.contains(task.type()))
                 throw ApiException.conflict("NOT_QUEUEABLE", "只有进行中的生成或修改任务可以接收排队消息");
-            return queued.insert(Ids.newId("queue"), task.id(), task.appId(), workspaceId, text, enableCloud);
+            return queued.insert(Ids.newId("queue"), task.id(), task.appId(), workspaceId, text, enableCloud, sanitizedOptions);
         }));
         return view(row);
+    }
+
+    private com.fasterxml.jackson.databind.node.ObjectNode sanitizeOptions(String workspaceId, com.fasterxml.jackson.databind.JsonNode raw) {
+        if (raw == null || !raw.isObject()) return null;
+        com.fasterxml.jackson.databind.node.ObjectNode opt = Json.obj();
+        if (raw.hasNonNull("model")) {
+            String model = raw.path("model").asText("").trim();
+            if (!model.isEmpty()) {
+                if (!com.tcl.csot.zhiye.service.app.Catalog.validModel(model)) {
+                    throw ApiException.validation("不支持的模型：" + model);
+                }
+                opt.put("model", model);
+            }
+        }
+        String rawBilling = raw.hasNonNull("modelBilling") ? raw.path("modelBilling").asText(null)
+                : (raw.hasNonNull("billingType") ? raw.path("billingType").asText(null) : null);
+        String billing = com.tcl.csot.zhiye.service.llm.LlmRouter.normalizeBilling(rawBilling);
+        if (billing != null) opt.put("modelBilling", billing);
+        if (raw.has("skillAppIds") && raw.get("skillAppIds").isArray() && !raw.get("skillAppIds").isEmpty()) {
+            List<String> skills = skillRefs != null
+                    ? skillRefs.validate(workspaceId, raw.get("skillAppIds"))
+                    : Json.M.convertValue(raw.get("skillAppIds"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            if (!skills.isEmpty()) opt.set("skillAppIds", Json.M.valueToTree(skills));
+        }
+        if (raw.has("ecosystems") && !raw.get("ecosystems").isNull()) {
+            opt.set("ecosystems", raw.get("ecosystems"));
+        }
+        if (raw.has("assetIds") && raw.get("assetIds").isArray() && !raw.get("assetIds").isEmpty()) {
+            opt.set("assetIds", raw.get("assetIds"));
+        }
+        return opt.isEmpty() ? null : opt;
     }
 
     public void cancel(String workspaceId, String id) {
@@ -80,17 +122,19 @@ public class TaskQueueService {
     }
 
     /**
-     * 每个终态最多消费一条。TaskService 通过参数传入，避免两个 Service 构造循环；
+     * 仅在任务 SUCCEEDED 终态下最多消费一条排队消息（CANCELLED / FAILED 绝不静默续跑，保留队列由用户决定）；
      * 创建失败（APP_BUSY / 配额等）会回滚本次事务，pending 行原样保留。
      */
     public void drainNext(TaskRow ended, TaskService taskService) {
         if (ended == null || !QUEUEABLE.contains(ended.type())) return;
         quota.withWorkspaceLock(ended.workspaceId(), () -> tx.execute(status -> {
             TaskRow current = tasks.findById(ended.id()).orElse(null);
-            if (current == null || !current.terminal() || !QUEUEABLE.contains(current.type())) return null;
+            if (current == null || !"SUCCEEDED".equals(current.status()) || !QUEUEABLE.contains(current.type())) return null;
             var app = apps.find(current.workspaceId(), current.appId()).orElse(null);
-            // 删除应用、已有新任务或手工继续/重试抢占时，不丢消息，也不强行创建。
+            // 删除应用、尚未产生可用版本、已有新任务或手工继续/重试抢占时，不丢消息，也不强行创建。
             if (app == null || tasks.activeForApp(app.id()).isPresent()) return null;
+            String baseVer = current.resultVersionId() != null ? current.resultVersionId() : app.currentVersionId();
+            if (baseVer == null) return null;
             QueuedMessage next = queued.firstPendingForUpdate(current.workspaceId(), app.id()).orElse(null);
             if (next == null) return null;
 
@@ -102,13 +146,41 @@ public class TaskQueueService {
                     log.warn("排队消息 {} 启用云服务失败：{}", next.id(), e.getMessage());
                 }
             }
-            var input = Json.obj().put("content", next.content()).put("queuedMessageId", next.id());
-            String baseVer = "SUCCEEDED".equals(current.status()) && current.resultVersionId() != null
-                    ? current.resultVersionId()
-                    : app.currentVersionId();
+            var input = Json.obj()
+                    .put("content", next.content())
+                    .put("rawUserContent", next.content())
+                    .put("queuedMessageId", next.id());
+            com.fasterxml.jackson.databind.JsonNode opt = next.options();
+            com.fasterxml.jackson.databind.JsonNode curIn = current.input();
+            String model = opt != null && opt.hasNonNull("model") ? opt.path("model").asText("")
+                    : (curIn != null && curIn.hasNonNull("model") ? curIn.path("model").asText("") : "");
+            if (!model.isBlank()) input.put("model", model);
+            String billing = opt != null && opt.hasNonNull("modelBilling") ? opt.path("modelBilling").asText("")
+                    : (curIn != null && curIn.hasNonNull("modelBilling") ? curIn.path("modelBilling").asText("") : "");
+            if (!billing.isBlank()) input.put("modelBilling", billing);
+            List<String> skillIds = null;
+            if (opt != null && opt.has("skillAppIds") && opt.get("skillAppIds").isArray() && !opt.get("skillAppIds").isEmpty()) {
+                input.set("skillAppIds", opt.get("skillAppIds"));
+                skillIds = Json.M.convertValue(opt.get("skillAppIds"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            }
+            List<String> assetIds = null;
+            if (opt != null && opt.has("assetIds") && opt.get("assetIds").isArray() && !opt.get("assetIds").isEmpty()) {
+                input.set("assetIds", opt.get("assetIds"));
+                assetIds = Json.M.convertValue(opt.get("assetIds"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            }
+            if (opt != null && opt.hasNonNull("ecosystems")) {
+                input.set("ecosystems", opt.get("ecosystems"));
+            }
+            if (drafts != null) {
+                drafts.find(app.id())
+                        .filter(d -> java.util.Objects.equals(d.baseVersionId(), baseVer))
+                        .ifPresent(d -> input.set("draftPatches", d.patches()));
+            }
             TaskRow created = taskService.create(current.workspaceId(), app.id(), "modify", baseVer,
                     input, null, 1, current.id());
-            messages.insert(app.id(), "user", next.content(), null, created.id(), "pending");
+            messages.insert(app.id(), "user", next.content(), null, created.id(), "pending",
+                    assetIds == null || assetIds.isEmpty() ? null : assetIds,
+                    skillIds == null || skillIds.isEmpty() ? null : skillIds);
             if (!queued.markSent(current.workspaceId(), next.id(), created.id()))
                 throw new IllegalStateException("排队消息状态已变化，取消本次自动续跑");
             apps.touch(app.id());
