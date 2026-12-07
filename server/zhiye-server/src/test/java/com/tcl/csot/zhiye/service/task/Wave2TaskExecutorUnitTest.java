@@ -246,4 +246,24 @@ class Wave2TaskExecutorUnitTest {
         assertThat(list2.get(0).get("desc")).isEqualTo("跟随五星AI岛默认模型：Kimi K2");
         assertThat(list2.get(0).get("multimodal")).isEqualTo(true);
     }
+
+    @Test
+    void mergePublishOnlyChecksReplacesSkippedPublishWithPassedCheck() {
+        ArrayNode prev = Json.M.createArrayNode();
+        prev.addObject().put("name", "类型检查").put("ok", true);
+        prev.addObject().put("name", "构建预览版").put("ok", true);
+        prev.addObject().put("name", "构建发布版").put("ok", true).put("skipped", true).put("detail", "中间自检已跳过");
+        prev.addObject().put("name", "冒烟测试").put("ok", true);
+
+        ArrayNode pub = Json.M.createArrayNode();
+        pub.addObject().put("name", "类型检查").put("ok", true).put("skipped", true);
+        pub.addObject().put("name", "构建发布版").put("ok", true).put("detail", "");
+
+        ArrayNode merged = TaskExecutor.mergePublishOnlyChecks(prev, pub);
+        assertThat(merged.size()).isEqualTo(4);
+        assertThat(merged.get(2).path("name").asText()).isEqualTo("构建发布版");
+        assertThat(merged.get(2).path("ok").asBoolean()).isTrue();
+        assertThat(merged.get(2).path("skipped").asBoolean(false)).isFalse();
+        assertThat(merged.get(0).path("skipped").asBoolean(false)).isFalse();
+    }
 }

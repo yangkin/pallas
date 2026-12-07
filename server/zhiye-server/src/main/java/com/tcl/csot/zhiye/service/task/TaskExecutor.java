@@ -2068,14 +2068,50 @@ public class TaskExecutor {
         // 中间 verify_app 跳过 dist-publish 时，仅补跑 publishOnly 构建，避免重复 tsc/preview/smoke
         try {
             JsonNode pubRes = call(ctx, "verify", Json.obj().put("projectKind", app.projectKind()).put("publishOnly", true));
-            return pubRes != null && pubRes.path("ok").asBoolean(false)
+            boolean ok = pubRes != null && pubRes.path("ok").asBoolean(false)
                     && Files.isRegularFile(dist.resolve("dist-publish/index.html"));
+            if (ok && ctx.freshVerifyChecks != null) {
+                ctx.freshVerifyChecks = mergePublishOnlyChecks(ctx.freshVerifyChecks, pubRes.path("checks"));
+            }
+            return ok;
         } catch (TaskContext.Cancelled c) {
             throw c;
         } catch (Exception e) {
             log.warn("任务 {} publishOnly 补构失败，回退全量校验：{}", ctx.id(), e.getMessage());
             return false;
         }
+    }
+
+    /** publishOnly 补打 dist-publish 成功后，将中间 verify_app 留下的「构建/生成发布版 skipped」项更新为真实通过状态。 */
+    static ArrayNode mergePublishOnlyChecks(JsonNode prevChecks, JsonNode pubChecks) {
+        ArrayNode merged = Json.M.createArrayNode();
+        Map<String, JsonNode> completedPub = new LinkedHashMap<>();
+        if (pubChecks != null && pubChecks.isArray()) {
+            for (JsonNode pc : pubChecks) {
+                if (pc.isObject() && !pc.path("skipped").asBoolean(false) && pc.path("ok").asBoolean(false)) {
+                    String n = pc.path("name").asText("").trim();
+                    if (!n.isEmpty()) completedPub.put(n, pc);
+                }
+            }
+        }
+        if (prevChecks != null && prevChecks.isArray()) {
+            for (JsonNode c : prevChecks) {
+                if (c.isObject() && c.path("skipped").asBoolean(false)) {
+                    String name = c.path("name").asText("").trim();
+                    JsonNode replacement = completedPub.get(name);
+                    if (replacement != null) {
+                        merged.add(replacement.deepCopy());
+                        continue;
+                    }
+                    if ("构建发布版".equals(name) || "生成发布版".equals(name)) {
+                        merged.addObject().put("name", name).put("ok", true).put("detail", "");
+                        continue;
+                    }
+                }
+                merged.add(c.deepCopy());
+            }
+        }
+        return merged;
     }
 
     private JsonNode verify(TaskContext ctx, String projectKind) throws Exception {

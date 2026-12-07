@@ -337,7 +337,7 @@ public class TaskController {
     @PostMapping("/{id}/steer")
     public Map<String, Object> steer(@PathVariable String id, @RequestBody JsonNode body) {
         TaskRow t = tasks.get(principal.workspaceId(), id);
-        String text = body == null ? "" : body.path("text").asText("").trim();
+        String text = body == null ? "" : body.path("text").asText(body.path("content").asText("")).trim();
         if (text.isEmpty()) throw ApiException.validation("请输入要补充的内容");
         if (text.length() > 2000) throw ApiException.validation("补充内容最多 2000 字");
         if (!"RUNNING".equals(t.status()) || !Set.of("generate", "modify").contains(t.type()))
@@ -363,7 +363,7 @@ public class TaskController {
         String confirmId = body == null ? "" : body.path("confirmId").asText("");
         boolean accept = body != null && body.path("accept").asBoolean(false);
         // 「继续」确认可以带一句话（用户在输入框里说的「继续，顺便把…」）
-        String text = body == null ? "" : body.path("text").asText("").trim();
+        String text = body == null ? "" : body.path("text").asText(body.path("content").asText("")).trim();
         if (text.length() > 3000) throw ApiException.validation("补充内容最多 3000 字");
         if (confirmId.isEmpty()) throw ApiException.validation("缺少 confirmId");
         boolean ok;
