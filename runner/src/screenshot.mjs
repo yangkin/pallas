@@ -1,6 +1,6 @@
 // 截图自查：构建一份不带编辑桥的产物（静态项目直接用工作区），本地静态服务器 + 无头 Chrome 打开，
 // 返回截图和页面文字摘要（标题、按钮、可见文字、横向溢出 / 文字被截断等布局问题、控制台报错）。
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -13,23 +13,49 @@ export const DEVICES = {
   wide: { viewport: { width: 1920, height: 1080 }, label: '宽屏 1920×1080' },
 }
 
-async function startViteDevServer(cwd) {
+/** 计算 Vite Dev Server 的 server.fs.allow 列表：包含 cwd、realpath(cwd) 及符号链接的 node_modules 真实路径。 */
+export function resolveViteFsAllow(cwd) {
+  const dirs = new Set([path.resolve(cwd)])
+  try { dirs.add(realpathSync(cwd)) } catch {}
+  const nm = path.join(cwd, 'node_modules')
+  if (existsSync(nm)) {
+    dirs.add(nm)
+    try {
+      const realNm = realpathSync(nm)
+      dirs.add(realNm)
+      dirs.add(path.dirname(realNm))
+    } catch {}
+  }
+  return [...dirs]
+}
+
+export async function startViteDevServer(cwd) {
   const viteEntry = path.join(cwd, 'node_modules', 'vite', 'dist', 'node', 'index.js')
   if (!existsSync(viteEntry)) return null
   try {
+    // 将 Vite 依赖预打包缓存写到工作区可写的 .zhiye/vite-cache，避免只读符号链接 node_modules/.vite 报 EACCES 退回慢速全量构建
+    const cacheDir = path.join(cwd, '.zhiye', 'vite-cache')
+    mkdirSync(cacheDir, { recursive: true })
     const { createServer } = await import(pathToFileURL(viteEntry).href)
     const server = await createServer({
       root: cwd,
       mode: 'development',
+      cacheDir,
       clearScreen: false,
       logLevel: 'silent',
       optimizeDeps: { holdUntilCrawlEnd: false },
-      server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, fs: { allow: [cwd] } },
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        strictPort: false,
+        hmr: false,
+        fs: { allow: resolveViteFsAllow(cwd) },
+      },
     })
     await server.listen()
     const addr = server.httpServer?.address()
     if (!addr || typeof addr !== 'object') { await server.close().catch(() => {}); return null }
-    return { port: addr.port, close: () => server.close().catch(() => {}) }
+    return { port: addr.port, origin: `http://127.0.0.1:${addr.port}`, close: () => server.close().catch(() => {}) }
   } catch {
     return null
   }

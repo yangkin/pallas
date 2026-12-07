@@ -403,6 +403,106 @@ function dropRedirects(words) {
   return out
 }
 
+const SOURCE_REWRITE_EXT_RE = /\.(?:tsx|ts|jsx|js|mjs|cjs|vue|css|scss|html)$/i
+const PY_WRITE_RE = /\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+][^'"]*['"]|\.(?:write_text|write_bytes|unlink|rmdir|rename|replace)\s*\(|\b(?:os\.(?:remove|unlink|rename|replace|chmod)|shutil\.(?:copy|copy2|copyfile|copytree|move|rmtree))\s*\(/i
+const NODE_WRITE_RE = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|copyFileSync|copyFile|cpSync|cp|renameSync|rename|rmSync|rm|unlinkSync|unlink|truncateSync|truncate|createWriteStream)\s*\(/
+const INLINE_PROTECTED_PATH_RE = /(?:^|['"`/\\(\s])(?:\.git|\.zhiye|\.pi|node_modules)[/\\]|['"`](?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|\.env(?:\.[A-Za-z0-9_-]+)?)['"`]/i
+
+function extractHeredocBodies(command) {
+  const bodies = []
+  const lines = String(command || '').split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const m = /<<(-?)\s*(['"]?)([A-Za-z0-9_]+)\2/.exec(lines[i])
+    if (!m) continue
+    const stripTabs = m[1] === '-'
+    const delim = m[3]
+    const chunk = []
+    for (i = i + 1; i < lines.length; i++) {
+      const cmp = stripTabs ? lines[i].replace(/^\t+/, '') : lines[i]
+      if (cmp === delim) break
+      chunk.push(lines[i])
+    }
+    if (chunk.length) bodies.push(chunk.join('\n'))
+  }
+  return bodies.join('\n')
+}
+
+function checkInlineScriptWrites(cwd, name, args, rawCommand, opts = {}) {
+  const isPython = /^python(3(\.\d+)?)?$/.test(name)
+  const isNode = name === 'node'
+  if (!isPython && !isNode) return null
+
+  const chunks = []
+  if (isPython) {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '-c' && args[i + 1]) chunks.push(args[i + 1])
+      else if (args[i].startsWith('-c') && args[i].length > 2) chunks.push(args[i].slice(2))
+    }
+    if (args.includes('-') || /<<-?\s*['"]?[A-Za-z0-9_]+['"]?/.test(rawCommand)) {
+      const hd = extractHeredocBodies(rawCommand)
+      if (hd) chunks.push(hd)
+    }
+  } else {
+    for (let i = 0; i < args.length; i++) {
+      if ((args[i] === '-e' || args[i] === '--eval' || args[i] === '-p' || args[i] === '--print') && args[i + 1]) {
+        chunks.push(args[i + 1])
+      } else if (args[i].startsWith('--eval=')) {
+        chunks.push(args[i].slice('--eval='.length))
+      }
+    }
+    if (/<<-?\s*['"]?[A-Za-z0-9_]+['"]?/.test(rawCommand)) {
+      const hd = extractHeredocBodies(rawCommand)
+      if (hd) chunks.push(hd)
+    }
+  }
+
+  const script = chunks.join('\n').trim()
+  if (!script) return null
+  const hasWrite = isPython ? PY_WRITE_RE.test(script) : NODE_WRITE_RE.test(script)
+  if (!hasWrite) return null
+
+  // 1. 拦截通过 python3 -c / node -e 写入受保护目录、锁文件、.env 或工作区外路径
+  if (INLINE_PROTECTED_PATH_RE.test(script)) {
+    return `不允许在 ${name} 内联脚本中修改受保护目录或锁/环境变量文件（.git / node_modules / .zhiye / .pi / lockfile / .env）`
+  }
+
+  const literals = [...script.matchAll(/(['"`])([^'"`\r\n]{1,260})\1/g)].map((m) => m[2].trim())
+  let sourceRewriteTarget = null
+  for (const lit of literals) {
+    if (!lit || /[\s;{}()=<>]/.test(lit)) continue
+    const looksLikePath = lit.includes('/') || lit.includes('\\') || lit.startsWith('.') || lit.startsWith('~') || /\.[A-Za-z0-9]{1,8}$/.test(lit)
+    if (!looksLikePath) continue
+    const norm = lit.replace(/\\/g, '/')
+    const segs = norm.split('/')
+    const base = segs[segs.length - 1] || ''
+    const isSensitiveTarget = segs.some((s) => PROTECTED_DIRS.includes(s))
+      || LOCK_FILES.has(base)
+      || /^\.env/i.test(base)
+      || norm.startsWith('..')
+      || norm.startsWith('/')
+      || norm.startsWith('~')
+      || ((opts.projectKind === 'template' || opts.projectKind === 'vue') && ['package.json', 'vite.config.ts', 'tsconfig.json'].includes(norm))
+    if (isSensitiveTarget) {
+      const reason = checkWritePath(cwd, lit, opts)
+      if (reason) return `不允许在 ${name} 内联脚本中修改受保护或越界文件：${lit}（${reason}）`
+    }
+    if (
+      opts.projectKind !== 'script'
+      && SOURCE_REWRITE_EXT_RE.test(norm)
+      && !/^(?:tmp|temp|tests?|__tests__|examples)\//.test(norm)
+      && (norm.startsWith('src/') || norm === 'index.html' || script.length >= 260)
+    ) {
+      sourceRewriteTarget = sourceRewriteTarget || norm
+    }
+  }
+
+  // 2. 阻止用内联 python3/node 脚本改写业务源码文件，引导使用 edit / multi_edit / write
+  if (sourceRewriteTarget) {
+    return `请使用 edit / multi_edit / write 工具修改源码文件（${sourceRewriteTarget}），不要用 ${name} 内联脚本重写源文件（multi_edit 支持缩进宽松匹配与原子多处替换）`
+  }
+  return null
+}
+
 /** 检查一条 bash 命令，返回原因或 null。 */
 export function checkBash(cwd, command, opts = {}) {
   if (typeof command !== 'string' || !command.trim()) return '命令为空'
@@ -474,6 +574,8 @@ export function checkBash(cwd, command, opts = {}) {
     if (name === 'node' && args.some((a) => /(^|\/)(vite|server|serve)(\.m?js)?$/.test(a)) && !args.includes('build')) return '不允许启动长期运行的服务'
     if ((name === 'python' || name === 'python3') && args.includes('http.server')) return '不允许启动长期运行的服务：http.server'
     if (/^python(3(\.\d+)?)?$/.test(name) && args[0] === '-m' && ['pip', 'venv', 'ensurepip', 'virtualenv'].includes(args[1])) return `不允许安装依赖：python -m ${args[1]}`
+    const rInline = checkInlineScriptWrites(cwd, name, args, command, opts)
+    if (rInline) return rInline
     if (name === 'rm' || name === 'rmdir' || name === 'unlink' || name === 'shred') {
       const rr = checkRm(cwd, args)
       if (rr) return rr

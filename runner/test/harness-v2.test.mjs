@@ -229,6 +229,7 @@ test('browser_test interacts with a real local HTML page in headless Chrome when
 </body></html>`)
     const res = await runBrowserTest(dir, {
       device: 'desktop',
+      captureFinal: true,
       steps: [
         { action: 'fill', selector: '#title', value: 'T2曝光机异常排查' },
         { action: 'click', text: '新增工单' },

@@ -11,7 +11,7 @@ import {
 import { createGuardExtension } from './guard.mjs'
 import { CLOUD_USAGE, systemPrompt } from './prompts.mjs'
 import { createConfirmExtension, createScreenshotExtension, createTodoExtension, snapshotBefore, stepDetail, toolSummary, ThinkingStream } from './steps.mjs'
-import { createMultiEditExtension, createSearchExtension, createServiceInspectExtension, createVerifyExtension } from './tools.mjs'
+import { createLineNumberedReadTool, createMultiEditExtension, createSearchExtension, createServiceInspectExtension, createVerifyExtension } from './tools.mjs'
 import { createBrowserTestExtension } from './browser-test.mjs'
 import { createEndpointTestExtension } from './endpoint-test.mjs'
 import { createCodeIntelExtension, hasSourceInspectSnapshot } from './code-intel.mjs'
@@ -47,7 +47,7 @@ export function selectToolsForSession({ projectKind = 'template', agentDir = '',
   const hasBitable = !isSkill && Boolean(agentDir) && hasBitableConnectors(agentDir)
   const hasSources = !isSkill && Boolean(agentDir) && hasSourceInspectSnapshot(agentDir)
   const enableTypecheck = !isSkill
-  const enableSymbols = !isSkill && !isScript && !isStatic
+  const enableSymbols = !isSkill && !isScript
   const withBrowser = ['template', 'vue', 'static', 'vite', 'service'].includes(projectKind)
   const withShot = ['template', 'vue', 'static', 'vite', 'service'].includes(projectKind)
   // 网络隔离的离线沙箱（ZHIYE_ALLOW_NET=0）默认不暴露 install_package，避免反复 90s 超时卡死
@@ -81,7 +81,73 @@ export function computeToolOk(isError, detail, result) {
   return true
 }
 
-const THINKING = { off: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'max', max: 'max' }
+export const THINKING = {
+  off: 'off',
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'high',
+  max: 'high',
+}
+
+/** 计算生效思考档位：保留 medium 不再错误拉高到 high；MODIFY 精确修改在 medium 下使用 low 以提速。 */
+export function resolveThinkingLevel(requested, { isModify = false } = {}) {
+  const key = String(requested || '').trim().toLowerCase()
+  const mapped = THINKING[key] || 'low'
+  if (isModify && key === 'medium') return 'low'
+  return mapped
+}
+
+export const PRUNED_IMAGE_PLACEHOLDER = '[早期截图已省略以节省上下文]'
+
+function isImageContentPart(part) {
+  return Boolean(part && typeof part === 'object' && (part.type === 'image' || part.type === 'image_url'))
+}
+
+/**
+ * 裁剪对话上下文中的早期 base64 截图：
+ * - 仅保留最近 keepLatest 条非用户消息（toolResult / tool / assistant）里的图片块；
+ * - 更早的图片块替换为紧凑文本占位 `[早期截图已省略以节省上下文]`；
+ * - 用户上传的图片（role === 'user'）保持原样不被删除。
+ * 纯函数，不修改入参数组及消息对象。
+ */
+export function pruneOldImages(messages, keepLatest = 2) {
+  if (!Array.isArray(messages) || messages.length === 0) return messages
+  const keep = Math.max(0, Number.isFinite(Number(keepLatest)) ? Math.floor(Number(keepLatest)) : 2)
+  const candidateIndices = []
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    if (!msg || msg.role === 'user' || !Array.isArray(msg.content)) continue
+    if (msg.content.some(isImageContentPart)) candidateIndices.push(i)
+  }
+  if (candidateIndices.length <= keep) return messages
+  const keepSet = new Set(keep > 0 ? candidateIndices.slice(-keep) : [])
+  let changed = false
+  const out = messages.map((msg, idx) => {
+    if (keepSet.has(idx) || !msg || msg.role === 'user' || !Array.isArray(msg.content)) return msg
+    if (!msg.content.some(isImageContentPart)) return msg
+    changed = true
+    const nextContent = msg.content.map((part) => (
+      isImageContentPart(part)
+        ? { type: 'text', text: PRUNED_IMAGE_PLACEHOLDER }
+        : part
+    ))
+    return { ...msg, content: nextContent }
+  })
+  return changed ? out : messages
+}
+
+/** Pi 内联扩展：每次请求模型前通过 context 事件剥离早期工具截图，避免上下文被旧 base64 图片撑爆。 */
+export function createContextPruneExtension({ keepLatest = 2 } = {}) {
+  return (pi) => {
+    pi.on('context', (event) => {
+      const pruned = pruneOldImages(event.messages, keepLatest)
+      if (pruned !== event.messages) return { messages: pruned }
+      return undefined
+    })
+  }
+}
 
 /**
  * 写 agentDir/models.json：把 provider 的 baseUrl 改为网关地址（保留已有内容）。
@@ -148,6 +214,7 @@ export class Agent {
     const provider = cmd.model?.provider || 'kimi-coding'
     const modelId = cmd.model?.id || 'kimi-for-coding'
     this.projectKind = cmd.projectKind || 'template'
+    this.isModify = Boolean(cmd.isModify)
     this.maxTurns = Number(cmd.maxTurns) > 0 ? Number(cmd.maxTurns) : 60
     this.cwd = cwd
     this.thinking = new ThinkingStream({ cwd, emit: emitEvent })
@@ -196,6 +263,7 @@ export class Agent {
     const needCodeIntel = enableTypecheck || enableSymbols || hasSources
     const extensionFactories = [
       { name: 'zhiye-guard', factory: createGuardExtension({ cwd, projectKind: this.projectKind, agentDir, log }) },
+      { name: 'zhiye-context-prune', factory: createContextPruneExtension({ keepLatest: 2 }) },
       { name: 'zhiye-todo', factory: createTodoExtension({ cwd, onTodo: (items) => this.onTodo(items) }) },
       { name: 'zhiye-confirm', factory: createConfirmExtension({ emit: emitEvent, waiters: this.confirmWaiters, projectKind: this.projectKind, onAccepted: () => '云服务用法：\n' + CLOUD_USAGE }) },
       { name: 'zhiye-search', factory: createSearchExtension({ cwd }) },
@@ -234,7 +302,7 @@ export class Agent {
       noThemes: true,
       noContextFiles: true,
       disabledBuiltinExtensions: ['mcp'],
-      systemPrompt: systemPrompt(this.projectKind, cmd.cloudEnabled),
+      systemPrompt: systemPrompt(this.projectKind, cmd.cloudEnabled, this.isModify),
       extensionFactories,
       // 只保留织页自己的内联扩展，防止任何发现机制带进别的扩展
       extensionsOverride: (base) => ({ ...base, extensions: base.extensions.filter((e) => allowedExtPaths.has(e.path)) }),
@@ -260,10 +328,10 @@ export class Agent {
       cwd,
       agentDir,
       model,
-      thinkingLevel: THINKING[cmd.thinking] || 'low',
+      thinkingLevel: resolveThinkingLevel(cmd.thinking, { isModify: this.isModify }),
       modelRuntime,
       resourceLoader,
-      customTools: [createBoundedBashTool(cwd, { env })],
+      customTools: [createBoundedBashTool(cwd, { env }), createLineNumberedReadTool(cwd)],
       tools: activeTools,
       sessionManager,
       settingsManager,
@@ -302,7 +370,15 @@ export class Agent {
         this.thinking.end() // 中途出错或被停止时也收尾
         break
       case 'tool_execution_start': {
-        if (e.toolName === 'verify_app' || e.toolName === 'screenshot') this.livePreview?.cancel()
+        if (
+          e.toolName === 'verify_app'
+          || e.toolName === 'screenshot'
+          || e.toolName === 'browser_test'
+          || e.toolName === 'typecheck_diagnostics'
+          || e.toolName === 'bash'
+        ) {
+          this.livePreview?.cancel()
+        }
         let snap = null
         try { snap = snapshotBefore(this.cwd, e.toolName, e.args) } catch (err) { log('snapshot failed', err) }
         this.toolState.set(e.toolCallId, { args: e.args || {}, snap })

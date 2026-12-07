@@ -199,12 +199,21 @@ const SERVICE = `
   4. **企业连接器免密直连**：平台在预览与线上运行态自动注入 \`ZHIYE_CONNECTOR_API\`、\`ZHIYE_CONNECTOR_TOKEN\` 与默认 \`ZHIYE_FEISHU_BOT_ID\`（查看 \`.zhiye/connectors.json\` 获取连接器 ID），后端带 \`Authorization: Bearer \${ZHIYE_CONNECTOR_TOKEN}\` 调用 \`/feishu/send-card\`、\`/bitable/list|create|update\`、\`/org/employees\` 即可，无需硬编码飞书密钥。**飞书群自定义机器人（\`feishu_bot\`）已直接绑定到目标飞书群，发卡片只需 \`connectorId\`（可选）+\`title\`+\`content\`，严禁索要 \`FEISHU_GROUP_ID\` / \`groupId\` / \`chat_id\` 或显示「未配置目标群」阻塞发送**（注：离线构建沙箱的 \`test_endpoint\` 无连接器地址，运行态部署会自动注入）；
   5. 平台网关透传华星 SSO 请求头（\`X-Zhiye-User-Id/Login/Name/Admin\`）；排查线上或预发运行日志时可调用 \`service_runtime_inspect\`；验证前端页面视觉与交互时可直接调用 \`screenshot\` 或 \`browser_test\`。`
 
-export function systemPrompt(projectKind, cloudEnabled = false) {
-  if (projectKind === 'skill') return SKILL
-  if (projectKind === 'service') return COMMON + '\n' + SERVICE
+export const MODIFY_DISCIPLINE = `
+## MODIFY 精确修改纪律（当前为已有项目增量修改）
+- **最小外科式改动（Minimal Surgical Diff）**：只修改用户需求直接涉及的文件与逻辑；**严禁**顺手重构、重命名、换肤、调整全局主题配色或重新设计无关的页面、组件与 CSS。
+- **严禁污染业务 UI**：除非用户明确要求，绝不要在业务界面中注入调试面板、诊断 JSON 展示、测试按钮或虚假的 fallback / mock 横幅提示。
+- **诚实区分静态/模拟校验与真实运行态**：单元测试、mock 数据或离线 \`browser_test\`（含内存模拟桩）只能证明前端静态逻辑与本地交互，**绝不要**声称它们已证明线上真实 AI、云数据库、外部数据源或飞书接口行为；在总结中务必如实区分本地校验与真实运行态。
+- **优先使用专用读取与定点编辑工具**：先用 \`read\`（已带行号）、\`grep_files\`（支持 \`context_lines\` 上下文）定位目标行，再用 \`edit\` / \`multi_edit\` 做精确增量修改，**严禁用 \`bash\` 执行 \`python3 -c\` / \`node -e\` 内联脚本整文件重写源码**。
+- **克制且聚焦的浏览器验证**：完成修改后再做 1～2 次聚焦的 \`browser_test\` 或 \`screenshot\` 检查，避免碎片化循环反复截图或盲目重跑消耗额度。`
+
+export function systemPrompt(projectKind, cloudEnabled = false, isModify = false) {
+  const modifyBlock = isModify ? '\n' + MODIFY_DISCIPLINE : ''
+  if (projectKind === 'skill') return SKILL + modifyBlock
+  if (projectKind === 'service') return COMMON + '\n' + SERVICE + modifyBlock
   const extra = projectKind === 'static' ? STATIC : projectKind === 'vite' ? VITE : projectKind === 'vue' ? VUE : projectKind === 'script' ? SCRIPT : TEMPLATE
   // 启用云服务的应用：把云能力与建表约定告诉 agent，否则它只会写死示例数据
   // 脚本项目没有页面：不带云服务、应用内 AI 和截图自查的说明
-  if (projectKind === 'script') return COMMON + '\n' + extra
-  return COMMON + '\n' + extra + '\n' + (cloudEnabled ? CLOUD : CLOUD_OFF) + '\n' + APP_AI + '\n' + SCREENSHOT
+  if (projectKind === 'script') return COMMON + '\n' + extra + modifyBlock
+  return COMMON + '\n' + extra + '\n' + (cloudEnabled ? CLOUD : CLOUD_OFF) + '\n' + APP_AI + '\n' + SCREENSHOT + modifyBlock
 }

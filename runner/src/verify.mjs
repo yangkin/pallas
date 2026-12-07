@@ -6,6 +6,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parse as babelParse } from '@babel/parser'
 import { run, emitLog, flushLogs, summarize, log, RunnerError } from './util.mjs'
 import { smokeTest } from './smoke.mjs'
 import { checkSkillMd, checkReferences, checkScripts, checkSecurityAndCleanliness } from './skill.mjs'
@@ -173,11 +174,156 @@ function copyTree(src, dst, { skip = () => false } = {}) {
   }
 }
 
+const JUNK_BASENAME_RE = /^(?:debug-seed\.html|debug[-_][^/]*\.(?:html?|m?js|cjs|json)|\.DS_Store|Thumbs\.db)$/i
+const JUNK_EXT_RE = /\.(?:bak|tmp|orig|swp|swo)$/i
+const JUNK_MOCK_TEST_RE = /(?:^|\/)(?:tests?|__tests__)\/.*\.mock\.test\.[cm]?[jt]sx?$|\.mock\.test\.[cm]?[jt]sx?$/i
+const SILENT_OS_JUNK_RE = /^(?:\.DS_Store|Thumbs\.db)$/i
+
+/** 判断相对路径是否属于应从 dist-publish 排除的临时/调试/mock 残留文件。 */
+export function isJunkPublishPath(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!norm) return false
+  const base = norm.split('/').pop() || ''
+  return JUNK_BASENAME_RE.test(base)
+    || JUNK_EXT_RE.test(base)
+    || base.endsWith('~')
+    || JUNK_MOCK_TEST_RE.test(norm)
+}
+
+/** 扫描工作区残留的调试/临时/mock 垃圾文件（排除系统隐藏文件 .DS_Store / Thumbs.db 以免 macOS 误报）。 */
+export function findStrayJunkFiles(cwd) {
+  const found = []
+  const skipDirs = new Set(['.git', '.zhiye', '.pi', 'node_modules', 'dist', 'build', 'target'])
+  const walk = (dir, sub = '') => {
+    let names = []
+    try { names = readdirSync(dir) } catch { return }
+    for (const name of names) {
+      if (skipDirs.has(name)) continue
+      const abs = path.join(dir, name)
+      const rel = sub ? `${sub}/${name}` : name
+      let st
+      try { st = lstatSync(abs) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) {
+        walk(abs, rel)
+      } else if (st.isFile()) {
+        if (isJunkPublishPath(rel) && !SILENT_OS_JUNK_RE.test(name)) found.push(rel)
+      }
+    }
+  }
+  walk(cwd)
+  found.sort()
+  return found
+}
+
+/** 从发布产物目录中剔除任何被带入的临时/调试/mock 垃圾文件，返回已清理的相对路径列表。 */
+export function cleanPublishJunk(publishAbs) {
+  const removed = []
+  if (!existsSync(publishAbs)) return removed
+  const walk = (dir, sub = '') => {
+    let names = []
+    try { names = readdirSync(dir) } catch { return }
+    for (const name of names) {
+      const abs = path.join(dir, name)
+      const rel = sub ? `${sub}/${name}` : name
+      let st
+      try { st = lstatSync(abs) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) {
+        walk(abs, rel)
+      } else if (st.isFile() && isJunkPublishPath(rel)) {
+        try { rmSync(abs, { force: true }); removed.push(rel) } catch {}
+      }
+    }
+  }
+  walk(publishAbs)
+  return removed
+}
+
 const skipProject = (rel) => {
   const norm = rel.split(path.sep).join('/')
   const first = norm.split('/')[0]
   return first === '.git' || first === '.zhiye' || first === 'node_modules' || norm === 'docs/PROJECT_NOTES.md'
     || norm.split('/').includes('node_modules') || norm.split('/').includes('.git')
+    || isJunkPublishPath(norm)
+}
+
+const STATIC_SCRIPT_TAG_RE = /<script(\b[^>]*)>([\s\S]*?)<\/script>/gi
+const STATIC_JS_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript', 'module'])
+
+function parseStaticJs(src, sourceType = 'unambiguous') {
+  try {
+    babelParse(String(src || ''), {
+      sourceType,
+      errorRecovery: false,
+      allowReturnOutsideFunction: false,
+      allowAwaitOutsideFunction: sourceType === 'module',
+      plugins: ['topLevelAwait', 'importAttributes'],
+    })
+    return { ok: true }
+  } catch (e) {
+    return {
+      ok: false,
+      line: e?.loc?.line || 1,
+      col: (e?.loc?.column ?? 0) + 1,
+      message: String(e?.message || 'JavaScript 语法错误'),
+    }
+  }
+}
+
+/** 校验纯静态项目中的独立 JS 文件（兼容 ESM）与 HTML 内联 <script> 代码块语法。 */
+export function checkStaticJsSyntax(cwd) {
+  const errors = []
+  let checkedJs = 0
+  let checkedInline = 0
+  const walk = (dir, sub = '') => {
+    let names = []
+    try { names = readdirSync(dir).sort() } catch { return }
+    for (const name of names) {
+      const rel = sub ? `${sub}/${name}` : name
+      if (skipProject(rel)) continue
+      const abs = path.join(dir, name)
+      let st
+      try { st = lstatSync(abs) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) {
+        if (['.pi', 'dist', 'build', 'assets'].includes(name)) continue
+        walk(abs, rel)
+      } else if (st.isFile() && st.size <= 512 * 1024) {
+        if (/\.(?:m?js|cjs)$/i.test(name)) {
+          checkedJs++
+          const src = readFileSync(abs, 'utf8')
+          const sourceType = name.endsWith('.mjs') ? 'module' : name.endsWith('.cjs') ? 'script' : 'unambiguous'
+          const r = parseStaticJs(src, sourceType)
+          if (!r.ok) errors.push(`${rel}:${r.line}:${r.col} ${r.message}`)
+        } else if (/\.html?$/i.test(name)) {
+          const html = readFileSync(abs, 'utf8')
+          const masked = html.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '))
+          for (const m of masked.matchAll(STATIC_SCRIPT_TAG_RE)) {
+            const attrs = m[1] || ''
+            const body = m[2] || ''
+            if (/\bsrc\s*=/i.test(attrs) || !body.trim()) continue
+            const tm = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+            const sType = (tm ? (tm[1] ?? tm[2] ?? tm[3] ?? '') : '').trim().toLowerCase()
+            if (!STATIC_JS_TYPES.has(sType)) continue
+            checkedInline++
+            const bodyStart = m.index + m[0].indexOf('>') + 1
+            const lineOffset = masked.slice(0, bodyStart).split('\n').length - 1
+            const r = parseStaticJs(body, sType === 'module' ? 'module' : 'unambiguous')
+            if (!r.ok) errors.push(`${rel}:${r.line + lineOffset}:${r.col} <script> ${r.message}`)
+          }
+        }
+      }
+    }
+  }
+  walk(cwd)
+  if (errors.length) {
+    return { ok: false, detail: `静态页面 JS 语法检查未通过：\n${errors.slice(0, 20).join('\n')}` }
+  }
+  return {
+    ok: true,
+    detail: checkedJs || checkedInline ? `已检查 ${checkedJs} 个 JS 文件与 ${checkedInline} 段内联脚本` : '',
+  }
 }
 
 function listHtml(dir, sub = '') {
@@ -208,22 +354,65 @@ export function templateLint(cwd) {
   return problems
 }
 
-async function verifyTemplate(cwd, env) {
+async function verifyTemplate(cwd, env, { skipPublishBuild = false, publishOnly = false } = {}) {
   const checks = []
+  const notes = []
   const plugin = locPluginPath(env)
+  const stray = findStrayJunkFiles(cwd)
+  if (stray.length) {
+    notes.push(`检测到工作区残留临时/调试文件（已从发布产物排除，建议清理）：${stray.slice(0, 8).join('、')}`)
+  }
+
+  // publishOnly 快路径：前置自检已通过且 dist-preview 已存在时，只构建 dist-publish
+  if (publishOnly && existsSync(path.join(cwd, PREVIEW_DIR, 'index.html'))) {
+    checks.push(
+      { name: '类型检查', ok: true, skipped: true, detail: '已复用自检阶段结果' },
+      { name: '构建预览版', ok: true, skipped: true, detail: '已复用已有 dist-preview 产物' },
+    )
+    const publish = await step('构建发布版', async () => {
+      const r = await viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: '' }), { outDir: PUBLISH_DIR })
+      if (r.ok) cleanPublishJunk(path.join(cwd, PUBLISH_DIR))
+      return r
+    })
+    checks.push(publish, { name: '冒烟测试', ok: true, skipped: true, detail: '已复用自检阶段冒烟结果' })
+    return { checks, editable: true, notes }
+  }
+
   const tscBin = path.join(cwd, 'node_modules', 'typescript', 'bin', 'tsc')
-  checks.push(await step('类型检查', async () => {
+  const tc = await step('类型检查', async () => {
     if (!existsSync(tscBin)) return { ok: false, detail: '找不到 typescript（node_modules 不完整）' }
     const r = await run(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], { cwd, env: buildEnv(env), timeoutMs: 120_000 })
     if (r.timedOut) return { ok: false, detail: '类型检查超时' }
     if (r.code !== 0) return { ok: false, detail: tscSummary(r.out) || `tsc 退出码 ${r.code}` }
     const problems = templateLint(cwd)
     return problems.length ? { ok: false, detail: problems.join('\n') } : { ok: true, detail: '' }
-  }))
-  const [preview, publish] = await Promise.all([
-    step('构建预览版', () => viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: plugin }), { mode: 'preview', outDir: PREVIEW_DIR, minify: false })),
-    step('构建发布版', () => viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: '' }), { outDir: PUBLISH_DIR })),
-  ])
+  })
+  checks.push(tc)
+  // 类型检查失败立即短路，不再浪费时间运行双份 Vite 构建与 Chrome 冒烟
+  if (!tc.ok) {
+    checks.push(
+      { name: '构建预览版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '构建发布版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED },
+    )
+    return { checks, editable: true, notes }
+  }
+
+  let preview
+  let publish
+  if (skipPublishBuild) {
+    preview = await step('构建预览版', () => viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: plugin }), { mode: 'preview', outDir: PREVIEW_DIR, minify: false }))
+    publish = { name: '构建发布版', ok: true, skipped: true, detail: '中间自检已跳过发布版打包（最终交付时自动构建）' }
+  } else {
+    ;[preview, publish] = await Promise.all([
+      step('构建预览版', () => viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: plugin }), { mode: 'preview', outDir: PREVIEW_DIR, minify: false })),
+      step('构建发布版', async () => {
+        const r = await viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: '' }), { outDir: PUBLISH_DIR })
+        if (r.ok) cleanPublishJunk(path.join(cwd, PUBLISH_DIR))
+        return r
+      }),
+    ])
+  }
   if (preview.ok) {
     // 防御：确认预览版确实带了 data-loc 和编辑桥
     const html = readFileSync(path.join(cwd, PREVIEW_DIR, 'index.html'), 'utf8')
@@ -233,7 +422,7 @@ async function verifyTemplate(cwd, env) {
   checks.push(preview.ok && publish.ok
     ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), { requireRoot: true, captureShot: true, chromePath: env.ZHIYE_CHROME_PATH }))
     : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
-  return { checks, editable: true }
+  return { checks, editable: true, notes }
 }
 
 export function vueLint(cwd) {
@@ -255,40 +444,110 @@ export function vueLint(cwd) {
 }
 
 /** Vue 模板：vue-tsc 类型检查 → 构建（预览版与发布版相同，不注入可视化编辑桥）→ 冒烟测试 */
-async function verifyVue(cwd, env) {
+async function verifyVue(cwd, env, { skipPublishBuild = false, publishOnly = false } = {}) {
   const checks = []
+  const notes = []
+  const stray = findStrayJunkFiles(cwd)
+  if (stray.length) {
+    notes.push(`检测到工作区残留临时/调试文件（已从发布产物排除，建议清理）：${stray.slice(0, 8).join('、')}`)
+  }
+
+  if (publishOnly && existsSync(path.join(cwd, PREVIEW_DIR, 'index.html'))) {
+    checks.push(
+      { name: '类型检查', ok: true, skipped: true, detail: '已复用自检阶段结果' },
+      { name: '构建预览版', ok: true, skipped: true, detail: '已复用已有 dist-preview 产物' },
+    )
+    const publish = await step('构建发布版', async () => {
+      const dst = cleanDir(cwd, PUBLISH_DIR)
+      cpSync(path.join(cwd, PREVIEW_DIR), dst, { recursive: true })
+      cleanPublishJunk(dst)
+      return { ok: true, detail: '' }
+    })
+    checks.push(publish, { name: '冒烟测试', ok: true, skipped: true, detail: '已复用自检阶段冒烟结果' })
+    return { checks, editable: false, notes }
+  }
+
   const vueTsc = path.join(cwd, 'node_modules', 'vue-tsc', 'bin', 'vue-tsc.js')
-  checks.push(await step('类型检查', async () => {
+  const tc = await step('类型检查', async () => {
     if (!existsSync(vueTsc)) return { ok: false, detail: '找不到 vue-tsc（node_modules 不完整）' }
     const r = await run(process.execPath, [vueTsc, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], { cwd, env: buildEnv(env), timeoutMs: 180_000 })
     if (r.timedOut) return { ok: false, detail: '类型检查超时' }
     if (r.code !== 0) return { ok: false, detail: tscSummary(r.out) || `vue-tsc 退出码 ${r.code}` }
     const problems = vueLint(cwd)
     return problems.length ? { ok: false, detail: problems.join('\n') } : { ok: true, detail: '' }
-  }))
+  })
+  checks.push(tc)
+  if (!tc.ok) {
+    checks.push(
+      { name: '构建预览版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '构建发布版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED },
+    )
+    return { checks, editable: false, notes }
+  }
+
   const preview = await step('构建预览版', () => viteBuild(cwd, buildEnv(env, { ZHIYE_LOC_PLUGIN: '' }), { mode: 'preview', outDir: PREVIEW_DIR }))
   checks.push(preview)
-  const publish = preview.ok
-    ? await step('构建发布版', async () => {
-      cleanDir(cwd, PUBLISH_DIR)
-      cpSync(path.join(cwd, PREVIEW_DIR), path.join(cwd, PUBLISH_DIR), { recursive: true })
-      return { ok: true, detail: '' }
-    })
-    : { name: '构建发布版', ok: false, skipped: true, detail: SKIPPED }
+  const publish = skipPublishBuild
+    ? { name: '构建发布版', ok: true, skipped: true, detail: '中间自检已跳过发布版打包（最终交付时自动构建）' }
+    : preview.ok
+      ? await step('构建发布版', async () => {
+        const dst = cleanDir(cwd, PUBLISH_DIR)
+        cpSync(path.join(cwd, PREVIEW_DIR), dst, { recursive: true })
+        cleanPublishJunk(dst)
+        return { ok: true, detail: '' }
+      })
+      : { name: '构建发布版', ok: false, skipped: true, detail: SKIPPED }
   checks.push(publish)
   checks.push(preview.ok && publish.ok
     ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), { requireRoot: true, captureShot: true, chromePath: env.ZHIYE_CHROME_PATH }))
     : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
-  return { checks, editable: false }
+  return { checks, editable: false, notes }
 }
 
-async function verifyStatic(cwd, env) {
+async function verifyStatic(cwd, env, { skipPublishBuild = false, publishOnly = false } = {}) {
   const checks = []
+  const notes = []
+  const stray = findStrayJunkFiles(cwd)
+  if (stray.length) {
+    notes.push(`检测到工作区残留临时/调试文件（已从发布产物排除，建议清理）：${stray.slice(0, 8).join('、')}`)
+  }
+
+  if (publishOnly && existsSync(path.join(cwd, PREVIEW_DIR, 'index.html'))) {
+    checks.push(
+      { name: '入口检查', ok: true, skipped: true, detail: '已复用自检阶段结果' },
+      { name: '脚本语法检查', ok: true, skipped: true, detail: '已复用自检阶段结果' },
+      { name: '生成预览版', ok: true, skipped: true, detail: '已复用已有 dist-preview 产物' },
+    )
+    const publish = await step('生成发布版', async () => {
+      const dst = cleanDir(cwd, PUBLISH_DIR)
+      copyTree(cwd, dst, { skip: skipProject })
+      return { ok: true, detail: stray.length ? `已排除残留文件：${stray.slice(0, 8).join('、')}` : '' }
+    })
+    checks.push(publish, { name: '冒烟测试', ok: true, skipped: true, detail: '已复用自检阶段冒烟结果' })
+    return { checks, editable: true, notes }
+  }
+
   const entry = await step('入口检查', async () => (existsSync(path.join(cwd, 'index.html')) ? { ok: true, detail: '' } : { ok: false, detail: '项目根目录没有 index.html' }))
   checks.push(entry)
   if (!entry.ok) {
-    checks.push({ name: '生成预览版', ok: false, skipped: true, detail: SKIPPED }, { name: '生成发布版', ok: false, skipped: true, detail: SKIPPED }, { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
-    return { checks, editable: true }
+    checks.push(
+      { name: '脚本语法检查', ok: false, skipped: true, detail: SKIPPED },
+      { name: '生成预览版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '生成发布版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED },
+    )
+    return { checks, editable: true, notes }
+  }
+  const jsCheck = await step('脚本语法检查', async () => checkStaticJsSyntax(cwd))
+  checks.push(jsCheck)
+  if (!jsCheck.ok) {
+    checks.push(
+      { name: '生成预览版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '生成发布版', ok: false, skipped: true, detail: SKIPPED },
+      { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED },
+    )
+    return { checks, editable: true, notes }
   }
   const preview = await step('生成预览版', async () => {
     const dst = cleanDir(cwd, PREVIEW_DIR)
@@ -302,14 +561,24 @@ async function verifyStatic(cwd, env) {
     return failed.length ? { ok: false, detail: `HTML 处理失败：\n${failed.join('\n')}` } : { ok: true, detail: '' }
   })
   checks.push(preview)
-  const publish = await step('生成发布版', async () => {
-    const dst = cleanDir(cwd, PUBLISH_DIR)
-    copyTree(cwd, dst, { skip: skipProject })
-    return { ok: true, detail: '' }
-  })
+  const publish = skipPublishBuild
+    ? { name: '生成发布版', ok: true, skipped: true, detail: '中间自检已跳过发布版生成（最终交付时自动生成）' }
+    : await step('生成发布版', async () => {
+      const dst = cleanDir(cwd, PUBLISH_DIR)
+      copyTree(cwd, dst, { skip: skipProject })
+      return { ok: true, detail: stray.length ? `已排除残留文件：${stray.slice(0, 8).join('、')}` : '' }
+    })
   checks.push(publish)
-  checks.push(preview.ok ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), { captureShot: true, chromePath: env.ZHIYE_CHROME_PATH })) : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
-  return { checks, editable: true }
+  checks.push(preview.ok
+    ? await step('冒烟测试', () => smokeTest(path.join(cwd, PREVIEW_DIR), {
+      requireRoot: false,
+      checkLayout: true,
+      checkRoutes: true,
+      captureShot: true,
+      chromePath: env.ZHIYE_CHROME_PATH,
+    }))
+    : { name: '冒烟测试', ok: false, skipped: true, detail: SKIPPED })
+  return { checks, editable: true, notes }
 }
 
 /** 从 vite 配置里找 outDir（找不到用 dist）。 */
@@ -369,9 +638,23 @@ export function hasLocalPostcssConfig(cwd, pkg) {
   return POSTCSS_CONFIGS.some((f) => existsSync(path.join(cwd, f)))
 }
 
-async function verifyVite(cwd, env) {
+async function verifyVite(cwd, env, { skipPublishBuild = false, publishOnly = false } = {}) {
   const checks = []
   const notes = []
+  const stray = findStrayJunkFiles(cwd)
+  if (stray.length) {
+    notes.push(`检测到工作区残留临时/调试文件（已从发布产物排除，建议清理）：${stray.slice(0, 8).join('、')}`)
+  }
+  if (publishOnly && existsSync(path.join(cwd, PREVIEW_DIR, 'index.html'))) {
+    const publish = await step('构建', async () => {
+      const dst = cleanDir(cwd, PUBLISH_DIR)
+      cpSync(path.join(cwd, PREVIEW_DIR), dst, { recursive: true })
+      cleanPublishJunk(dst)
+      return { ok: true, detail: '已复用 dist-preview 生成发布版' }
+    })
+    checks.push(publish, { name: '冒烟测试', ok: true, skipped: true, detail: '已复用自检阶段冒烟结果' })
+    return { checks, editable: false, notes }
+  }
   const vOut = viteOutDir(cwd)
   let outDir = null
   const build = await step('构建', async () => {
@@ -420,7 +703,12 @@ async function verifyVite(cwd, env) {
     if (!outDir) return { ok: false, detail: `构建完成，但没有找到新生成的 index.html（查找了 ${[...new Set([...(vite ? [vOut] : []), ...OUT_DIRS])].join('/、')}/）。如果产物在别的目录，请把 index.html 输出到 dist/\n${r.out}` }
     const html = readFileSync(path.join(cwd, outDir, 'index.html'), 'utf8')
     if (absoluteAssetRefs(html)) notes.push('构建产物用 / 开头的路径引用脚本或样式：发布后的站点正常，工作台预览里可能加载不到（把构建配置的 publicPath / base 改成 \'./\' 可以解决）')
-    for (const d of [PREVIEW_DIR, PUBLISH_DIR]) { const dst = cleanDir(cwd, d); cpSync(path.join(cwd, outDir), dst, { recursive: true }) }
+    const targetDirs = skipPublishBuild ? [PREVIEW_DIR] : [PREVIEW_DIR, PUBLISH_DIR]
+    for (const d of targetDirs) {
+      const dst = cleanDir(cwd, d)
+      cpSync(path.join(cwd, outDir), dst, { recursive: true })
+      if (d === PUBLISH_DIR) cleanPublishJunk(dst)
+    }
     const top = outDir.split(path.sep)[0]
     if (OUT_DIRS.includes(top) && !existed.has(top)) rmSync(path.join(cwd, top), { recursive: true, force: true })
     return { ok: true, detail: '' }
@@ -581,7 +869,14 @@ export async function serviceLiveSmoke(cwd, env = process.env) {
         page.on('console', (m) => { if (m.type() === 'error' && !/ERR_BLOCKED_BY_CLIENT|favicon/.test(m.text())) errors.push(`控制台错误：${m.text()}`) })
         page.on('response', (res) => {
           const u = res.url()
-          if (u.startsWith(origin) && res.status() >= 500) errors.push(`后端接口返回 HTTP ${res.status()}：${u.replace(origin, '')}`)
+          if (!u.startsWith(origin) || /\/favicon\.ico$/.test(u)) return
+          const pathname = u.slice(origin.length)
+          const status = res.status()
+          if (status >= 500) {
+            errors.push(`后端接口返回 HTTP ${status}：${pathname}`)
+          } else if (status >= 400 && (/^\/api(?:\/|\?|$)/.test(pathname) || /^\/healthz?(?:\?|$)/.test(pathname))) {
+            errors.push(`后端接口返回 HTTP ${status}：${pathname}`)
+          }
         })
         await page.goto(origin + '/', { waitUntil: 'load', timeout: 20_000 }).catch((e) => errors.push(`首页打开失败：${String(e.message).split('\n')[0]}`))
         await page.waitForTimeout(900)
@@ -685,7 +980,13 @@ async function verifyService(cwd, env) {
       }))
     }
     if (existsSync(path.join(frontSubDir, 'node_modules')) && viteBin(frontSubDir)) {
-      checks.push(await step('前端构建', () => viteBuild(frontSubDir, bEnv, { outDir: 'dist' })))
+      const prevOk = checks.every((c) => c.ok)
+      checks.push(prevOk
+        ? await step('前端构建', () => viteBuild(frontSubDir, bEnv, { outDir: 'dist' }))
+        : { name: '前端构建', ok: false, skipped: true, detail: SKIPPED })
+    }
+    if (!checks.every((c) => c.ok)) {
+      return { checks, editable: false, noDist: true }
     }
   }
 
@@ -804,16 +1105,22 @@ async function verifyService(cwd, env) {
   checks.push(await step('脚本语法', () => checkScripts(cwd, env)))
   const tscBin = path.join(cwd, 'node_modules', 'typescript', 'bin', 'tsc')
   if (existsSync(path.join(cwd, 'tsconfig.json')) && existsSync(tscBin)) {
-    checks.push(await step('类型检查', async () => {
-      const r = await run(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], { cwd, env: bEnv, timeoutMs: 120_000 })
-      if (r.timedOut) return { ok: false, detail: '类型检查超时' }
-      if (r.code !== 0) return { ok: false, detail: tscSummary(r.out) || `tsc 退出码 ${r.code}` }
-      return { ok: true, detail: '' }
-    }))
+    const prevOk = checks.every((c) => c.ok)
+    checks.push(prevOk
+      ? await step('类型检查', async () => {
+        const r = await run(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json', '--pretty', 'false'], { cwd, env: bEnv, timeoutMs: 120_000 })
+        if (r.timedOut) return { ok: false, detail: '类型检查超时' }
+        if (r.code !== 0) return { ok: false, detail: tscSummary(r.out) || `tsc 退出码 ${r.code}` }
+        return { ok: true, detail: '' }
+      })
+      : { name: '类型检查', ok: false, skipped: true, detail: SKIPPED })
   }
   const hasFrontend = existsSync(path.join(cwd, 'package.json')) && existsSync(path.join(cwd, 'node_modules')) && viteBin(cwd)
   if (hasFrontend) {
-    checks.push(await step('前端构建', () => viteBuild(cwd, bEnv, { outDir: 'dist' })))
+    const prevOk = checks.every((c) => c.ok)
+    checks.push(prevOk
+      ? await step('前端构建', () => viteBuild(cwd, bEnv, { outDir: 'dist' }))
+      : { name: '前端构建', ok: false, skipped: true, detail: SKIPPED })
   }
   const prevOk = checks.every((c) => c.ok)
   checks.push(prevOk
@@ -822,13 +1129,14 @@ async function verifyService(cwd, env) {
   return { checks, editable: false, noDist: true }
 }
 
-export async function verify(cwd, { projectKind } = {}, env = process.env) {
+export async function verify(cwd, { projectKind, skipPublishBuild = false, publishOnly = false } = {}, env = process.env) {
   const kind = projectKind || 'template'
+  const opts = { skipPublishBuild: Boolean(skipPublishBuild), publishOnly: Boolean(publishOnly) }
   let r
-  if (kind === 'template') r = await verifyTemplate(cwd, env)
-  else if (kind === 'static') r = await verifyStatic(cwd, env)
-  else if (kind === 'vite') r = await verifyVite(cwd, env)
-  else if (kind === 'vue') r = await verifyVue(cwd, env)
+  if (kind === 'template') r = await verifyTemplate(cwd, env, opts)
+  else if (kind === 'static') r = await verifyStatic(cwd, env, opts)
+  else if (kind === 'vite') r = await verifyVite(cwd, env, opts)
+  else if (kind === 'vue') r = await verifyVue(cwd, env, opts)
   else if (kind === 'script') {
     r = { checks: [
       await step('脚本文件', async () => checkHasScript(cwd)),
@@ -848,8 +1156,8 @@ export async function verify(cwd, { projectKind } = {}, env = process.env) {
     r = await verifyService(cwd, env)
   }
   else throw new RunnerError('BAD_REQUEST', `未知的项目类型：${kind}`)
-  // 非 service 项目如果也在 zhiye.yaml 中声明了自定义 verify/test 步骤，同样追加执行（不写死校验流）
-  if (kind !== 'service') {
+  // 非 service 项目如果也在 zhiye.yaml 中声明了自定义 verify/test 步骤，同样追加执行（publishOnly 快路径除外）
+  if (kind !== 'service' && !opts.publishOnly) {
     const wf = loadProjectWorkflow(cwd)
     const extraSteps = [...(wf?.test || []), ...(wf?.verify || [])]
     if (extraSteps.length) {
@@ -872,3 +1180,5 @@ export async function verify(cwd, { projectKind } = {}, env = process.env) {
   }))
   return { ok: checks.every((c) => c.ok), checks, previewDir: r.noDist ? null : PREVIEW_DIR, publishDir: r.noDist ? null : PUBLISH_DIR, editable: r.editable, ...(r.notes?.length ? { notes: r.notes } : {}) }
 }
+
+export const verifyProject = verify

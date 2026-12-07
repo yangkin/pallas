@@ -244,7 +244,7 @@ test('computeToolOk 准确识别校验/测试/装包/截图的失败状态，ste
 
   const staticSel = selectToolsForSession({ projectKind: 'static', agentDir: agentEmpty })
   assert.ok(staticSel.tools.includes('typecheck_diagnostics'))
-  assert.ok(!staticSel.tools.includes('code_symbols'))
+  assert.ok(staticSel.tools.includes('code_symbols'))
   assert.ok(!staticSel.tools.includes('mcp_list'))
   assert.ok(!staticSel.tools.includes('inspect_source'))
 

@@ -111,8 +111,17 @@ async function attachPageWatchers(page, { origin, blocked, errors, warnings, pre
 /**
  * 返回 { ok, skipped?, detail }
  * requireRoot：模板项目要求挂载节点（React 模板 #root / Vue 模板 #app）非空
+ * checkLayout：是否执行 1280px 横向溢出与 1920px 宽屏铺满巡检（static 可设为 true 而不要求 #root）
+ * checkRoutes：是否执行 #/ 哈希路由巡检（static 可设为 true 而不要求 #root）
  */
-export async function smokeTest(dir, { requireRoot = false, captureShot = false, chromePath = process.env.ZHIYE_CHROME_PATH, timeoutMs = 30000 } = {}) {
+export async function smokeTest(dir, {
+  requireRoot = false,
+  checkLayout = requireRoot,
+  checkRoutes = requireRoot,
+  captureShot = false,
+  chromePath = process.env.ZHIYE_CHROME_PATH,
+  timeoutMs = 30000,
+} = {}) {
   if (!existsSync(path.join(dir, 'index.html'))) return { ok: false, detail: '构建产物里没有 index.html' }
   if (!chromePath || !existsSync(chromePath)) {
     return skipped(`没有可用的 Chrome（ZHIYE_CHROME_PATH=${chromePath || '未设置'}）`)
@@ -149,13 +158,13 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
     }
     await page.waitForTimeout(800)
     try {
-      checkRenderState(await readRenderState(page), requireRoot, errors, '', requireRoot ? 1280 : 0)
+      checkRenderState(await readRenderState(page), requireRoot, errors, '', checkLayout ? 1280 : 0)
     } catch (e) {
       errors.push(`无法检查页面内容：${String(e.message).split('\n')[0]}`)
     }
 
     // 多页面 hash 路由巡检：不点击操作按钮，只切换侧边/导航里的 #/ 链接验证不会报错白屏
-    if (requireRoot && errors.length === 0) {
+    if (checkRoutes && errors.length === 0) {
       try {
         const hashes = await page.evaluate(() => {
           const cur = window.location.hash
@@ -194,7 +203,18 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
         for (const c of candidates) {
           if (clicked >= 3 || errors.length > 0) break
           if (SAFE_TAB_SKIP.test(c.label)) continue
-          await page.locator('[role="tab"], nav button, aside button').nth(c.idx).click({ timeout: 2000 }).catch(() => {})
+          try {
+            await page.locator('[role="tab"], nav button, aside button').nth(c.idx).click({ timeout: 2000 })
+          } catch (clickErr) {
+            const rawMsg = String(clickErr?.message || clickErr)
+            const firstLine = rawMsg.split('\n')[0]
+            if (/intercepts pointer events/i.test(rawMsg)) {
+              errors.push(`点击导航/标签「${c.label.slice(0, 16)}」被遮挡无法点击：${firstLine.slice(0, 140)}`)
+            } else {
+              warnings.push(`点击导航/标签「${c.label.slice(0, 16)}」失败：${firstLine.slice(0, 140)}`)
+            }
+            continue
+          }
           await page.waitForTimeout(150)
           checkRenderState(await readRenderState(page), requireRoot, errors, `切换「${c.label.slice(0, 16)}」后 `)
           clicked++
@@ -203,7 +223,7 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
         if (errors.length === 0) {
           const searchInput = page.locator('input[type="search"], input[placeholder*="搜索"], input[placeholder*="筛选"]').first()
           if (await searchInput.isVisible({ timeout: 300 }).catch(() => false)) {
-            await searchInput.fill('测试').catch(() => {})
+            await searchInput.fill('测试').catch((err) => { warnings.push(`搜索框输入探活失败：${String(err?.message || err).split('\n')[0].slice(0, 120)}`) })
             await page.waitForTimeout(100)
             await searchInput.fill('').catch(() => {})
             await page.waitForTimeout(100)
@@ -212,7 +232,7 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
         }
         // 安全下拉框与非破坏性弹窗按钮探活：验证筛选切换与新建弹窗打开不崩溃
         if (errors.length === 0) {
-          await probeSafeControls(page, requireRoot, errors)
+          await probeSafeControls(page, requireRoot, errors, warnings)
         }
       } catch (e) {
         errors.push(`交互切换检查失败：${String(e.message).split('\n')[0]}`)
@@ -220,7 +240,7 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
     }
 
     let screenshot = null
-    if (requireRoot && errors.length === 0) {
+    if (checkLayout && errors.length === 0) {
       try {
         // 宽屏（1920×1080）巡检 + 首屏截图：同时拦截「外层套 max-w-[1440px] mx-auto」与「侧边栏贴边但主工作区套 max-w-5xl mx-auto」两种宽屏大留白
         await page.setViewportSize({ width: 1920, height: 1080 }).catch(() => {})
@@ -287,7 +307,7 @@ export async function smokeTest(dir, { requireRoot = false, captureShot = false,
 
 const SAFE_MODAL_TRIGGER = /^(新增|新建|创建|添加|登记|筛选|详情|查看)/
 
-async function probeSafeControls(page, requireRoot, errors) {
+async function probeSafeControls(page, requireRoot, errors, warnings = []) {
   const selects = page.locator('select')
   const selCount = Math.min(2, await selects.count().catch(() => 0))
   for (let i = 0; i < selCount && errors.length === 0; i++) {
@@ -295,10 +315,15 @@ async function probeSafeControls(page, requireRoot, errors) {
     if (!(await sel.isVisible({ timeout: 200 }).catch(() => false))) continue
     const vals = await sel.evaluate((el) => Array.from(el.options).filter((o) => !o.disabled).map((o) => o.value)).catch(() => [])
     if (vals.length >= 2) {
-      await sel.selectOption(vals[1]).catch(() => {})
+      try {
+        await sel.selectOption(vals[1], { timeout: 1500 })
+      } catch (err) {
+        warnings.push(`切换下拉筛选项失败：${String(err?.message || err).split('\n')[0].slice(0, 120)}`)
+        continue
+      }
       await page.waitForTimeout(100)
       checkRenderState(await readRenderState(page), requireRoot, errors, '切换下拉筛选项后 ')
-      await sel.selectOption(vals[0]).catch(() => {})
+      await sel.selectOption(vals[0], { timeout: 1500 }).catch(() => {})
       await page.waitForTimeout(80)
     }
   }
@@ -311,7 +336,18 @@ async function probeSafeControls(page, requireRoot, errors) {
     }).filter((x) => x.ok && x.label)).catch(() => [])
     const target = btns.find((b) => SAFE_MODAL_TRIGGER.test(b.label) && !SAFE_TAB_SKIP.test(b.label))
     if (target) {
-      await page.locator('button').nth(target.idx).click({ timeout: 1500 }).catch(() => {})
+      try {
+        await page.locator('button').nth(target.idx).click({ timeout: 1500 })
+      } catch (clickErr) {
+        const rawMsg = String(clickErr?.message || clickErr)
+        const firstLine = rawMsg.split('\n')[0]
+        if (/intercepts pointer events/i.test(rawMsg)) {
+          errors.push(`点击「${target.label.slice(0, 12)}」被遮挡无法点击：${firstLine.slice(0, 140)}`)
+        } else {
+          warnings.push(`点击「${target.label.slice(0, 12)}」失败：${firstLine.slice(0, 140)}`)
+        }
+        return
+      }
       await page.waitForTimeout(150)
       checkRenderState(await readRenderState(page), requireRoot, errors, `点击「${target.label.slice(0, 12)}」后 `)
       await page.keyboard.press('Escape').catch(() => {})
@@ -475,7 +511,11 @@ export async function runLiveFlow(url, flow = {}, { chromePath = process.env.ZHI
       if (!hasVisibleInput) {
         const trigger = page.locator('button').filter({ hasText: /^(新增|新建|创建|添加|预约|登记)/ }).first()
         if (await trigger.isVisible({ timeout: 300 }).catch(() => false)) {
-          await trigger.click({ timeout: 1500 }).catch(() => {})
+          try {
+            await trigger.click({ timeout: 1500 })
+          } catch (clickErr) {
+            errors.push(`点击新建触发按钮失败：${String(clickErr?.message || clickErr).split('\n')[0].slice(0, 140)}`)
+          }
           await page.waitForTimeout(180)
           hasVisibleInput = await page.locator(nonSearchInputSel).first().isVisible({ timeout: 300 }).catch(() => false)
         }
@@ -512,7 +552,11 @@ export async function runLiveFlow(url, flow = {}, { chromePath = process.env.ZHI
         if (filled === 0 || !(await submitBtn.isVisible({ timeout: 300 }).catch(() => false))) {
           errors.push('新建表单缺少可提交的输入项或确认按钮')
         } else {
-          await submitBtn.click({ timeout: 1500 }).catch(() => {})
+          try {
+            await submitBtn.click({ timeout: 1500 })
+          } catch (clickErr) {
+            errors.push(`点击新建表单提交按钮失败：${String(clickErr?.message || clickErr).split('\n')[0].slice(0, 140)}`)
+          }
           await page.waitForTimeout(220)
           const afterCreate = await snapDataView()
           const rowAdded = afterCreate.rowTexts.length > beforeCreate.rowTexts.length
@@ -581,7 +625,11 @@ export async function runLiveFlow(url, flow = {}, { chromePath = process.env.ZHI
       if (!(await expBtn.isVisible({ timeout: 300 }).catch(() => false))) {
         errors.push('未找到可点击的「导出」按钮')
       } else {
-        await expBtn.click({ timeout: 1500 }).catch(() => {})
+        try {
+          await expBtn.click({ timeout: 1500 })
+        } catch (clickErr) {
+          errors.push(`点击「导出」按钮失败：${String(clickErr?.message || clickErr).split('\n')[0].slice(0, 140)}`)
+        }
         await page.waitForTimeout(280)
         const exportsAfter = await page.evaluate((idx) => (window.__zhiyeExports || []).slice(idx), beforeExp)
         const candidates = [
@@ -614,7 +662,7 @@ export async function runLiveFlow(url, flow = {}, { chromePath = process.env.ZHI
     }
 
     if (flow.probeControls !== false && !flow.verifyCreate && !flow.verifyFilter && errors.length === 0) {
-      await probeSafeControls(page, true, errors)
+      await probeSafeControls(page, true, errors, warnings)
     }
     await ctx.close().catch(() => {})
     return { ok: errors.length === 0, detail: errors.join('；') }

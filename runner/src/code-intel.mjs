@@ -3,7 +3,8 @@
 // 2. code_symbols：基于 @babel/parser 的符号大纲（导出、组件、API 路由、SQL 表）与跨文件引用定位
 // 3. generateArchitectureSummary：自动生成 .zhiye/architecture.md，沉淀项目架构图谱
 // 4. inspect_source：读取任务启动前写入的数据源真实结构与探活样例（sources-inspect.json）
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { parse as babelParse } from '@babel/parser'
 import { Type } from 'typebox'
@@ -12,21 +13,104 @@ import { buildEnv, templateLint, vueLint } from './verify.mjs'
 import { discoverWorkspaceLayout } from './workflow.mjs'
 import { checkBash } from './guard.mjs'
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.zhiye', '.pi', 'dist', 'build', 'target', '__pycache__', '.venv', 'venv'])
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', '.zhiye', '.pi',
+  'dist', 'dist-preview', 'dist-publish', 'build', 'target',
+  '__pycache__', '.venv', 'venv', 'assets',
+])
+const SKIP_REL_PREFIXES = ['assets/', 'public/assets/', 'references/assets/', 'dist-preview/', 'dist-publish/', '__pycache__/', '.venv/']
+const CODE_EXT_RE = /\.(tsx?|jsx?|mjs|cjs|vue|py|java|go|sql)$/i
+const SCRIPT_TAG_RE = /<script(\b[^>]*)>([\s\S]*?)<\/script>/gi
+const ALLOWED_JS_SCRIPT_TYPES = new Set(['', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript', 'module'])
+
+function isSkippedRelPath(rel) {
+  const norm = rel.replace(/\\/g, '/')
+  return SKIP_REL_PREFIXES.some((p) => norm === p.slice(0, -1) || norm.startsWith(p))
+}
 
 function walkCodeFiles(root, dir = '', out = []) {
   const abs = dir ? path.join(root, dir) : root
   if (!existsSync(abs)) return out
-  for (const name of readdirSync(abs)) {
+  let names = []
+  try { names = readdirSync(abs).sort() } catch { return out }
+  for (const name of names) {
     if (SKIP_DIRS.has(name)) continue
     const full = path.join(abs, name)
     let st
     try { st = statSync(full) } catch { continue }
     const rel = dir ? `${dir}/${name}` : name
+    if (isSkippedRelPath(rel)) continue
     if (st.isDirectory()) walkCodeFiles(root, rel, out)
     else if (st.isFile() && st.size <= 512 * 1024) out.push(rel)
   }
   return out
+}
+
+/** 使用 @babel/parser 统一校验 JS/ESM/CJS 语法，兼容无 "type":"module" 时的 ESM .js 文件并精确报告行列号。 */
+export function checkJsSyntax(src, { sourceType = 'unambiguous', allowReturnOutsideFunction = false } = {}) {
+  try {
+    babelParse(String(src || ''), {
+      sourceType,
+      errorRecovery: false,
+      allowReturnOutsideFunction,
+      allowAwaitOutsideFunction: sourceType === 'module',
+      plugins: ['topLevelAwait', 'importAttributes'],
+    })
+    return { ok: true }
+  } catch (e) {
+    return {
+      ok: false,
+      line: e?.loc?.line || 1,
+      col: (e?.loc?.column ?? 0) + 1,
+      message: String(e?.message || 'JavaScript 语法错误'),
+    }
+  }
+}
+
+export function checkJsFileSyntax(cwd, rel, { isStatic = false } = {}) {
+  let src = ''
+  try { src = readFileSync(path.join(cwd, rel), 'utf8') } catch (e) {
+    return { ok: false, line: 1, col: 1, message: `无法读取文件：${e.message}` }
+  }
+  const sourceType = rel.endsWith('.mjs') ? 'module' : rel.endsWith('.cjs') ? 'script' : 'unambiguous'
+  return checkJsSyntax(src, { sourceType, allowReturnOutsideFunction: !isStatic && !rel.endsWith('.mjs') })
+}
+
+export function checkHtmlInlineScripts(rel, html) {
+  const errors = []
+  const masked = String(html || '').replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '))
+  for (const m of masked.matchAll(SCRIPT_TAG_RE)) {
+    const attrs = m[1] || ''
+    const body = m[2] || ''
+    if (/\bsrc\s*=/i.test(attrs)) continue
+    if (!body.trim()) continue
+    const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+    const scriptType = (typeMatch ? (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '') : '').trim().toLowerCase()
+    if (!ALLOWED_JS_SCRIPT_TYPES.has(scriptType)) continue
+    const bodyStart = m.index + m[0].indexOf('>') + 1
+    const lineOffset = masked.slice(0, bodyStart).split('\n').length - 1
+    const r = checkJsSyntax(body, {
+      sourceType: scriptType === 'module' ? 'module' : 'unambiguous',
+      allowReturnOutsideFunction: false,
+    })
+    if (!r.ok) {
+      errors.push({ file: rel, line: r.line + lineOffset, col: r.col, message: r.message })
+    }
+  }
+  return errors
+}
+
+async function runPythonSyntaxCheck(cwd, pyFiles, env) {
+  const tmpPyCache = mkdtempSync(path.join(os.tmpdir(), 'zhiye-pycheck-'))
+  try {
+    return await run('python3', ['-B', '-m', 'py_compile', ...pyFiles], {
+      cwd,
+      env: buildEnv(env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONPYCACHEPREFIX: tmpPyCache }),
+      timeoutMs: 15_000,
+    })
+  } finally {
+    try { rmSync(tmpPyCache, { recursive: true, force: true }) } catch {}
+  }
 }
 
 // ---------------- 1. 增量类型与语法诊断 ----------------
@@ -69,7 +153,7 @@ export async function runTypecheckDiagnostics(cwd, { projectKind = 'template', e
         diagnostics.push({ file: layout.workflow.file, line: 1, col: 1, severity: 'error', code: 'GUARD', message: blocked })
         continue
       }
-      const r = await run('sh', ['-c', s.command], { cwd: stepCwd, env: buildEnv(env), timeoutMs: s.timeoutMs || 60_000 })
+      const r = await run('sh', ['-c', s.command], { cwd: stepCwd, env: buildEnv(env, { PYTHONDONTWRITEBYTECODE: '1' }), timeoutMs: s.timeoutMs || 60_000 })
       if (r.code !== 0) {
         diagnostics.push({ file: s.cwd || layout.workflow.file, line: 1, col: 1, severity: 'error', code: 'DIAG', message: String(r.out || `exit=${r.code}`).trim().slice(0, 600) })
       }
@@ -123,31 +207,39 @@ export async function runTypecheckDiagnostics(cwd, { projectKind = 'template', e
     }
     const files = walkCodeFiles(cwd)
     for (const rel of files.filter((f) => /\.(mjs|cjs|js)$/.test(f) && !/^(src|frontend|web|client|ui|public)\//.test(f)).slice(0, 30)) {
-      const r = await run(process.execPath, ['--check', rel], { cwd, env: buildEnv(env), timeoutMs: 10_000 })
-      if (r.code !== 0) diagnostics.push({ file: rel, line: 1, col: 1, severity: 'error', code: 'JS_SYNTAX', message: (r.out || '语法错误').trim().slice(0, 400) })
+      const r = checkJsFileSyntax(cwd, rel)
+      if (!r.ok) diagnostics.push({ file: rel, line: r.line, col: r.col, severity: 'error', code: 'JS_SYNTAX', message: r.message.slice(0, 400) })
     }
     const pyFiles = files.filter((f) => f.endsWith('.py')).slice(0, 30)
     if (pyFiles.length) {
-      const r = await run('python3', ['-m', 'py_compile', ...pyFiles], { cwd, env: buildEnv(env), timeoutMs: 15_000 })
+      const r = await runPythonSyntaxCheck(cwd, pyFiles, env)
       if (r.code !== 0) diagnostics.push({ file: pyFiles[0], line: 1, col: 1, severity: 'error', code: 'PY_SYNTAX', message: (r.out || 'Python 语法错误').trim().slice(0, 400) })
     }
   } else if (projectKind === 'script') {
     const files = walkCodeFiles(cwd)
     for (const rel of files.filter((f) => /\.(mjs|cjs|js)$/.test(f)).slice(0, 20)) {
-      const r = await run(process.execPath, ['--check', rel], { cwd, env: buildEnv(env), timeoutMs: 10_000 })
-      if (r.code !== 0) diagnostics.push({ file: rel, line: 1, col: 1, severity: 'error', code: 'JS_SYNTAX', message: (r.out || '语法错误').trim().slice(0, 400) })
+      const r = checkJsFileSyntax(cwd, rel)
+      if (!r.ok) diagnostics.push({ file: rel, line: r.line, col: r.col, severity: 'error', code: 'JS_SYNTAX', message: r.message.slice(0, 400) })
     }
     const pyFiles = files.filter((f) => f.endsWith('.py')).slice(0, 20)
     if (pyFiles.length) {
-      const r = await run('python3', ['-m', 'py_compile', ...pyFiles], { cwd, env: buildEnv(env), timeoutMs: 15_000 })
+      const r = await runPythonSyntaxCheck(cwd, pyFiles, env)
       if (r.code !== 0) diagnostics.push({ file: pyFiles[0], line: 1, col: 1, severity: 'error', code: 'PY_SYNTAX', message: (r.out || 'Python 语法错误').trim().slice(0, 400) })
     }
   } else if (projectKind === 'static') {
     const files = walkCodeFiles(cwd)
     const jsFiles = files.filter((f) => /\.(mjs|cjs|js)$/.test(f)).slice(0, 30)
     for (const rel of jsFiles) {
-      const r = await run(process.execPath, ['--check', rel], { cwd, env: buildEnv(env), timeoutMs: 10_000 })
-      if (r.code !== 0) diagnostics.push({ file: rel, line: 1, col: 1, severity: 'error', code: 'JS_SYNTAX', message: (r.out || '语法错误').trim().slice(0, 400) })
+      const r = checkJsFileSyntax(cwd, rel, { isStatic: true })
+      if (!r.ok) diagnostics.push({ file: rel, line: r.line, col: r.col, severity: 'error', code: 'JS_SYNTAX', message: r.message.slice(0, 400) })
+    }
+    const htmlFiles = files.filter((f) => /\.html?$/i.test(f)).slice(0, 20)
+    for (const rel of htmlFiles) {
+      let html = ''
+      try { html = readFileSync(path.join(cwd, rel), 'utf8') } catch { continue }
+      for (const err of checkHtmlInlineScripts(rel, html)) {
+        diagnostics.push({ file: err.file, line: err.line, col: err.col, severity: 'error', code: 'JS_SYNTAX', message: err.message.slice(0, 400) })
+      }
     }
     notes.push(jsFiles.length ? `已检查 ${jsFiles.length} 个 JS 文件语法` : '静态 HTML 项目无独立 .js 文件需要语法检查')
   } else {
@@ -280,7 +372,9 @@ function extractGoSymbols(rel, src) {
 }
 
 export function analyzeWorkspaceCode(cwd, { dir = '', maxFiles = 120 } = {}) {
-  const all = walkCodeFiles(cwd, dir).slice(0, maxFiles)
+  const all = walkCodeFiles(cwd, dir)
+    .filter((rel) => CODE_EXT_RE.test(rel))
+    .slice(0, maxFiles)
   const symbols = []
   const routes = []
   const tables = []
@@ -307,10 +401,13 @@ export function analyzeWorkspaceCode(cwd, { dir = '', maxFiles = 120 } = {}) {
     } else if (rel.endsWith('.sql')) {
       tables.push(...extractSqlTables(rel, src))
     } else if (rel.endsWith('.vue')) {
-      const script = /<script[^>]*>([\s\S]*?)<\/script>/i.exec(src)
-      if (script) {
-        const r = extractJsTsSymbols(rel, script[1])
-        symbols.push(...r.symbols)
+      const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi
+      for (const m of src.matchAll(scriptRe)) {
+        const bodyStart = m.index + m[0].indexOf('>') + 1
+        const lineOffset = src.slice(0, bodyStart).split('\n').length - 1
+        const r = extractJsTsSymbols(rel, m[1])
+        symbols.push(...r.symbols.map((s) => ({ ...s, line: s.line + lineOffset })))
+        routes.push(...r.routes.map((rt) => ({ ...rt, line: rt.line + lineOffset })))
       }
     }
   }
