@@ -236,6 +236,7 @@ public class MonolithServiceManager {
     private ServiceRow deployPreviewLocked(AppRow app, VersionRow ver) throws Exception {
         ensureInitializedLocked(app, ver);
         ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
+        cur = reconcileWorkflowStart(app, ver, cur);
         enforceRunQuota(app, cur);
         if (cur.pgEnabled()) {
             var p = dbService.ensureSchema(app.id(), cur.pgSchema(), cur.pgRole(), cur.pgPasswordEnc());
@@ -366,6 +367,52 @@ public class MonolithServiceManager {
                 "当前版本不需要托管 PostgreSQL，已自动关闭遗留的 PG 配置（不再尝试创建数据库角色）",
                 null, Map.of("versionId", ver.id()));
         return find(app.id()).orElse(cur);
+    }
+
+    /**
+     * 当仓库显式声明了 zhiye.yaml 的 start.command，且当前属于新版本部署或上次部署失败时，
+     * 自动同步 app_service.start_cmd / backend_dir / health_path，避免 AI 在后续修改或修复 zhiye.yaml 后仍卡在旧版探测命令。
+     */
+    ServiceRow reconcileWorkflowStart(AppRow app, VersionRow ver, ServiceRow cur) {
+        if (app == null || ver == null || cur == null || ver.gitCommit() == null) return cur;
+        boolean shouldSync = !ver.id().equals(cur.desiredVersionId())
+                || "failed".equalsIgnoreCase(cur.previewStatus())
+                || "failed".equalsIgnoreCase(cur.status())
+                || cur.previewVersionId() == null;
+        if (!shouldSync) return cur;
+        try {
+            var entries = git.listFiles(app.id(), ver.gitCommit());
+            Set<String> paths = new LinkedHashSet<>();
+            for (var e : entries) paths.add(e.path());
+            Optional<ServiceRuntimeDetector.WorkflowStart> wfOpt = ServiceRuntimeDetector.detectWorkflowStart(paths, p -> {
+                try {
+                    return git.readFile(app.id(), ver.gitCommit(), p).map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
+                } catch (Exception ex) {
+                    return null;
+                }
+            });
+            if (wfOpt.isEmpty()) return cur;
+            ServiceRuntimeDetector.WorkflowStart wf = wfOpt.get();
+            String nextStart = wf.command();
+            String nextBackend = wf.cwd() != null
+                    ? wf.cwd()
+                    : (!cur.backendDir().isEmpty() && nextStart.contains(cur.backendDir() + "/") ? "" : cur.backendDir());
+            String nextHealth = (wf.health() != null && !wf.health().isBlank()) ? wf.health() : cur.healthPath();
+            if (Objects.equals(nextStart, cur.startCmd())
+                    && Objects.equals(nextBackend, cur.backendDir())
+                    && Objects.equals(nextHealth, cur.healthPath())) {
+                return cur;
+            }
+            jdbc.sql("update app_service set start_cmd = ?, backend_dir = ?, health_path = ?, updated_at = now() where app_id = ?")
+                    .params(nextStart, nextBackend, nextHealth, app.id()).update();
+            logEvent(true, "SERVICE_WORKFLOW_SYNC", app,
+                    "已按 zhiye.yaml 同步服务启动命令：" + nextStart,
+                    null, Map.of("versionId", ver.id(), "prevStartCmd", cur.startCmd(), "startCmd", nextStart, "healthPath", nextHealth));
+            return find(app.id()).orElse(cur);
+        } catch (Exception e) {
+            log.debug("同步 zhiye.yaml 启动命令忽略 app={}: {}", app.id(), e.getMessage());
+            return cur;
+        }
     }
 
     private void ensureInitializedLocked(AppRow app, VersionRow ver) throws Exception {
@@ -1561,6 +1608,7 @@ public class MonolithServiceManager {
     private ServiceRow deployWithPrebuiltCandidateLocked(AppRow app, VersionRow ver, String sourceReleaseId,
                                                          String existingImageRef, String artifactDirStr, String actionKind) throws Exception {
         ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
+        cur = reconcileWorkflowStart(app, ver, cur);
         enforceRunQuota(app, cur);
         String relId = Ids.newId("srel");
         long t0 = System.currentTimeMillis();
@@ -1611,6 +1659,7 @@ public class MonolithServiceManager {
 
     private ServiceRow deployLocked(AppRow app, VersionRow ver) throws Exception {
         ServiceRow cur = reconcileLegacyManagedPostgres(app, ver, find(app.id()).orElseThrow());
+        cur = reconcileWorkflowStart(app, ver, cur);
         enforceRunQuota(app, cur);
         String relId = Ids.newId("srel");
         long t0 = System.currentTimeMillis();

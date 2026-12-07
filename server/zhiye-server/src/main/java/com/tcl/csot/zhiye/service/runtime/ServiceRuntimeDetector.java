@@ -146,7 +146,13 @@ public final class ServiceRuntimeDetector {
         return Optional.empty();
     }
 
-    private record WorkflowStart(String command, String cwd, String health) {}
+    public record WorkflowStart(String command, String cwd, String health) {}
+
+    /** 读取仓库根目录 zhiye.yaml 中经安全校验的 start 声明（供已有服务在版本迭代或失败重试时同步启动命令）。 */
+    public static Optional<WorkflowStart> detectWorkflowStart(Set<String> files, Function<String, String> reader) {
+        if (files == null || files.isEmpty()) return Optional.empty();
+        return parseZhiyeYamlStart(files, reader);
+    }
 
     /**
      * 解析根目录 zhiye.yaml（或 zhiye.yml / .zhiye.yaml / .zhiye.yml）中的 start / workflow.start 声明，

@@ -26,7 +26,13 @@ class QueueCloudTest extends IntegrationTest {
         String running = c.ok(c.post("/api/apps/" + appId + "/messages", Map.of("content", "加一个说明文字 [slow]")))
                 .path("task").path("id").asText();
 
-        // 撤回：不启用
+        // 撤回：不启用；同时验证超过 2000 字（如携带企业生态能力块）的长排队消息在真实 PostgreSQL 中可正常入队（V70 放宽至 12000 字）
+        String longQueued = "长排队测试：" + "保留原布局并补充导出列。".repeat(260);
+        assertThat(longQueued.length()).isGreaterThan(2500);
+        JsonNode longItem = c.ok(c.post("/api/tasks/" + running + "/queued", Map.of("content", longQueued)));
+        assertThat(longItem.path("content").asText()).hasSize(longQueued.length());
+        assertThat(c.send("DELETE", "/api/queued/" + longItem.path("id").asText(), null, Map.of()).status()).isEqualTo(204);
+
         JsonNode first = c.ok(c.post("/api/tasks/" + running + "/queued", Map.of("content", "设计表结构", "enableCloud", true)));
         assertThat(first.path("enableCloud").asBoolean()).isTrue();
         assertThat(cloudOn(c, appId)).isFalse();
