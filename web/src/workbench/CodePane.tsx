@@ -4,8 +4,9 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { api, errorMessage } from '../api/client';
 import { qk } from '../api/queries';
-import type { FileEntry, Task } from '../api/types';
+import type { FileEntry, Task, Version } from '../api/types';
 import { submitCodeEdits, useCode } from '../lib/codeStore';
+import { formatDiffComparisonLabel } from '../lib/workbenchHelpers';
 import { sizeLabel } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
@@ -147,6 +148,7 @@ interface Props {
   appName: string;
   versionId: string | null;
   currentVersionId: string | null;
+  versions?: Version[];
   readOnly: boolean;
   skill: boolean;
   onTaskStarted: (t: Task) => void;
@@ -160,7 +162,7 @@ interface Props {
   onGo?: (appId: string) => void;
 }
 
-export function CodePane({ appId, appName, versionId, currentVersionId, readOnly, skill, onTaskStarted, generating, liveTaskId = null, blocked = { busy: false }, onGo, pendingDraft = null }: Props) {
+export function CodePane({ appId, appName, versionId, currentVersionId, versions = [], readOnly, skill, onTaskStarted, generating, liveTaskId = null, blocked = { busy: false }, onGo, pendingDraft = null }: Props) {
   // 有进行中的任务或未应用的手动修改时，编辑器只读
   const locked = (blocked.busy && !useCode.getState().savingTaskId) || !!pendingDraft;
   const code = useCode();
@@ -180,6 +182,9 @@ export function CodePane({ appId, appName, versionId, currentVersionId, readOnly
   const tree = useMemo(() => buildTree(allFiles), [allFiles]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // 「本次修改」：查看某个版本相对上一版的改动（/api/apps/:id/versions/:vid/changes）
+  useEffect(() => {
+    useCode.getState().syncVersion(versionId);
+  }, [versionId]);
   const changesVersion = code.changesVersion;
   const [changePath, setChangePath] = useState<string | null>(null);
   const changes = useQuery({
@@ -436,7 +441,9 @@ export function CodePane({ appId, appName, versionId, currentVersionId, readOnly
         <div className="code-content change-content">
           <div className="code-content-head">
             <nav className="code-breadcrumb" aria-label="改动文件">
-              <span>本次修改</span>
+              <span className="diff-version-badge">
+                {formatDiffComparisonLabel(changesVersion, changes.data?.base, versions)}
+              </span>
               {changePath ? (
                 <span>
                   <i>/</i>
@@ -445,7 +452,15 @@ export function CodePane({ appId, appName, versionId, currentVersionId, readOnly
               ) : null}
             </nav>
             <div className="code-head-right">
-              <small>{changes.data ? `${changeFiles.length} 个文件` : ''}</small>
+              <small>
+                {changes.data ? (
+                  <>
+                    {changeFiles.length} 个文件
+                    {changes.data.totalAdded ? <em className="diff-add"> +{changes.data.totalAdded}</em> : null}
+                    {changes.data.totalRemoved ? <em className="diff-del"> −{changes.data.totalRemoved}</em> : null}
+                  </>
+                ) : ''}
+              </small>
             </div>
           </div>
           <div className="code-body change-diff">

@@ -1,3 +1,94 @@
+export interface PreviewRuntimeError {
+  kind: string;
+  message: string;
+  source?: string;
+  line?: number;
+  detail?: string;
+  url?: string;
+  method?: string;
+  status?: number;
+  responseSnippet?: string;
+  route?: string;
+}
+
+const PREVIEW_ROLE_LABELS: Record<'admin' | 'member' | 'anon', string> = {
+  admin: '作者（管理员 / admin）',
+  member: '普通员工（member）',
+  anon: '未登录访客（anon）',
+};
+
+/** 安全追加或替换 URL 查询参数（保留已有查询参数与 hash 片段） */
+export function appendQueryParam(url: string, key: string, value: string): string {
+  const hashIdx = url.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const qIdx = beforeHash.indexOf('?');
+  const path = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+  const params = new URLSearchParams(qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '');
+  params.set(key, value);
+  const qs = params.toString();
+  return `${path}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+/** 为预览 iframe 地址附加缓存破坏参数 _r=<timestamp> */
+export function withCacheBust(url: string | null, nonce: number): string | null {
+  if (!url || !nonce) return url;
+  return appendQueryParam(url, '_r', String(nonce));
+}
+
+/** 构造「一键交给 AI 修复」诊断提示词（包含完整 URL、状态码、响应片段、路由与预览身份） */
+export function buildPreviewErrorFixPrompt(
+  errors: PreviewRuntimeError[],
+  opts: { previewAs?: 'admin' | 'member' | 'anon'; cloudOn?: boolean } = {},
+): string {
+  const lines = errors.map((err, idx) => {
+    const loc = err.source ? `（${err.source}${err.line ? ':' + err.line : ''}）` : '';
+    const details: string[] = [];
+    if (err.url) {
+      const methodPart = err.method ? `${err.method} ` : '';
+      const statusPart = typeof err.status === 'number' ? ` [HTTP ${err.status}]` : '';
+      details.push(`  请求：${methodPart}${err.url}${statusPart}`);
+    } else if (typeof err.status === 'number') {
+      details.push(`  状态码：HTTP ${err.status}`);
+    }
+    if (err.route) {
+      details.push(`  所在页面路由：${err.route}`);
+    }
+    if (err.responseSnippet) {
+      details.push(`  返回摘要：${err.responseSnippet}`);
+    }
+    if (err.detail) {
+      details.push(`  堆栈摘要：${err.detail.split('\n').slice(0, 3).join(' | ')}`);
+    }
+    const extra = details.length ? `\n${details.join('\n')}` : '';
+    return `${idx + 1}. [${err.kind.toUpperCase()}] ${err.message}${loc}${extra}`;
+  });
+  const roleLine = opts.previewAs
+    ? `\n当前预览身份：${PREVIEW_ROLE_LABELS[opts.previewAs]}${opts.cloudOn ? '（已启用云服务权限校验）' : ''}`
+    : '';
+  return `预览页面在运行时出现以下 ${errors.length} 处异常，请定位根因并彻底修复：${roleLine}\n\n${lines.join('\n')}\n\n修完后请调用 verify_app 自检确认不再报错。`;
+}
+
+/** 检查是否存在 401 鉴权错误（如 30 分钟预览令牌过期） */
+export function hasPreviewAuthExpiredError(errors: PreviewRuntimeError[]): boolean {
+  return errors.some((e) => e.status === 401 || /\bHTTP\s*401\b/.test(e.message));
+}
+
+/** 判断单体后端服务状态是否刚从 building 切换为 running / ready，需自动刷新预览 */
+export function shouldAutoRefreshServicePreview(
+  prev: { status?: string | null; previewStatus?: string | null } | null | undefined,
+  next: { status?: string | null; previewStatus?: string | null; previewReady?: boolean } | null | undefined,
+): boolean {
+  if (!prev || !next) return false;
+  const wasBuilding = (prev.status ?? '').toLowerCase() === 'building' || (prev.previewStatus ?? '').toLowerCase() === 'building';
+  const nowBuilding = (next.status ?? '').toLowerCase() === 'building' || (next.previewStatus ?? '').toLowerCase() === 'building';
+  const nowRunning =
+    (next.status ?? '').toLowerCase() === 'running' ||
+    (next.previewStatus ?? '').toLowerCase() === 'running' ||
+    next.previewReady === true;
+  return wasBuilding && !nowBuilding && nowRunning;
+}
+
 export interface MixedPreviewStateInput {
   serviceStatus?: string | null;
   previewStatus?: string | null;

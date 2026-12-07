@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { api, newIdempotencyKey } from '../api/client';
 import type { Task } from '../api/types';
 import { loadDraft, saveDraft } from './drafts';
+import { syncChangesVersionState } from './workbenchHelpers';
 
 export type FileViewMode = 'preview' | 'edit';
 
@@ -25,7 +26,10 @@ interface CodeState {
   restored: number;
   /** 打开的「本次修改」视图对应的版本；null 表示在看文件 */
   changesVersion: string | null;
+  /** 最近同步的预览/当前版本 ID，用于版本变更时自动更新或重置 changesVersion */
+  lastVersionId: string | null;
   openChanges: (versionId: string | null) => void;
+  syncVersion: (versionId: string | null) => void;
   resetFor: (appId: string) => void;
   openFile: (path: string, line?: number) => void;
   closeFile: (path: string) => void;
@@ -48,14 +52,21 @@ export const useCode = create<CodeState>((set, get) => ({
   savingTaskId: null,
   error: '',
   changesVersion: null,
+  lastVersionId: null,
   base: null,
   restored: 0,
   openChanges: (versionId) => set({ changesVersion: versionId }),
+  syncVersion: (versionId) =>
+    set((s) => {
+      const next = syncChangesVersionState({ lastVersionId: s.lastVersionId, changesVersion: s.changesVersion }, versionId);
+      if (next.lastVersionId === s.lastVersionId && next.changesVersion === s.changesVersion) return s;
+      return next;
+    }),
   resetFor: (appId) => {
     if (get().appId === appId) return;
     const saved = loadDraft<CodeDraft>('code.' + appId);
     set({
-      appId, jump: null, savingTaskId: null, error: '', changesVersion: null,
+      appId, jump: null, savingTaskId: null, error: '', changesVersion: null, lastVersionId: null,
       open: saved?.open ?? [], active: saved?.active ?? null, modes: saved?.modes ?? {},
       edits: saved?.edits ?? {}, created: saved?.created ?? [], base: saved?.base ?? null,
       restored: saved ? Object.keys(saved.edits).length : 0,

@@ -46,7 +46,7 @@ function useFrameBox(frameRef: RefObject<HTMLIFrameElement | null>, deps: unknow
 }
 
 export function ElementTagPill({ selection, frameRef }: { selection: Selection; frameRef: RefObject<HTMLIFrameElement | null> }) {
-  const box = useFrameBox(frameRef, [selection.loc]);
+  const box = useFrameBox(frameRef, [selection.loc, selection.instanceIndex]);
   const r = selection.rect;
   const rTop = r.top * box.scaleY;
   const rLeft = r.left * box.scaleX;
@@ -76,7 +76,7 @@ interface ChatBarProps {
 
 /** 对话修改：锚定在选中元素下方的浮动输入条，发送后直接创建修改任务。 */
 export function ChatEditBar({ selection, frameRef, onSend, onParent, onViewSource, onClose, blocked, onGo, pendingManual = 0 }: ChatBarProps) {
-  const box = useFrameBox(frameRef, [selection.loc]);
+  const box = useFrameBox(frameRef, [selection.loc, selection.instanceIndex]);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
@@ -89,7 +89,7 @@ export function ChatEditBar({ selection, frameRef, onSend, onParent, onViewSourc
     setDrag(null);
     setError('');
     inputRef.current?.focus();
-  }, [selection.loc]);
+  }, [selection.loc, selection.instanceIndex]);
 
   useLayoutEffect(() => {
     const el = barRef.current;

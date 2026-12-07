@@ -23,6 +23,13 @@ import { ModelModeButton, PolishButton, SkillPicker, mentionAt, useModelList } f
 import { ComposerCapabilityTray, EcosystemPickerModal, appendEcosystemContext, type EcosystemItem, type EcosystemPrefillState } from '../components/EcosystemPicker';
 import { Modal } from '../components/Modal';
 import { loadDraft, saveDraft } from '../lib/drafts';
+import {
+  loadModePreference,
+  loadModelPreference,
+  resolvePreferredModel,
+  saveModePreference,
+  saveModelPreference,
+} from '../lib/workbenchHelpers';
 
 interface CreateForm {
   type: AppType;
@@ -47,6 +54,9 @@ if (savedCreate?.prompt && savedCreate.prompt.includes('织页')) {
     .replace(/Pallas([\u4e00-\u9fff])/g, 'Pallas $1');
 }
 
+const savedModelPref = loadModelPreference();
+const savedModePref = loadModePreference();
+
 export const useCreateForm = create<CreateForm>((set) => ({
   type: '开发网站',
   prompt: '',
@@ -57,10 +67,12 @@ export const useCreateForm = create<CreateForm>((set) => ({
   mode: '适中',
   typeChosen: false,
   ...savedCreate,
+  ...(savedModelPref ? { model: savedModelPref } : {}),
+  ...(savedModePref ? { mode: savedModePref } : {}),
   set: (p) => set(p),
 }));
 
-// 没发出去的需求存在本地：刷新、误关页面后还在；发送成功后表单清空，草稿也跟着清掉
+// 没发出去的需求存在本地：刷新、误关页面后还在；发送成功后表单清空，草稿也跟着清掉（模型与思考深度偏好独立持久化）
 useCreateForm.subscribe((s) => {
   const { set: _set, ...draft } = s;
   const empty = !draft.prompt.trim() && !draft.attachments.length && !draft.skills.length && !draft.sources.length && !draft.typeChosen;
@@ -235,12 +247,20 @@ export function CreatePage() {
 
   const { models, defaultId } = useModelList();
   const modes: Mode[] = meta?.modes?.length ? meta.modes : ['快速', '适中', '深度'];
-  // 新会话优先选免费模型（用户自己点过就不再改）
-  const modelTouched = useRef(false);
+  // 保留用户在本地显式选过的模型偏好；仅在尚未选择或旧模型已下线时回落到推荐默认模型
+  const savedModelRef = useRef<string | null>(loadModelPreference());
+  const modelTouched = useRef(savedModelRef.current !== null);
   useEffect(() => {
-    if (!modelTouched.current && defaultId && defaultId !== 'auto' && (f.model === 'auto' || !f.model)) f.set({ model: defaultId });
+    const next = resolvePreferredModel({
+      currentModel: f.model,
+      savedModel: savedModelRef.current,
+      touched: modelTouched.current,
+      defaultId,
+      availableIds: models.map((m) => m.id),
+    });
+    if (next !== f.model) f.set({ model: next });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [defaultId]);
+  }, [defaultId, models]);
 
   useEffect(() => {
     textarea.current?.focus();
@@ -626,7 +646,22 @@ export function CreatePage() {
               maxAttachments={MAX_ATTACHMENTS}
               onUploadFiles={composer.uploadBatch}
             />
-            <ModelModeButton models={models} modes={modes} model={f.model} mode={f.mode} onModel={(m) => { modelTouched.current = true; f.set({ model: m }); }} onMode={(m) => f.set({ mode: m })} />
+            <ModelModeButton
+              models={models}
+              modes={modes}
+              model={f.model}
+              mode={f.mode}
+              onModel={(m) => {
+                modelTouched.current = true;
+                savedModelRef.current = m;
+                saveModelPreference(m);
+                f.set({ model: m });
+              }}
+              onMode={(m) => {
+                saveModePreference(m);
+                f.set({ mode: m });
+              }}
+            />
             <button
               ref={skillBtn}
               type="button"

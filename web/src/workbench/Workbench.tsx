@@ -21,9 +21,21 @@ import { ManualPanel } from '../editor/ManualPanel';
 import { submitCodeEdits, useCode } from '../lib/codeStore';
 import { useVisualEditor } from '../editor/useVisualEditor';
 import { ChatPanel } from './ChatPanel';
+import { ConfirmCard } from './ConfirmCard';
+import { billingOf, useModelList } from '../components/ComposerPopovers';
 import { CloudPane, FilesPane } from './Panes';
 import { ServiceRuntimePane } from './ServiceRuntimePane';
-import { executePreviewRefresh, isMixedContentPreview, resolveMixedPreviewState } from './previewHelpers';
+import {
+  appendQueryParam,
+  buildPreviewErrorFixPrompt,
+  executePreviewRefresh,
+  hasPreviewAuthExpiredError,
+  isMixedContentPreview,
+  resolveMixedPreviewState,
+  shouldAutoRefreshServicePreview,
+  withCacheBust,
+  type PreviewRuntimeError,
+} from './previewHelpers';
 import { ScriptRunnerPane } from './ScriptRunnerPane';
 import { LiveWorkspaceDock } from './LiveWorkspaceDock';
 import { SetupBanner } from './SetupBanner';
@@ -37,15 +49,17 @@ const CodePane = retryableLazy(() => import('./CodePane').then((m) => ({ default
 
 type Tab = 'code' | 'preview' | 'run' | 'files' | 'cloud' | 'service';
 
-/** 预览地址能不能打开：同源时看状态码；跨域时只能确认网络可达 */
-async function probePreview(src: string): Promise<boolean> {
+/** 预览地址能不能打开：同源时看状态码（区分 401 令牌过期）；跨域时只能确认网络可达 */
+async function probePreviewDetail(src: string): Promise<'ok' | 'auth_expired' | 'error'> {
   try {
     const url = new URL(src, window.location.href);
     const sameOrigin = url.origin === window.location.origin;
     const res = await fetch(url, { cache: 'no-store', credentials: 'include', ...(sameOrigin ? {} : { mode: 'no-cors' as const }) });
-    return !sameOrigin || res.ok;
+    if (!sameOrigin) return 'ok';
+    if (res.status === 401) return 'auth_expired';
+    return res.ok ? 'ok' : 'error';
   } catch {
-    return false;
+    return 'error';
   }
 }
 type ModalKind = null | 'skillhub' | 'rename' | 'versions' | 'publish' | 'download' | 'more' | 'routes';
@@ -70,6 +84,7 @@ function Workbench({ id }: { id: string }) {
   const invalidate = useInvalidateApp();
   const appQ = useApp(id);
   const app = appQ.data;
+  const { models: modelList } = useModelList();
   const versionsQ = useVersions(id, !!app?.currentVersion);
   const versions = useMemo(() => versionsQ.data ?? [], [versionsQ.data]);
 
@@ -146,6 +161,12 @@ function Workbench({ id }: { id: string }) {
   const [editMode, setEditMode] = useState<null | 'chat' | 'manual'>(null);
   const [previewVersion, setPreviewVersion] = useState<Version | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [previewAuthExpired, setPreviewAuthExpired] = useState(false);
+  const bumpPreviewFrame = useCallback(() => {
+    setRefreshNonce(Date.now());
+    setRefreshKey((k) => k + 1);
+  }, []);
   /** 预览身份：作者（管理员）/ 普通员工 / 未登录，用来试数据权限 */
   const [previewAs, setPreviewAs] = useState<'admin' | 'member' | 'anon'>('admin');
   const [modal, setModal] = useState<ModalKind>(null);
@@ -194,7 +215,9 @@ function Workbench({ id }: { id: string }) {
     const actionable =
       !latest.discarded &&
       !dismissedIdsRef.current.has(latest.id) &&
-      ((latest.status === 'CANCELLED' && (latest.resumable || latest.retryable)) || (latest.status === 'FAILED' && latest.retryable));
+      (latest.status === 'PAUSED' ||
+        (latest.status === 'CANCELLED' && (latest.resumable || latest.retryable)) ||
+        (latest.status === 'FAILED' && (latest.retryable || latest.resumable || latest.error?.code === 'PAUSED')));
     if (actionable && newerThanVersion) {
       setTrackedId(latest.id);
       setHistoricalId(latest.id);
@@ -213,7 +236,24 @@ function Workbench({ id }: { id: string }) {
     refetchInterval: (q) => (q.state.data?.status === 'building' || q.state.data?.previewStatus === 'building' ? 4000 : 15000),
   });
   const baseFrameSrc = previewVersion ? previewVersion.previewUrl : (app?.previewUrl ?? null);
-  const frameSrc = baseFrameSrc && cloudOn && previewAs !== 'admin' ? `${baseFrameSrc}?__as=${previewAs}` : baseFrameSrc;
+  const frameSrc = baseFrameSrc && cloudOn && previewAs !== 'admin' ? appendQueryParam(baseFrameSrc, '__as', previewAs) : baseFrameSrc;
+  // 单体服务从 building 切换为 running / previewReady 时自动刷新右侧预览 iframe（并刷新应用预览令牌）
+  const prevServiceStateRef = useRef<{ status?: string | null; previewStatus?: string | null } | null>(null);
+  useEffect(() => {
+    if (!service || !serviceStatusQ.data) return;
+    const cur = {
+      status: serviceStatusQ.data.status,
+      previewStatus: serviceStatusQ.data.previewStatus,
+      previewReady: serviceStatusQ.data.previewReady,
+    };
+    const prev = prevServiceStateRef.current;
+    prevServiceStateRef.current = { status: cur.status, previewStatus: cur.previewStatus };
+    if (shouldAutoRefreshServicePreview(prev, cur)) {
+      void qc.invalidateQueries({ queryKey: qk.app(id) });
+      bumpPreviewFrame();
+      toast('服务已构建就绪，已自动刷新预览。');
+    }
+  }, [service, serviceStatusQ.data?.status, serviceStatusQ.data?.previewStatus, serviceStatusQ.data?.previewReady, id, qc, bumpPreviewFrame]);
   // 主站为 HTTPS 而应用站点运行在 HTTP（例如公司仅有一张 *.csot.tcl.com 证书、二级站点走 HTTP）时，
   // 浏览器会拦截 HTTPS 页面内嵌 HTTP iframe（Mixed Content），改为展示带真实服务状态的新标签页引导卡
   const mixedContentPreview = isMixedContentPreview(typeof window !== 'undefined' ? window.location.protocol : 'http:', frameSrc);
@@ -258,12 +298,26 @@ function Workbench({ id }: { id: string }) {
     if (!frameSrc || refreshing) return;
     setRefreshing(true);
     try {
+      let authExpiredHit = false;
       await executePreviewRefresh({
         frameSrc,
         mixedContent: mixedContentPreview,
-        probe: probePreview,
+        probe: async (src) => {
+          const probeRes = await probePreviewDetail(withCacheBust(src, Date.now()) ?? src);
+          if (probeRes === 'auth_expired') {
+            authExpiredHit = true;
+            setPreviewAuthExpired(true);
+            await qc.refetchQueries({ queryKey: qk.app(id) });
+            setPreviewAuthExpired(false);
+            bumpPreviewFrame();
+            toast('预览访问令牌已过期（HTTP 401，有效期 30 分钟），已自动重新签发并刷新预览。');
+            return false;
+          }
+          if (probeRes === 'ok') setPreviewAuthExpired(false);
+          return probeRes === 'ok';
+        },
         openExternal,
-        bumpFrame: () => setRefreshKey((k) => k + 1),
+        bumpFrame: bumpPreviewFrame,
         refreshMixedStatus: async () => {
           const [, svcRes] = await Promise.all([
             qc.invalidateQueries({ queryKey: qk.app(id) }),
@@ -279,20 +333,29 @@ function Workbench({ id }: { id: string }) {
             isLoading: false,
           });
         },
-        notify: (msg, tone) => toast(msg, tone === 'error' ? 'error' : undefined),
+        notify: (msg, tone) => {
+          if (authExpiredHit) return;
+          toast(msg, tone === 'error' ? 'error' : undefined);
+        },
       });
     } finally {
       setRefreshing(false);
     }
   };
-  // 预览运行异常捕获（由 editor-bridge 通过 postMessage 上报：JS 报错 / 未捕获 Promise / 同源 /api/* 4xx/5xx）
-  const [previewErrors, setPreviewErrors] = useState<Array<{ kind: string; message: string; source?: string; line?: number; detail?: string; url?: string; status?: number }>>([]);
+  // 预览运行异常捕获（由 editor-bridge 通过 postMessage 上报：JS/Promise/资源/console.error/接口 4xx/5xx）
+  const [previewErrors, setPreviewErrors] = useState<PreviewRuntimeError[]>([]);
   const [previewErrExpanded, setPreviewErrExpanded] = useState(false);
   const [fixingPreviewErr, setFixingPreviewErr] = useState(false);
-  useEffect(() => {
+  const resetBridgeErrors = useCallback(() => {
+    const win = frameRef.current?.contentWindow;
+    if (win) win.postMessage({ channel: 'zhiye-editor', type: 'reset-errors' }, '*');
+  }, []);
+  const dismissPreviewErrors = useCallback(() => {
     setPreviewErrors([]);
     setPreviewErrExpanded(false);
-  }, [frameKey]);
+    setPreviewAuthExpired(false);
+    resetBridgeErrors();
+  }, [resetBridgeErrors]);
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       if (!frameRef.current?.contentWindow || e.source !== frameRef.current.contentWindow) return;
@@ -300,7 +363,21 @@ function Workbench({ id }: { id: string }) {
       if (!d || d.channel !== 'zhiye-editor' || d.type !== 'runtime-error' || !d.message) return;
       setPreviewErrors((prev) => {
         if (prev.length >= 10 || prev.some((x) => x.kind === d.kind && x.message === d.message)) return prev;
-        return [...prev, { kind: String(d.kind || 'js'), message: String(d.message), source: d.source ? String(d.source) : undefined, line: Number(d.line) || undefined, detail: d.detail ? String(d.detail) : undefined, url: d.url ? String(d.url) : undefined, status: typeof d.status === 'number' ? d.status : undefined }];
+        return [
+          ...prev,
+          {
+            kind: String(d.kind || 'js'),
+            message: String(d.message),
+            source: d.source ? String(d.source) : undefined,
+            line: Number(d.line) || undefined,
+            detail: d.detail ? String(d.detail) : undefined,
+            url: d.url ? String(d.url) : undefined,
+            method: d.method ? String(d.method) : undefined,
+            status: typeof d.status === 'number' ? d.status : undefined,
+            responseSnippet: d.responseSnippet ? String(d.responseSnippet) : undefined,
+            route: d.route ? String(d.route) : undefined,
+          },
+        ];
       });
     };
     window.addEventListener('message', onMsg);
@@ -309,24 +386,33 @@ function Workbench({ id }: { id: string }) {
 
   const sendPreviewErrorsToAi = async () => {
     if (!app || !previewErrors.length || fixingPreviewErr) return;
-    const lines = previewErrors.map((err, idx) => {
-      const loc = err.source ? `（${err.source}${err.line ? ':' + err.line : ''}）` : '';
-      const extra = err.detail ? `\n  堆栈摘要：${err.detail.split('\n').slice(0, 3).join(' | ')}` : '';
-      return `${idx + 1}. [${err.kind.toUpperCase()}] ${err.message}${loc}${extra}`;
-    });
-    const prompt = `预览页面在运行时出现以下 ${previewErrors.length} 处异常，请定位根因并彻底修复：\n\n${lines.join('\n')}\n\n修完后请调用 verify_app 自检确认不再报错。`;
+    const prompt = buildPreviewErrorFixPrompt(previewErrors, { previewAs, cloudOn });
     if (busyHere || blocked.otherApp) {
-      useChat.getState().setDraft(prompt);
-      toast('当前有任务运行中，已把报错详情填入左侧输入框。');
+      if (useChat.getState().draft.trim()) {
+        const copied = await copyText(prompt);
+        toast(
+          copied
+            ? '当前有任务运行中且输入框有未发送草稿，未覆盖你的草稿；报错详情已复制到剪贴板。'
+            : '当前有任务运行中且输入框有未发送草稿，未覆盖你的草稿；请先处理草稿后再发送报错修复。',
+        );
+      } else {
+        useChat.getState().setDraft(prompt);
+        toast('当前有任务运行中，已把报错详情填入左侧输入框。');
+      }
       return;
     }
     setFixingPreviewErr(true);
     try {
       const ok = await beforeTask();
       if (!ok) return;
-      const res = await api.sendMessage(app.id, { content: prompt });
-      setPreviewErrors([]);
-      setPreviewErrExpanded(false);
+      const selectedModel = app.model ?? 'auto';
+      const billing = billingOf(modelList, selectedModel);
+      const res = await api.sendMessage(app.id, {
+        content: prompt,
+        model: selectedModel,
+        ...(billing ? { billingType: billing } : {}),
+      });
+      dismissPreviewErrors();
       onTaskStarted(res.task);
       toast('已把预览报错交给 AI 定位修复。');
     } catch (err) {
@@ -341,13 +427,29 @@ function Workbench({ id }: { id: string }) {
   const editorRef = useRef(editor);
   editorRef.current = editor;
 
+  // 对话修改模式下，将预览画布选中的蓝色高亮元素实时同步到左侧主输入框（elementContext），避免用户打在左栏时丢失元素上下文
+  const syncedVisualKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (editMode === 'chat' && editor.selection) {
+      const nextCtx = editor.toContext(editor.selection);
+      if (nextCtx) {
+        syncedVisualKeyRef.current = `${nextCtx.loc}#${nextCtx.instanceIndex ?? ''}`;
+        useChat.getState().setElementContext(nextCtx);
+      }
+    } else if (syncedVisualKeyRef.current !== null) {
+      syncedVisualKeyRef.current = null;
+      useChat.getState().setElementContext(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editMode, editor.selection, app?.id, app?.currentVersion?.id]);
+
   // 新版本到达（任务成功、恢复、其他标签页）：刷新预览，清掉选中和元素上下文，草稿由编辑器重新读取
   const versionKey = app?.currentVersion?.id ?? null;
   const lastVersion = useRef<string | null>(null);
   useEffect(() => {
     if (!versionKey) return;
     if (lastVersion.current && lastVersion.current !== versionKey) {
-      setRefreshKey((k) => k + 1);
+      bumpPreviewFrame();
       const chat = useChat.getState();
       if (chat.elementContext) {
         chat.setElementContext(null);
@@ -355,7 +457,7 @@ function Workbench({ id }: { id: string }) {
       }
     }
     lastVersion.current = versionKey;
-  }, [versionKey]);
+  }, [versionKey, bumpPreviewFrame]);
 
   const onFinished = useCallback(
     async (task: Task) => {
@@ -409,10 +511,18 @@ function Workbench({ id }: { id: string }) {
     !service &&
     !!stream.draftPreview &&
     (!stream.status || !isTerminal(stream.status));
-  const displayFrameSrc = liveDraft ? `${stream.draftPreview!.url}?_rev=${stream.draftPreview!.rev}` : frameSrc;
+  const rawDisplayFrameSrc = liveDraft
+    ? appendQueryParam(stream.draftPreview!.url, '_rev', String(stream.draftPreview!.rev))
+    : frameSrc;
+  const displayFrameSrc = withCacheBust(rawDisplayFrameSrc, refreshNonce);
   const displayFrameKey = liveDraft
     ? `draft:${stream.draftPreview!.url}:${stream.draftPreview!.rev}#${refreshKey}`
     : frameKey;
+  useEffect(() => {
+    setPreviewErrors([]);
+    setPreviewErrExpanded(false);
+    setPreviewAuthExpired(false);
+  }, [displayFrameKey]);
 
   // 写文件 / 改文件的工具调用结束时刷新文件树（只读已有版本的文件；没有版本时显示生成中）
   const writesDone = stream.tools.filter((t) => t.state === 'end' && /write|edit|create|patch|写|改|创建|修改|新建/i.test(t.name + ' ' + t.summary)).length;
@@ -605,7 +715,14 @@ function Workbench({ id }: { id: string }) {
     const elementContext = sel ? editor.toContext(sel) : null;
     const n = draftCount;
     if (!(await beforeTask())) return false;
-    const res = await api.sendMessage(app.id, { content, ...(elementContext ? { elementContext } : {}) });
+    const selectedModel = app.model ?? 'auto';
+    const billing = billingOf(modelList, selectedModel);
+    const res = await api.sendMessage(app.id, {
+      content,
+      ...(elementContext ? { elementContext } : {}),
+      model: selectedModel,
+      ...(billing ? { billingType: billing } : {}),
+    });
     if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
     if (n > 0 && res.message) useChat.getState().addDraftNote([res.message.id, res.task.id], n);
     onTaskStarted(res.task);
@@ -818,7 +935,19 @@ function Workbench({ id }: { id: string }) {
         style={!previewCollapsed && chatWidth != null ? { gridTemplateColumns: `${chatWidth}px 6px minmax(0, 1fr)` } : undefined}
       >
         {editMode === 'manual' && editor.selection && tab === 'preview' ? (
-          <ManualPanel key={`${editor.selection.loc}#${editor.selection.instanceIndex ?? ''}`} editor={editor} selection={editor.selection} onClose={editor.clearSelection} />
+          <div className="manual-panel-host">
+            {busyHere && stream.taskId === app.activeTask?.id && stream.confirm?.state === 'pending' ? (
+              <div className="manual-confirm-dock">
+                <ConfirmCard
+                  taskId={app.activeTask!.id}
+                  appId={app.id}
+                  confirm={stream.confirm}
+                  receivedAt={stream.confirmReceivedAt}
+                />
+              </div>
+            ) : null}
+            <ManualPanel key={`${editor.selection.loc}#${editor.selection.instanceIndex ?? ''}`} editor={editor} selection={editor.selection} onClose={editor.clearSelection} />
+          </div>
         ) : (
         <ChatPanel
           app={app}
@@ -843,7 +972,8 @@ function Workbench({ id }: { id: string }) {
             setTab(mainTab);
             setPreviewVersion(null);
           }}
-          onAssistantChanged={() => setRefreshKey((k) => k + 1)}
+          onAssistantChanged={bumpPreviewFrame}
+          onClearElementSelection={editor.clearSelection}
         />
         )}
         {!previewCollapsed ? (
@@ -872,7 +1002,13 @@ function Workbench({ id }: { id: string }) {
               }}
               onSendPrompt={async (prompt) => {
                 if (!(await beforeTask())) return;
-                const res = await api.sendMessage(app.id, { content: prompt });
+                const selectedModel = app.model ?? 'auto';
+                const billing = billingOf(modelList, selectedModel);
+                const res = await api.sendMessage(app.id, {
+                  content: prompt,
+                  model: selectedModel,
+                  ...(billing ? { billingType: billing } : {}),
+                });
                 if (res.message) qc.setQueryData<Message[]>(qk.messages(app.id), (old) => [...(old ?? []), res.message!]);
                 onTaskStarted(res.task);
                 toast('已交给 AI 替换连接器配置。');
@@ -1012,43 +1148,72 @@ function Workbench({ id }: { id: string }) {
                   <button onClick={() => setPreviewVersion(null)}>返回当前版本</button>
                 </div>
               ) : null}
-              {previewErrors.length > 0 && !previewVersion ? (
+              {(previewErrors.length > 0 || previewAuthExpired) && !previewVersion ? (() => {
+                const has401 = previewAuthExpired || hasPreviewAuthExpiredError(previewErrors);
+                return (
                 <div className="preview-error-banner" role="alert">
                   <div className="preview-error-head">
                     <span className="preview-error-msg">
                       <Icon name="alert" />
-                      <b>检测到 {previewErrors.length} 处预览运行异常</b>
-                      <span className="preview-error-sample">{previewErrors[0].message}</span>
+                      <b>{previewErrors.length ? `检测到 ${previewErrors.length} 处预览运行异常` : '预览访问令牌可能已过期（HTTP 401）'}</b>
+                      {previewErrors[0] ? <span className="preview-error-sample">{previewErrors[0].message}</span> : null}
                     </span>
                     <div className="preview-error-actions">
-                      <button type="button" className="preview-error-link" onClick={() => setPreviewErrExpanded((v) => !v)}>
-                        {previewErrExpanded ? '收起' : '详情'}
-                      </button>
-                      <button type="button" className="preview-error-link" onClick={() => setPreviewErrors([])}>
+                      {previewErrors.length ? (
+                        <button type="button" className="preview-error-link" onClick={() => setPreviewErrExpanded((v) => !v)}>
+                          {previewErrExpanded ? '收起' : '详情'}
+                        </button>
+                      ) : null}
+                      <button type="button" className="preview-error-link" onClick={dismissPreviewErrors}>
                         忽略
                       </button>
-                      <button
-                        type="button"
-                        className="preview-error-fix"
-                        disabled={fixingPreviewErr}
-                        onClick={() => void sendPreviewErrorsToAi()}
-                      >
-                        {fixingPreviewErr ? '正在发送…' : '一键交给 AI 修复'}
-                      </button>
+                      {has401 ? (
+                        <button
+                          type="button"
+                          className="preview-error-refresh"
+                          disabled={refreshing}
+                          onClick={async () => {
+                            await qc.refetchQueries({ queryKey: qk.app(id) });
+                            dismissPreviewErrors();
+                            bumpPreviewFrame();
+                            toast('已重新获取预览令牌并刷新预览。');
+                          }}
+                        >
+                          {refreshing ? '刷新中…' : '刷新预览令牌'}
+                        </button>
+                      ) : null}
+                      {previewErrors.length ? (
+                        <button
+                          type="button"
+                          className="preview-error-fix"
+                          disabled={fixingPreviewErr}
+                          onClick={() => void sendPreviewErrorsToAi()}
+                        >
+                          {fixingPreviewErr ? '正在发送…' : '一键交给 AI 修复'}
+                        </button>
+                      ) : null}
                     </div>
                   </div>
-                  {previewErrExpanded ? (
+                  {has401 ? (
+                    <p className="preview-error-auth-hint">
+                      提示：检测到 HTTP 401 鉴权失败（预览令牌有效期 30 分钟，或当前预览身份无权限访问该接口），建议先点右侧「刷新预览令牌」或顶部刷新按钮重试。
+                    </p>
+                  ) : null}
+                  {previewErrExpanded && previewErrors.length ? (
                     <ul className="preview-error-list">
                       {previewErrors.map((err, i) => (
                         <li key={i}>
                           <code>{err.kind.toUpperCase()}</code> {err.message}
                           {err.source ? <small>（{err.source}{err.line ? `:${err.line}` : ''}）</small> : null}
+                          {err.route ? <small> · 路由：{err.route}</small> : null}
+                          {err.responseSnippet ? <div className="preview-error-snippet">响应：{err.responseSnippet}</div> : null}
                         </li>
                       ))}
                     </ul>
                   ) : null}
                 </div>
-              ) : null}
+                );
+              })() : null}
               <div
                 ref={vp.stageRef}
                 className={`preview-stage ${editMode ? 'is-selecting' : ''} ${vp.isConstrained ? 'is-constrained-desktop' : ''} ${vp.isScaled ? 'is-scaled' : ''}`}
@@ -1148,7 +1313,7 @@ function Workbench({ id }: { id: string }) {
                 {frameSrc && editMode && editor.selection ? <ElementTagPill selection={editor.selection} frameRef={frameRef} /> : null}
                 {frameSrc && editMode === 'chat' && editor.selection ? (
                   <ChatEditBar
-                    key={editor.selection.loc}
+                    key={`${editor.selection.loc}#${editor.selection.instanceIndex ?? ''}`}
                     selection={editor.selection}
                     frameRef={frameRef}
                     onParent={editor.selectParent}
@@ -1235,6 +1400,7 @@ function Workbench({ id }: { id: string }) {
                 appName={app.name}
                 versionId={viewedVersionId}
                 currentVersionId={app.currentVersion?.id ?? null}
+                versions={versions}
                 readOnly={!!previewVersion || app.phase !== 'ready'}
                 skill={skill}
                 onTaskStarted={onTaskStarted}

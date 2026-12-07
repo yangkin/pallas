@@ -6,6 +6,7 @@ import { qk, useMeta } from '../api/queries';
 import type { Meta, Mode } from '../api/types';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
+import { DEFAULT_MODES, MODE_META, shortModelLabel } from '../lib/workbenchHelpers';
 import { SkillHubMarket } from './SkillHubMarket';
 
 export interface SkillRef {
@@ -335,11 +336,7 @@ export function SkillChips({ skills, onRemove }: { skills: SkillRef[]; onRemove:
 type ModelInfo = Meta['models'][number] & { desc?: string; cost?: number };
 const COST = ['', '便宜', '较贵', '超贵'];
 
-/** 网关模型名常带「供应商/」前缀和日期版本后缀（如 csot-sz-cloud/DeepSeek-V4-Flash-0731），界面只显示短名 */
-export function shortModelLabel(label: string) {
-  const base = label.includes('/') ? label.slice(label.lastIndexOf('/') + 1) : label;
-  return base.replace(/-\d{4}$/, '');
-}
+export { shortModelLabel };
 
 /** 可选模型：五星模式下是用户在五星AI岛配置的模型（含「五星默认」和平台免费模型），否则是平台统一模型 */
 export function useModelList(): { fivestar: boolean; models: ModelInfo[]; defaultId: string | null } {
@@ -409,14 +406,16 @@ interface ModelPopoverProps {
   className?: string;
 }
 
-/** 「模型」按钮 + 弹层（role=dialog，aria-label=模型）。 */
-export function ModelModeButton({ models, model, onModel, className = 'model-button' }: ModelPopoverProps) {
+/** 「模型与思考深度」按钮 + 弹层（role=dialog，aria-label=模型与思考深度）。 */
+export function ModelModeButton({ models, modes, model, mode, onModel, onMode, className = 'model-button' }: ModelPopoverProps) {
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const { fivestar, models: fivestarModels } = useModelList();
-  const pos = useAnchoredPosition(btn, open, 280, fivestar ? 156 : 56, box);
+  const modeList: Mode[] = modes.length ? modes : DEFAULT_MODES;
+  const activeMode: Mode = modeList.includes(mode) ? mode : (modeList[1] ?? modeList[0] ?? '适中');
+  const pos = useAnchoredPosition(btn, open, 296, fivestar ? 256 : 156, box);
   useOutside(open, [box, btn], () => {
     setOpen(false);
     setSub(false);
@@ -434,7 +433,7 @@ export function ModelModeButton({ models, model, onModel, className = 'model-but
         className={className}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={!open && current.label.length > 16 ? current.label : undefined}
+        title={!open ? `${current.label} · 思考深度：${activeMode}` : undefined}
         onClick={() => {
           setOpen((v) => !v);
           setSub(false);
@@ -442,11 +441,12 @@ export function ModelModeButton({ models, model, onModel, className = 'model-but
       >
         <span className="model-orb">✦</span>
         <span className="model-label">{shortModelLabel(current.label)}</span>
+        <span className={`model-mode-pill${activeMode !== '适中' ? ' is-accent' : ''}`}>{activeMode}</span>
         <Icon name="down" />
       </button>
       {open
         ? createPortal(
-            <div className="model-pop" role="dialog" aria-label="模型" ref={box} style={{ left: pos.left, top: pos.top, bottom: pos.bottom }}>
+            <div className="model-pop" role="dialog" aria-label="模型与思考深度" ref={box} style={{ left: pos.left, top: pos.top, bottom: pos.bottom }}>
               {list.length > 1 ? (
                 <button type="button" className="model-pop-row" aria-haspopup="menu" aria-expanded={sub} onClick={() => setSub((v) => !v)} onMouseEnter={() => setSub(true)}>
                   <span>选择模型</span>
@@ -466,6 +466,27 @@ export function ModelModeButton({ models, model, onModel, className = 'model-but
                   {current.desc ? <p className="model-pop-static-desc">{current.desc}</p> : null}
                 </div>
               )}
+              <div className="model-pop-mode" onMouseEnter={() => setSub(false)}>
+                <div className="model-pop-mode-head">
+                  <span>思考深度</span>
+                  <small>{MODE_META[activeMode]?.hint ?? ''}</small>
+                </div>
+                <div className="model-pop-mode-pills" role="radiogroup" aria-label="思考深度">
+                  {modeList.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      role="radio"
+                      aria-checked={m === activeMode}
+                      className={m === activeMode ? 'on' : ''}
+                      title={MODE_META[m]?.hint}
+                      onClick={() => onMode(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {fivestar ? <QuotaRow /> : null}
               {sub && list.length > 1 ? (
                 <div className={`model-pop-sub${flipSub ? ' is-flip' : ''}${openUp ? ' is-up' : ''}`} role="menu" aria-label="选择模型">

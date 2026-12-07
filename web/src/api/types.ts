@@ -19,6 +19,7 @@ export type TaskStatus =
   | 'QUEUED'
   | 'PREPARING'
   | 'RUNNING'
+  | 'PAUSED'
   | 'VERIFYING'
   | 'COMMITTING'
   | 'SUCCEEDED'
@@ -48,6 +49,14 @@ export interface Task extends TaskRef {
   /** 最新的待办清单（todo 事件） */
   todos?: TodoItem[] | null;
   retryable: boolean;
+  /** 实际下发给编码 Agent 的修改指令 */
+  instruction?: string | null;
+  /** 用户原始输入的原文 */
+  rawUserContent?: string | null;
+  /** 本次任务实际使用的模型标识 */
+  model?: string | null;
+  /** 模型计费类型（FREE / PAID） */
+  modelBilling?: string | null;
   createdAt: string;
   /** 开始执行的时间（排队期间为空/早于 createdAt 的情况都可能出现） */
   startedAt?: string | null;
@@ -268,8 +277,8 @@ export type TaskEventType =
 /** agent 请求用户确认的操作（启用云服务 / 步数检查点继续 / 关键方案选择） */
 export interface ConfirmRequest {
   id: string;
-  /** cloud：启用云服务；continue：步数检查点问要不要继续；choice：agent 遇到关键歧义请用户拍板 */
-  kind: 'cloud' | 'continue' | 'choice' | string;
+  /** cloud：启用云服务；storage：开通独立文件存储；continue：步数检查点问要不要继续；choice：agent 遇到关键歧义请用户拍板 */
+  kind: 'cloud' | 'storage' | 'continue' | 'choice' | string;
   state: 'pending' | 'accepted' | 'declined' | 'timeout';
   reason?: string;
   title?: string;
@@ -277,6 +286,10 @@ export interface ConfirmRequest {
   options?: string[];
   acceptLabel?: string;
   declineLabel?: string;
+  /** 等待确认的超时分钟数或截止时间（后端提供时用于倒计时） */
+  timeoutMinutes?: number | null;
+  deadlineAt?: string | null;
+  createdAt?: string | null;
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed';
@@ -353,6 +366,8 @@ export interface ElementContext {
   loc: string;
   tag: string;
   text: string;
+  instanceIndex?: number;
+  instanceText?: string;
   outerHTML?: string;
   styles?: Record<string, string>;
 }
@@ -562,13 +577,28 @@ export type BridgeInbound =
   | { channel: 'zhiye-editor'; type: 'selected'; selection: Selection }
   | { channel: 'zhiye-editor'; type: 'selection-position'; selection: Selection }
   | { channel: 'zhiye-editor'; type: 'deselect' }
-  | { channel: 'zhiye-editor'; type: 'inline-edit'; loc: string; text: string; index?: number; match?: string };
+  | { channel: 'zhiye-editor'; type: 'inline-edit'; loc: string; text: string; index?: number; match?: string }
+  | {
+      channel: 'zhiye-editor';
+      type: 'runtime-error';
+      kind: string;
+      message: string;
+      source?: string;
+      line?: number;
+      detail?: string;
+      url?: string;
+      method?: string;
+      status?: number;
+      responseSnippet?: string;
+      route?: string;
+    };
 
 export type BridgeOutbound =
-  | { type: 'toggle'; enabled: boolean; loc?: string }
+  | { type: 'toggle'; enabled: boolean; loc?: string; mode?: 'chat' | 'visual' | 'manual' }
   | { type: 'apply-patches'; patches: Patch[] }
   | { type: 'select-parent' }
-  | { type: 'deselect' };
+  | { type: 'deselect' }
+  | { type: 'reset-errors' };
 
 /** 技能包应用：只有文件，没有预览与发布 */
 export const isSkillApp = (a: { projectKind?: string; type: string }) => a.projectKind === 'skill' || (a.projectKind === undefined && a.type === '开发skill');

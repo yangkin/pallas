@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import type { ConfirmRequest } from '../api/types';
 import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
+import { computeConfirmWaitDisplay } from '../lib/workbenchHelpers';
 
 const ITEM_ICONS: IconName[] = ['database', 'lock', 'code', 'check'];
 const STORAGE_ITEM_ICONS: IconName[] = ['folder', 'lock', 'code', 'check'];
@@ -19,11 +20,34 @@ export const CLOUD_CONFIRM_ITEMS = [
   '预览与发布页自动注入 SDK（文件存储可按需单独开关）',
 ];
 
-export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId: string; confirm: ConfirmRequest }) {
+export function ConfirmCard({
+  taskId,
+  appId,
+  confirm,
+  receivedAt = null,
+}: {
+  taskId: string;
+  appId: string;
+  confirm: ConfirmRequest;
+  receivedAt?: number | null;
+}) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState<'accept' | 'decline' | string | null>(null);
   const [answered, setAnswered] = useState<string | null>(null);
-  if (confirm.state !== 'pending' || answered === confirm.id) return null;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const isPending = confirm.state === 'pending' && answered !== confirm.id;
+
+  useEffect(() => {
+    if (!isPending) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isPending, confirm.id]);
+
+  if (!isPending) return null;
+
+  const waitTimer = computeConfirmWaitDisplay(confirm, nowMs, receivedAt);
+  const waitingBadgeLabel = confirm.kind === 'continue' ? '等待你确认继续' : '等待你确认';
 
   const answer = async (accept: boolean, choiceText?: string) => {
     setBusy(choiceText ?? (accept ? 'accept' : 'decline'));
@@ -48,7 +72,14 @@ export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId:
 
   if (confirm.kind === 'choice' && confirm.options?.length) {
     return (
-      <section className="confirm-card confirm-choice-card" role="dialog" aria-label={confirm.title ?? '请确认方案'}>
+      <section className="confirm-card confirm-choice-card is-waiting" role="dialog" aria-label={confirm.title ?? '请确认方案'}>
+        <div className="confirm-wait-strip">
+          <span className="task-paused-badge">
+            <i className="task-paused-dot" aria-hidden="true" />
+            {waitingBadgeLabel}
+          </span>
+          {waitTimer ? <span className="task-paused-timer">{waitTimer.text}</span> : null}
+        </div>
         <h3>{confirm.title ?? '需要你确认一个细节'}</h3>
         {confirm.reason ? <p className="confirm-reason">{confirm.reason}</p> : null}
         <div className="confirm-options">
@@ -82,6 +113,8 @@ export function ConfirmCard({ taskId, appId, confirm }: { taskId: string; appId:
       title={confirm.title}
       reason={confirm.reason}
       items={confirm.items}
+      waitBadge={waitingBadgeLabel}
+      waitTimer={waitTimer?.text ?? null}
       busy={busy === 'accept' || busy === 'decline' ? busy : null}
       onAnswer={(accept) => void answer(accept)}
       {...(confirm.acceptLabel ? { acceptLabel: confirm.acceptLabel } : confirm.kind === 'storage' ? { acceptLabel: '确认开通' } : {})}
@@ -96,6 +129,8 @@ export function ConfirmView({
   title,
   reason,
   items,
+  waitBadge,
+  waitTimer,
   busy,
   onAnswer,
   acceptLabel = '确认启用',
@@ -105,13 +140,24 @@ export function ConfirmView({
   title?: string;
   reason?: string;
   items?: string[];
+  waitBadge?: string | null;
+  waitTimer?: string | null;
   busy: 'accept' | 'decline' | null;
   onAnswer: (accept: boolean) => void;
   acceptLabel?: string;
   declineLabel?: string;
 }) {
   return (
-    <section className="confirm-card" role="dialog" aria-label={title ?? '需要你确认'}>
+    <section className={`confirm-card${waitBadge ? ' is-waiting' : ''}${kind === 'continue' ? ' is-continue' : ''}`} role="dialog" aria-label={title ?? '需要你确认'}>
+      {waitBadge ? (
+        <div className="confirm-wait-strip">
+          <span className="task-paused-badge">
+            <i className="task-paused-dot" aria-hidden="true" />
+            {waitBadge}
+          </span>
+          {waitTimer ? <span className="task-paused-timer">{waitTimer}</span> : null}
+        </div>
+      ) : null}
       <h3>{title ?? '需要你确认'}</h3>
       {reason ? <p className="confirm-reason">{reason}</p> : null}
       {items?.length ? (

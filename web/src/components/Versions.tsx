@@ -312,6 +312,7 @@ export function VersionSheet({
   const [sheetTab, setSheetTab] = useState<'versions' | 'checkpoints'>('versions');
   const [q, setQ] = useState('');
   const [restoringCp, setRestoringCp] = useState<string | null>(null);
+  const [confirmCpId, setConfirmCpId] = useState<string | null>(null);
   const [expandedCp, setExpandedCp] = useState<string | null>(null);
   const invalidate = useInvalidateApp();
   const qc = useQueryClient();
@@ -332,6 +333,7 @@ export function VersionSheet({
     setRestoringCp(cpId);
     try {
       const r = await api.restoreCheckpoint(appId, cpId);
+      setConfirmCpId(null);
       invalidate(appId);
       void qc.invalidateQueries({ queryKey: ['checkpoints', appId] });
       toast(`已时间旅行回退到「${title}」（保存为 V${r.versionNumber}）。`);
@@ -409,6 +411,7 @@ export function VersionSheet({
             {cpQ.isLoading ? <p className="muted-note">正在读取检查点…</p> : null}
             {checkpoints.map((cp) => {
               const open = expandedCp === cp.id;
+              const confirming = confirmCpId === cp.id;
               return (
                 <article key={cp.id} className="version-row compact cp-card">
                   <div className="version-main">
@@ -452,13 +455,38 @@ export function VersionSheet({
                         ) : null}
                       </div>
                     ) : null}
+                    {confirming ? (
+                      <div className="cp-restore-confirm" role="alertdialog" aria-label={`确认回退检查点 ${cp.title}`}>
+                        <p>
+                          确认回退到「{cp.title}」？将恢复代码{cp.hasSchema ? '与数据库 Schema ' : ''}并生成新版本（线上版本不会自动变更）。
+                        </p>
+                        <div className="cp-restore-confirm-actions">
+                          <button
+                            type="button"
+                            className="task-pill ghost"
+                            disabled={restoringCp === cp.id}
+                            onClick={() => setConfirmCpId(null)}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="task-pill danger"
+                            disabled={restoringCp === cp.id}
+                            onClick={() => void handleRestoreCheckpoint(cp.id, cp.title)}
+                          >
+                            {restoringCp === cp.id ? '回退中…' : '确认回退'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="version-actions">
                     <button
                       type="button"
                       className="text-button"
-                      disabled={restoringCp === cp.id}
-                      onClick={() => void handleRestoreCheckpoint(cp.id, cp.title)}
+                      disabled={restoringCp !== null}
+                      onClick={() => setConfirmCpId(confirming ? null : cp.id)}
                     >
                       <Icon name="history" />
                       <span>{restoringCp === cp.id ? '回退中…' : '回退'}</span>

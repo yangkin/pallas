@@ -576,8 +576,30 @@ export const api = {
   appTasks: (id: string, active?: boolean) =>
     request<Task[]>(`/api/apps/${enc(id)}/tasks` + qs({ active: active ? true : undefined })),
   listQueued: (appId: string) => request<QueuedMessage[]>(`/api/apps/${enc(appId)}/queued`),
-  enqueueQueued: (taskId: string, content: string, opts?: { enableCloud?: boolean }) =>
-    request<QueuedMessage>(`/api/tasks/${enc(taskId)}/queued`, { method: 'POST', body: { content, ...(opts?.enableCloud ? { enableCloud: true } : {}) } }),
+  enqueueQueued: (
+    taskId: string,
+    content: string,
+    opts?: {
+      enableCloud?: boolean;
+      model?: string;
+      billingType?: string;
+      skillAppIds?: string[];
+      assetIds?: string[];
+      ecosystems?: unknown;
+    },
+  ) =>
+    request<QueuedMessage>(`/api/tasks/${enc(taskId)}/queued`, {
+      method: 'POST',
+      body: {
+        content,
+        ...(opts?.enableCloud ? { enableCloud: true } : {}),
+        ...(opts?.model ? { model: opts.model } : {}),
+        ...(opts?.billingType ? { billingType: opts.billingType } : {}),
+        ...(opts?.skillAppIds?.length ? { skillAppIds: opts.skillAppIds } : {}),
+        ...(opts?.assetIds?.length ? { assetIds: opts.assetIds } : {}),
+        ...(opts?.ecosystems ? { ecosystems: opts.ecosystems } : {}),
+      },
+    }),
   cancelQueued: (id: string) => request<void>(`/api/queued/${enc(id)}`, { method: 'DELETE' }),
   planFeedback: (appId: string, content: string) =>
     request<AppDetail>(`/api/apps/${enc(appId)}/plan-feedback`, { method: 'POST', body: { content } }),

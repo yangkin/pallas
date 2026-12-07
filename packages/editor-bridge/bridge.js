@@ -6,6 +6,7 @@
   var CHANNEL = 'zhiye-editor'
   var doc = document
   var enabled = false
+  var editMode = 'visual'
   var selected = null
   var hover = null
   var editing = null
@@ -21,33 +22,157 @@
     try { window.parent.postMessage(msg, '*') } catch (e) { /* ignore */ }
   }
 
-  // ---------- 预览运行异常捕获（JS 报错 / Promise 未捕获 / 同源 /api/* 4xx/5xx） ----------
+  // ---------- 预览运行异常捕获（JS 报错 / Promise 未捕获 / 资源加载 / console.error / /api/* /cloud/* /__zhiye/*） ----------
   var errSent = 0
   var errSeen = {}
+  var ERR_MAX = 10
+  var consoleErrLastAt = 0
+
+  function currentRoute() {
+    try {
+      var p = (window.location && window.location.pathname) || '/'
+      var h = (window.location && window.location.hash) || ''
+      return (p + h).slice(0, 200)
+    } catch (e) {
+      return '/'
+    }
+  }
+
+  function resetErrorState() {
+    errSent = 0
+    errSeen = {}
+  }
+
+  function urlPathOf(raw) {
+    var s = String(raw || '').trim()
+    if (!s) return ''
+    try {
+      var base = (window.location && window.location.href) || 'http://localhost/'
+      return new URL(s, base).pathname || ''
+    } catch (e) {
+      return s.replace(/^https?:\/\/[^/?#]+/i, '').split(/[?#]/)[0]
+    }
+  }
+
+  function isWatchedRequestUrl(raw) {
+    var path = urlPathOf(raw)
+    if (!path) return false
+    return /(?:^|\/)(?:api|cloud|__zhiye)(?:\/|$)/.test(path)
+  }
+
+  function sanitizeText(raw) {
+    return String(raw || '')
+      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+      .replace(/([?&"']?(?:access_?token|refresh_?token|auth_?token|api_?key|secret|password|token|_zhiye_preview)\s*[:=]\s*["']?)([^&"'\s,}]+)/gi, '$1[REDACTED]')
+  }
+
+  function sanitizeUrl(raw) {
+    return sanitizeText(String(raw || '')).slice(0, 200)
+  }
+
+  function extractErrorSnippet(raw) {
+    if (raw === undefined || raw === null) return ''
+    var s = String(raw).trim()
+    if (!s) return ''
+    var picked = ''
+    if (s.charAt(0) === '{' || s.charAt(0) === '[') {
+      try {
+        var obj = JSON.parse(s)
+        if (obj && typeof obj === 'object') {
+          if (obj.error && typeof obj.error === 'object' && typeof obj.error.message === 'string') picked = obj.error.message
+          else if (typeof obj.message === 'string') picked = obj.message
+          else if (typeof obj.detail === 'string') picked = obj.detail
+          else if (typeof obj.msg === 'string') picked = obj.msg
+          else if (typeof obj.error === 'string') picked = obj.error
+        }
+      } catch (e) { /* 非完整 JSON，按纯文本截取 */ }
+    }
+    if (!picked) {
+      if (/^<(!doctype|html|head|body)/i.test(s)) {
+        picked = s.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+      } else {
+        picked = s
+      }
+    }
+    picked = sanitizeText(picked).replace(/\s+/g, ' ').trim()
+    return picked.slice(0, 300)
+  }
+
   function reportRuntimeError(kind, message, extra) {
-    if (errSent >= 10) return
-    var msg = String(message || '').trim().slice(0, 400)
+    if (errSent >= ERR_MAX) return
+    var msg = sanitizeText(String(message || '')).trim().slice(0, 400)
     if (!msg) return
     var key = kind + ':' + msg
     if (errSeen[key]) return
     errSeen[key] = true
     errSent++
-    var payload = { kind: kind, message: msg }
-    if (extra) for (var k in extra) payload[k] = extra[k]
+    var payload = { kind: kind, message: msg, route: currentRoute() }
+    if (extra) for (var k in extra) if (extra[k] !== undefined && extra[k] !== '') payload[k] = extra[k]
     send('runtime-error', payload)
   }
+
+  window.addEventListener('hashchange', resetErrorState)
+  window.addEventListener('popstate', resetErrorState)
+
   window.addEventListener('error', function (ev) {
-    var msg = (ev && ev.message) || (ev && ev.error && ev.error.message) || ''
-    var src = ev && ev.filename ? String(ev.filename).split('/').pop() : ''
-    var detail = ev && ev.error && ev.error.stack ? String(ev.error.stack).slice(0, 600) : ''
+    if (!ev) return
+    var t = ev.target
+    if (t && t !== window && t.tagName) {
+      var tag = String(t.tagName).toUpperCase()
+      if (tag === 'SCRIPT' || tag === 'LINK' || tag === 'IMG') {
+        var resUrl = (tag === 'LINK' ? t.href : t.src) || t.src || t.href || ''
+        if (resUrl && !/^data:/i.test(resUrl)) {
+          var cleanRes = sanitizeUrl(resUrl)
+          reportRuntimeError('resource', '资源加载失败 (' + tag.toLowerCase() + '): ' + cleanRes.slice(0, 140), {
+            url: cleanRes,
+            source: tag.toLowerCase(),
+          })
+        }
+      }
+      return
+    }
+    var msg = ev.message || (ev.error && ev.error.message) || ''
+    var src = ev.filename ? String(ev.filename).split('/').pop() : ''
+    var detail = ev.error && ev.error.stack ? sanitizeText(String(ev.error.stack)).slice(0, 600) : ''
     if (msg) reportRuntimeError('js', msg, { source: src, line: ev.lineno || 0, detail: detail })
-  })
+  }, true)
+
   window.addEventListener('unhandledrejection', function (ev) {
     var r = ev && ev.reason
     var msg = r ? (typeof r === 'string' ? r : (r.message || String(r))) : '未处理的异步异常'
-    var detail = r && r.stack ? String(r.stack).slice(0, 600) : ''
+    var detail = r && r.stack ? sanitizeText(String(r.stack)).slice(0, 600) : ''
     reportRuntimeError('promise', msg, { detail: detail })
   })
+
+  if (typeof console !== 'undefined' && typeof console.error === 'function') {
+    var origConsoleError = console.error.bind(console)
+    console.error = function () {
+      try {
+        var now = Date.now()
+        if (now - consoleErrLastAt >= 250) {
+          consoleErrLastAt = now
+          var parts = []
+          for (var i = 0; i < arguments.length && i < 6; i++) {
+            var a = arguments[i]
+            if (a instanceof Error) parts.push(a.message || String(a))
+            else if (typeof a === 'string') parts.push(a)
+            else if (a && typeof a === 'object') {
+              try { parts.push(JSON.stringify(a).slice(0, 160)) } catch (e) { parts.push(String(a)) }
+            } else if (a !== undefined && a !== null) {
+              parts.push(String(a))
+            }
+          }
+          var joined = parts.join(' ').trim()
+          if (joined) reportRuntimeError('console', joined.slice(0, 300))
+        }
+      } catch (e) { /* ignore */ }
+      return origConsoleError.apply(console, arguments)
+    }
+  }
+
   if (typeof window.fetch === 'function') {
     var origFetch = window.fetch.bind(window)
     window.fetch = function (input, init) {
@@ -55,19 +180,94 @@
       var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase()
       return origFetch(input, init).then(function (res) {
         try {
-          if (res && res.status >= 400 && /(\/api\/|^\/api$)/.test(url)) {
-            reportRuntimeError('api', method + ' ' + url.slice(0, 120) + ' 返回 HTTP ' + res.status, { url: url.slice(0, 200), status: res.status, method: method })
+          if (res && res.status >= 400 && isWatchedRequestUrl(url)) {
+            var cleanUrl = sanitizeUrl(url)
+            var status = res.status
+            var emitApiErr = function (snippet) {
+              reportRuntimeError('api', method + ' ' + cleanUrl.slice(0, 120) + ' 返回 HTTP ' + status, {
+                url: cleanUrl,
+                status: status,
+                method: method,
+                responseSnippet: snippet || undefined,
+              })
+            }
+            if (typeof res.clone === 'function') {
+              try {
+                res.clone().text().then(
+                  function (txt) { emitApiErr(extractErrorSnippet(txt)) },
+                  function () { emitApiErr('') }
+                )
+              } catch (e) {
+                emitApiErr('')
+              }
+            } else {
+              emitApiErr('')
+            }
           }
         } catch (e) { /* ignore */ }
         return res
       }, function (err) {
         try {
-          if (/(\/api\/|^\/api$)/.test(url)) {
-            reportRuntimeError('api', method + ' ' + url.slice(0, 120) + ' 请求失败：' + (err && err.message ? err.message : '网络异常'), { url: url.slice(0, 200), status: 0, method: method })
+          if (isWatchedRequestUrl(url)) {
+            var cleanUrl = sanitizeUrl(url)
+            reportRuntimeError('api', method + ' ' + cleanUrl.slice(0, 120) + ' 请求失败：' + (err && err.message ? err.message : '网络异常'), {
+              url: cleanUrl,
+              status: 0,
+              method: method,
+              responseSnippet: err && err.message ? extractErrorSnippet(err.message) : undefined,
+            })
           }
         } catch (e) { /* ignore */ }
         throw err
       })
+    }
+  }
+
+  if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
+    var origXhrOpen = window.XMLHttpRequest.prototype.open
+    var origXhrSend = window.XMLHttpRequest.prototype.send
+    window.XMLHttpRequest.prototype.open = function (method, url) {
+      try {
+        this.__zhiyeMethod = String(method || 'GET').toUpperCase()
+        this.__zhiyeUrl = String(url || '')
+      } catch (e) { /* ignore */ }
+      return origXhrOpen.apply(this, arguments)
+    }
+    window.XMLHttpRequest.prototype.send = function () {
+      var xhr = this
+      try {
+        if (!xhr.__zhiyeWatched && typeof xhr.addEventListener === 'function') {
+          xhr.__zhiyeWatched = true
+          xhr.addEventListener('loadend', function () {
+            try {
+              var u = xhr.__zhiyeUrl || xhr.responseURL || ''
+              if (!isWatchedRequestUrl(u)) return
+              var m = xhr.__zhiyeMethod || 'GET'
+              var cleanUrl = sanitizeUrl(u)
+              if (xhr.status >= 400) {
+                var raw = ''
+                if (!xhr.responseType || xhr.responseType === 'text') raw = xhr.responseText || ''
+                else if (xhr.responseType === 'json' && xhr.response !== undefined) {
+                  try { raw = JSON.stringify(xhr.response) } catch (e) { raw = '' }
+                }
+                reportRuntimeError('api', m + ' ' + cleanUrl.slice(0, 120) + ' 返回 HTTP ' + xhr.status, {
+                  url: cleanUrl,
+                  status: xhr.status,
+                  method: m,
+                  responseSnippet: extractErrorSnippet(raw) || undefined,
+                })
+              } else if (xhr.status === 0 && xhr.readyState === 4) {
+                reportRuntimeError('api', m + ' ' + cleanUrl.slice(0, 120) + ' 请求失败：网络异常或请求超时', {
+                  url: cleanUrl,
+                  status: 0,
+                  method: m,
+                })
+              }
+            } catch (e) { /* ignore */ }
+          })
+        }
+      } catch (e) { /* ignore */ }
+      return origXhrSend.apply(this, arguments)
     }
   }
   function isUi(el) { return !el || !el.closest || !!el.closest('[data-zhiye-editor-ui]') }
@@ -220,7 +420,14 @@
   doc.addEventListener('dblclick', function (e) {
     if (!enabled) return
     var el = target(e.target)
-    if (!el || kind(el) !== 's') return
+    if (!el) return
+    // 对话修改模式（chat）下禁止双击进入 contentEditable，避免误产生可视化草稿补丁
+    if (editMode === 'chat') {
+      e.preventDefault(); e.stopImmediatePropagation()
+      select(el)
+      return
+    }
+    if (kind(el) !== 's') return
     e.preventDefault(); e.stopImmediatePropagation()
     select(el)
     editing = el
@@ -235,6 +442,7 @@
     var el = editing
     el.removeAttribute('contenteditable'); el.removeAttribute('data-zhiye-inline')
     editing = null
+    if (editMode === 'chat') return
     var text = el.textContent
     send('inline-edit', { loc: locOf(el), text: text, index: byLoc(locOf(el)).indexOf(el), match: origText(el) })
     select(el)
@@ -255,9 +463,14 @@
     if (!msg || msg.channel !== CHANNEL) return
     if (msg.type === 'toggle') {
       enabled = !!msg.enabled
+      if (msg.mode === 'chat' || msg.mode === 'visual' || msg.mode === 'manual') editMode = msg.mode
+      else if (!enabled) editMode = 'visual'
       doc.documentElement.setAttribute('data-zhiye-editing', String(enabled))
       if (!enabled) { if (editing) editing.blur(); selected = null; outline.style.display = 'none'; hint.style.display = 'none' }
-      else if (msg.loc) { var el = byLoc(msg.loc)[0]; if (el) select(el) }
+      else {
+        if (editMode === 'chat' && editing) editing.blur()
+        if (msg.loc) { var el = byLoc(msg.loc)[0]; if (el) select(el) }
+      }
     } else if (msg.type === 'apply-patches') {
       patches = Array.isArray(msg.patches) ? msg.patches : []
       applyAll()
@@ -265,6 +478,8 @@
       if (selected) { var p = selected.parentElement && selected.parentElement.closest('[data-loc]'); if (p) select(p) }
     } else if (msg.type === 'deselect') {
       selected = null; outline.style.display = 'none'
+    } else if (msg.type === 'reset-errors') {
+      resetErrorState()
     }
   })
 

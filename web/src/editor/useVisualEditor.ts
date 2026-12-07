@@ -263,7 +263,7 @@ export function useVisualEditor(
           setEditable(msg.editable !== false);
           if (patchesRef.current.length) send({ type: 'apply-patches', patches: forBridge(patchesRef.current) });
           if (enabledRef.current && msg.editable !== false)
-            send({ type: 'toggle', enabled: true, loc: selectionRef.current?.loc });
+            send({ type: 'toggle', enabled: true, mode: manualRef.current ? 'visual' : 'chat', loc: selectionRef.current?.loc });
           else if (enabledRef.current) setEnabledState(false);
           break;
         case 'selected':
@@ -288,8 +288,8 @@ export function useVisualEditor(
           setSelection(null);
           break;
         case 'inline-edit':
-          // 双击改字在两种模式下都记为补丁（页面上已经改了，不能悄悄丢掉）
-          if (enabledRef.current && typeof msg.text === 'string') {
+          // 仅手动微调（visual）模式下允许双击改字产生草稿补丁；对话修改（chat）模式下忽略
+          if (enabledRef.current && manualRef.current && typeof msg.text === 'string') {
             const sel = selectionRef.current;
             const many = sel?.loc === msg.loc ? sel.sameLocCount > 1 : false;
             const one = many && scopeRef.current === 'one' && typeof msg.index === 'number' && msg.index >= 0;
@@ -315,10 +315,17 @@ export function useVisualEditor(
       setEnabledState(on);
       enabledRef.current = on;
       if (!on) setSelection(null);
-      if (ready || !on) send({ type: 'toggle', enabled: on });
+      if (ready || !on) send({ type: 'toggle', enabled: on, mode: manualRef.current ? 'visual' : 'chat' });
     },
     [editable, ready, send],
   );
+
+  // 模式在对话修改（chat）与手动微调（visual）之间切换时，及时同步给预览编辑桥
+  useEffect(() => {
+    if (ready && enabled) {
+      send({ type: 'toggle', enabled: true, mode: manual ? 'visual' : 'chat' });
+    }
+  }, [manual, ready, enabled, send]);
 
   // ---- 恢复草稿 ----
   const loaded = useRef<string | null>(null);
@@ -457,6 +464,8 @@ export function useVisualEditor(
       loc: s.loc,
       tag: s.tag,
       text: s.text,
+      ...(typeof s.instanceIndex === 'number' && s.instanceIndex >= 0 ? { instanceIndex: s.instanceIndex } : {}),
+      ...(s.instanceText ? { instanceText: s.instanceText } : {}),
       outerHTML: s.outerHTML?.slice(0, 2000),
       styles: s.styles,
     };

@@ -50,6 +50,8 @@ export interface TaskStreamState {
   finished: FinishedPayload | null;
   /** 最近一次确认请求（pending 时在输入框上方显示确认卡） */
   confirm: ConfirmRequest | null;
+  /** 收到 pending 确认请求时的客户端时间戳（毫秒），用于展示等待计时 */
+  confirmReceivedAt: number | null;
   /** 方案 A 实时草稿预览（任务进行中产出，完成后切回正式版本预览） */
   draftPreview: { url: string; rev: number } | null;
   connected: boolean;
@@ -72,6 +74,7 @@ export const emptyTaskStream = (taskId: string | null): TaskStreamState => ({
   logs: [],
   finished: null,
   confirm: null,
+  confirmReceivedAt: null,
   draftPreview: null,
   connected: false,
   lastSeq: 0,
@@ -194,10 +197,24 @@ export function reduceEvent(s: TaskStreamState, e: TaskEvent): TaskStreamState {
       break;
     case 'confirm': {
       const c = p as ConfirmRequest;
+      const isNewPending = c.state === 'pending' && (next.confirm?.id !== c.id || next.confirm?.state !== 'pending');
       next.confirm =
         next.confirm?.id === c.id
-          ? { ...next.confirm, ...c, title: c.title ?? next.confirm.title, items: c.items ?? next.confirm.items, options: c.options ?? next.confirm.options }
-          : c;
+          ? {
+              ...next.confirm,
+              ...c,
+              title: c.title ?? next.confirm.title,
+              items: c.items ?? next.confirm.items,
+              options: c.options ?? next.confirm.options,
+              createdAt: c.createdAt ?? next.confirm.createdAt ?? e.createdAt,
+            }
+          : { ...c, createdAt: c.createdAt ?? e.createdAt };
+      if (isNewPending) {
+        const parsed = e.createdAt ? Date.parse(e.createdAt) : NaN;
+        next.confirmReceivedAt = Number.isFinite(parsed) ? parsed : Date.now();
+      } else if (c.state !== 'pending') {
+        next.confirmReceivedAt = null;
+      }
       const ti = next.tools.map((x) => x.name).lastIndexOf('request_confirm');
       if (ti >= 0) next.tools = next.tools.map((x, i) => (i === ti ? { ...x, summary: confirmSummary(x.summary, next.confirm) } : x));
       break;

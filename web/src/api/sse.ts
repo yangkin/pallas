@@ -77,8 +77,41 @@ export function useTaskStream(
       .catch(() => undefined);
 
     if (historical) {
+      // 历史暂停/失败任务同样回放已持久化的任务事件，让用户看清中断前做了什么；收到 finished 或空闲超时即关闭，绝不触发 onFinished 回调
+      let idleTimer: number | null = null;
+      const stopReplay = () => {
+        if (idleTimer !== null) {
+          window.clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        es?.close();
+        es = null;
+      };
+      const bumpIdle = (ms: number) => {
+        if (idleTimer !== null) window.clearTimeout(idleTimer);
+        idleTimer = window.setTimeout(stopReplay, ms);
+      };
+      es = new EventSource(api.taskEventsUrl(taskId), { withCredentials: true });
+      bumpIdle(5000);
+      es.addEventListener('task', (ev) => {
+        if (closed) return;
+        let event: TaskEvent;
+        try {
+          event = JSON.parse((ev as MessageEvent).data);
+        } catch {
+          return;
+        }
+        if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
+        setState((s) => reduceEvent(s, event));
+        if (event.type === 'finished') stopReplay();
+        else bumpIdle(2500);
+      });
+      es.onerror = () => {
+        stopReplay();
+      };
       return () => {
         closed = true;
+        stopReplay();
       };
     }
 

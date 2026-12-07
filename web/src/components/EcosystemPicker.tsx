@@ -121,6 +121,7 @@ export function ComposerCapabilityTray({
   onRemoveSkill,
   onClearSkills,
   maxCollapsed = 3,
+  persistentAppLevel = false,
 }: {
   assistant?: { name?: string; onConfigure?: () => void; onRemove: () => void } | null;
   sources?: { id: string; name: string }[];
@@ -133,12 +134,18 @@ export function ComposerCapabilityTray({
   onRemoveSkill?: (id: string) => void;
   onClearSkills?: () => void;
   maxCollapsed?: number;
+  /** 工作台模式：AI 助手与已绑定数据源为持久应用级配置，默认受保护不随批量清空误删 */
+  persistentAppLevel?: boolean;
 }) {
   const [popOpen, setPopOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const moreBtn = useRef<HTMLButtonElement>(null);
   const popBox = useRef<HTMLDivElement>(null);
-  const pos = useAnchoredPosition(moreBtn, popOpen, 316, 300, popBox);
-  useOutside(popOpen, [popBox, moreBtn], () => setPopOpen(false));
+  const pos = useAnchoredPosition(moreBtn, popOpen, 326, 340, popBox);
+  useOutside(popOpen, [popBox, moreBtn], () => {
+    setPopOpen(false);
+    setConfirmClear(false);
+  });
 
   type CapEntry = {
     key: string;
@@ -146,6 +153,7 @@ export function ComposerCapabilityTray({
     tag: string;
     label: string;
     icon: 'spark' | 'database' | 'globe' | 'book';
+    persistent?: boolean;
     onClick?: () => void;
     onRemove?: () => void;
   };
@@ -159,6 +167,7 @@ export function ComposerCapabilityTray({
       tag: 'AI 助手',
       label: n === 'Pallas 应用助手' ? '应用 AI 助手' : n,
       icon: 'spark',
+      persistent: persistentAppLevel,
       onClick: assistant.onConfigure,
       onRemove: assistant.onRemove,
     });
@@ -170,6 +179,7 @@ export function ComposerCapabilityTray({
       tag: '数据源',
       label: s.name,
       icon: 'database',
+      persistent: persistentAppLevel,
       onRemove: onRemoveSource ? () => onRemoveSource(s.id) : undefined,
     });
   }
@@ -202,7 +212,10 @@ export function ComposerCapabilityTray({
   }
 
   useEffect(() => {
-    if (entries.length <= maxCollapsed) setPopOpen(false);
+    if (entries.length <= maxCollapsed) {
+      setPopOpen(false);
+      setConfirmClear(false);
+    }
   }, [entries.length, maxCollapsed]);
 
   if (!entries.length) return null;
@@ -210,8 +223,19 @@ export function ComposerCapabilityTray({
   const hasOverflow = entries.length > maxCollapsed;
   const visible = hasOverflow ? entries.slice(0, maxCollapsed) : entries;
   const hiddenCount = entries.length - maxCollapsed;
+  const ephemeralCount = ecosystems.length + skills.length;
+  const persistentCount = persistentAppLevel ? (assistant ? 1 : 0) + sources.length : 0;
 
-  const clearAll = () => {
+  const clearEphemeralOnly = () => {
+    if (onClearEcosystems) onClearEcosystems();
+    else ecosystems.forEach((e) => onRemoveEcosystem(e.id));
+    if (onClearSkills) onClearSkills();
+    else skills.forEach((sk) => onRemoveSkill?.(sk.id));
+    setConfirmClear(false);
+    setPopOpen(false);
+  };
+
+  const clearAllIncludingPersistent = () => {
     if (assistant) assistant.onRemove();
     if (onClearSources) onClearSources();
     else sources.forEach((s) => onRemoveSource?.(s.id));
@@ -219,6 +243,7 @@ export function ComposerCapabilityTray({
     else ecosystems.forEach((e) => onRemoveEcosystem(e.id));
     if (onClearSkills) onClearSkills();
     else skills.forEach((sk) => onRemoveSkill?.(sk.id));
+    setConfirmClear(false);
     setPopOpen(false);
   };
 
@@ -266,10 +291,39 @@ export function ComposerCapabilityTray({
             <div ref={popBox} className="cap-overflow-pop" role="dialog" aria-label="已选能力清单" style={pos}>
               <div className="cap-overflow-head">
                 <span>已选能力（{entries.length} 项）</span>
-                <button type="button" className="eco-pop-clear" onClick={clearAll}>
-                  清空全部
+                <button
+                  type="button"
+                  className="eco-pop-clear"
+                  onClick={() => setConfirmClear((v) => !v)}
+                >
+                  {persistentCount > 0 && ephemeralCount > 0 ? '清空本轮' : '清空全部'}
                 </button>
               </div>
+              {confirmClear ? (
+                <div className="cap-clear-confirm" role="alertdialog" aria-label="确认清空能力">
+                  <p>
+                    {persistentCount > 0 && ephemeralCount > 0
+                      ? `将清空本轮临时选中的 ${ephemeralCount} 项生态/技能；应用级「AI 助手」与已绑定数据源将保持开启，如需关闭请逐项移除。`
+                      : persistentCount > 0
+                        ? '当前均为应用级持久配置（AI 助手 / 已绑定数据源），清空后将直接关闭或解绑，确认操作？'
+                        : `确认清空已选的 ${entries.length} 项能力？`}
+                  </p>
+                  <div className="cap-clear-confirm-actions">
+                    <button type="button" className="eco-pop-clear" onClick={() => setConfirmClear(false)}>
+                      取消
+                    </button>
+                    {persistentCount > 0 && ephemeralCount > 0 ? (
+                      <button type="button" className="cap-clear-btn primary" onClick={clearEphemeralOnly}>
+                        仅清空本轮 ({ephemeralCount})
+                      </button>
+                    ) : (
+                      <button type="button" className="cap-clear-btn danger" onClick={clearAllIncludingPersistent}>
+                        {persistentCount > 0 ? '确认清除应用级配置' : '确认清空'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : null}
               <div className="cap-overflow-list">
                 {entries.map((e) => (
                   <div key={e.key} className="cap-overflow-row">
@@ -287,6 +341,7 @@ export function ComposerCapabilityTray({
                     >
                       {e.label}
                     </span>
+                    {e.persistent ? <em className="cap-overflow-scope" title="应用级持久配置，不随本轮清空">应用级</em> : null}
                     {e.onRemove ? (
                       <button
                         type="button"
@@ -329,6 +384,7 @@ export function EcosystemPickerModal({
   assistantEnabled,
   onToggleAssistant,
   onConfigureAssistant,
+  persistentAppLevel = false,
 }: {
   open: boolean;
   anchor: RefObject<HTMLElement | null>;
@@ -344,12 +400,14 @@ export function EcosystemPickerModal({
   assistantPresetId?: string | null;
   onToggleAssistant?: (enabled: boolean, preset?: { id: string; name: string }) => void;
   onConfigureAssistant?: () => void;
+  persistentAppLevel?: boolean;
 }) {
   const navigate = useNavigate();
   const box = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
   const [cat, setCat] = useState<PopCat>('all');
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const pos = useAnchoredPosition(anchor, open, 372, 448, box);
   useOutside(open, [box, anchor], onClose);
@@ -358,6 +416,7 @@ export function EcosystemPickerModal({
     if (!open) {
       setQ('');
       setCat('all');
+      setConfirmClear(false);
       return;
     }
     requestAnimationFrame(() => searchRef.current?.focus());
@@ -428,12 +487,21 @@ export function EcosystemPickerModal({
   const totalPicked = (effectiveAssistantOn ? 1 : 0) + selected.length + pickedSrcSet.size;
   const showTabs = [feishuTotalCount > 0, allMcp.length > 0, allSources.length > 0].filter(Boolean).length >= 2;
 
+  const persistentPickedCount = persistentAppLevel ? (effectiveAssistantOn ? 1 : 0) + pickedSrcSet.size : 0;
+
+  const handleClearEphemeral = () => {
+    if (onClearEcosystems) onClearEcosystems();
+    else selected.forEach((it) => onToggle(it));
+    setConfirmClear(false);
+  };
+
   const handleClearAll = () => {
     if (effectiveAssistantOn && onToggleAssistant) onToggleAssistant(false);
     if (onClearEcosystems) onClearEcosystems();
     else selected.forEach((it) => onToggle(it));
     if (onClearSources) onClearSources();
     else (pickedSourceIds ?? []).forEach((sid) => onRemoveSource?.(sid));
+    setConfirmClear(false);
   };
 
   return createPortal(
@@ -663,12 +731,37 @@ export function EcosystemPickerModal({
         ) : null}
       </div>
 
+      {confirmClear && totalPicked > 0 ? (
+        <div className="cap-clear-confirm is-modal-foot" role="alertdialog" aria-label="确认清空生态能力">
+          <p>
+            {persistentPickedCount > 0 && selected.length > 0
+              ? `仅清空本轮临时选中的 ${selected.length} 项飞书/MCP，保留应用级 AI 助手与已绑定数据源。`
+              : persistentPickedCount > 0
+                ? '清空将关闭应用级 AI 助手并解绑全部已绑定数据源，确认继续？'
+                : `确认清空已选的 ${totalPicked} 项生态能力？`}
+          </p>
+          <div className="cap-clear-confirm-actions">
+            <button type="button" className="eco-pop-clear" onClick={() => setConfirmClear(false)}>
+              取消
+            </button>
+            {persistentPickedCount > 0 && selected.length > 0 ? (
+              <button type="button" className="cap-clear-btn primary" onClick={handleClearEphemeral}>
+                仅清空本轮
+              </button>
+            ) : (
+              <button type="button" className="cap-clear-btn danger" onClick={handleClearAll}>
+                {persistentPickedCount > 0 ? '确认清除应用级配置' : '确认清空'}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
       <div className="eco-pop-foot">
         <div className="eco-pop-foot-left">
           <span>{totalPicked > 0 ? `已启用 ${totalPicked} 项` : '按需拨动开关即刻生效'}</span>
           {totalPicked > 0 ? (
-            <button type="button" className="eco-pop-clear" onClick={handleClearAll}>
-              清空
+            <button type="button" className="eco-pop-clear" onClick={() => setConfirmClear((v) => !v)}>
+              {persistentPickedCount > 0 && selected.length > 0 ? '清空本轮' : '清空'}
             </button>
           ) : null}
         </div>
