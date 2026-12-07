@@ -10,7 +10,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { dayLabel, fmtDate, fmtTime } from '../lib/format';
 import { useDebounced } from '../lib/useDebounced';
 import { EmptyState, ErrorState, LoadingState } from '../components/EmptyState';
-import { RestoreModal, VersionPreviewModal, VersionRow } from '../components/Versions';
+import { LiveRollbackModal, RestoreModal, VersionPreviewModal, VersionRow } from '../components/Versions';
 import { Select } from '../components/Select';
 import { Pagination, useClientPagination } from '../components/Pagination';
 import { confirmDialog } from '../components/ConfirmDialog';
@@ -59,8 +59,13 @@ export function HistoryPage() {
   const [customEnd, setCustomEnd] = useState(initialEnd);
   const [preview, setPreview] = useState<HistoryRow | null>(null);
   const [restore, setRestore] = useState<HistoryRow | null>(null);
+  const [rollbackLive, setRollbackLive] = useState<HistoryRow | null>(null);
   const q = useDebounced(query.trim());
   const { data: apps } = useApps({ sort: 'updated' });
+  const publishedAppIds = useMemo(
+    () => new Set((apps ?? []).filter((a) => Boolean(a.publishedVersionId)).map((a) => a.id)),
+    [apps],
+  );
 
   const { startDate, endDate } = useMemo(() => {
     if (datePreset === 'custom') {
@@ -260,9 +265,11 @@ export function HistoryPage() {
                       appId={r.app.id}
                       appName={r.app.name}
                       version={r.version}
+                      hasPublished={publishedAppIds.has(r.app.id)}
                       onOpenApp={() => navigate('/apps/' + r.app.id)}
                       onPreview={() => setPreview(r)}
                       onRestore={() => setRestore(r)}
+                      onRollbackLive={() => setRollbackLive(r)}
                     />
                   ))}
                 </div>
@@ -306,6 +313,14 @@ export function HistoryPage() {
           appName={restore.app.name}
           version={restore.version}
           onClose={() => setRestore(null)}
+        />
+      ) : null}
+      {rollbackLive ? (
+        <LiveRollbackModal
+          appId={rollbackLive.app.id}
+          appName={rollbackLive.app.name}
+          version={rollbackLive.version}
+          onClose={() => setRollbackLive(null)}
         />
       ) : null}
     </div>

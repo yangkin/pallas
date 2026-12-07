@@ -452,6 +452,12 @@ export class Agent {
     if (!this.running) throw new RunnerError('BAD_STATE', '当前没有正在运行的 prompt')
     const status = await this.session.steer(cmd.text)
     log(`steer → ${status}`)
+    emitEvent({
+      type: 'steer_applied',
+      text: cmd.text,
+      status: status || 'applied',
+      deliveryStatus: 'applied_current_turn',
+    })
     return { status }
   }
 

@@ -178,7 +178,12 @@ public final class CloudPolicy {
             List<String> allowRoles,
             List<String> readMenus,
             List<String> writeMenus,
+            List<String> readRoles,
+            List<String> writeRoles,
+            List<String> readAllRoles,
+            List<String> readAllMenus,
             String ownerField,
+            String assigneeField,
             JsonNode rawPolicy
     ) {
         public TablePolicy {
@@ -187,30 +192,59 @@ public final class CloudPolicy {
             allowRoles = allowRoles == null ? List.of() : List.copyOf(allowRoles);
             readMenus = readMenus == null ? List.of() : List.copyOf(readMenus);
             writeMenus = writeMenus == null ? List.of() : List.copyOf(writeMenus);
+            readRoles = readRoles == null ? List.of() : List.copyOf(readRoles);
+            writeRoles = writeRoles == null ? List.of() : List.copyOf(writeRoles);
+            readAllRoles = readAllRoles == null ? List.of() : List.copyOf(readAllRoles);
+            readAllMenus = readAllMenus == null ? List.of() : List.copyOf(readAllMenus);
             ownerField = ownerField == null || ownerField.isBlank() ? null : ownerField.trim();
+            assigneeField = assigneeField == null || assigneeField.isBlank() ? null : assigneeField.trim();
+        }
+
+        public TablePolicy(
+                String preset,
+                List<String> allowMenus,
+                List<String> allowRoles,
+                List<String> readMenus,
+                List<String> writeMenus,
+                String ownerField,
+                JsonNode rawPolicy
+        ) {
+            this(preset, allowMenus, allowRoles, readMenus, writeMenus,
+                    List.of(), List.of(), List.of(), List.of(), ownerField, null, rawPolicy);
         }
 
         public static TablePolicy fromJson(JsonNode policy) {
             if (policy == null || !policy.isObject()) {
-                return new TablePolicy(DEFAULT_PRESET, List.of(), List.of(), List.of(), List.of(), null, policy);
+                return new TablePolicy(DEFAULT_PRESET, List.of(), List.of(), List.of(), List.of(),
+                        List.of(), List.of(), List.of(), List.of(), null, null, policy);
             }
             String presetId = policy.path("preset").asText(DEFAULT_PRESET);
             if (!PRESETS.containsKey(presetId)) presetId = DEFAULT_PRESET;
             String ownerField = policy.path("ownerField").asText(null);
             if (ownerField != null && ownerField.isBlank()) ownerField = null;
+            String assigneeField = policy.path("assigneeField").asText(null);
+            if (assigneeField != null && assigneeField.isBlank()) assigneeField = null;
             return new TablePolicy(
                     presetId,
                     readStringList(policy.get("allowMenus")),
                     readStringList(policy.get("allowRoles")),
                     readStringList(policy.get("readMenus")),
                     readStringList(policy.get("writeMenus")),
+                    readStringList(policy.get("readRoles")),
+                    readStringList(policy.get("writeRoles")),
+                    readStringList(policy.get("readAllRoles")),
+                    readStringList(policy.get("readAllMenus")),
                     ownerField,
+                    assigneeField,
                     policy
             );
         }
 
         public boolean isMenuGated() {
-            return !allowMenus.isEmpty() || !allowRoles.isEmpty() || !readMenus.isEmpty() || !writeMenus.isEmpty();
+            return !allowMenus.isEmpty() || !allowRoles.isEmpty()
+                    || !readMenus.isEmpty() || !writeMenus.isEmpty()
+                    || !readRoles.isEmpty() || !writeRoles.isEmpty()
+                    || !readAllRoles.isEmpty() || !readAllMenus.isEmpty();
         }
 
         public boolean needsLogin() {
@@ -225,6 +259,10 @@ public final class CloudPolicy {
             return ownerField != null && !"created_by".equals(ownerField);
         }
 
+        public boolean hasAssigneeField() {
+            return assigneeField != null && !assigneeField.isBlank();
+        }
+
         public List<String> effectiveReadMenus() {
             return !readMenus.isEmpty() ? readMenus : allowMenus;
         }
@@ -233,21 +271,38 @@ public final class CloudPolicy {
             return !writeMenus.isEmpty() ? writeMenus : allowMenus;
         }
 
-        private boolean matchesGate(List<String> requiredMenus, Who who) {
-            if (requiredMenus.isEmpty() && allowRoles.isEmpty()) return true;
+        public List<String> effectiveReadRoles() {
+            return !readRoles.isEmpty() ? readRoles : allowRoles;
+        }
+
+        public List<String> effectiveWriteRoles() {
+            return !writeRoles.isEmpty() ? writeRoles : allowRoles;
+        }
+
+        public boolean hasReadAllGrant(Who who) {
+            if (who == null || who.anonymous()) return false;
+            if (who.consoleAdmin() || who.function() || who.admin()) return true;
+            for (String r : readAllRoles) if (who.hasRole(r)) return true;
+            for (String m : readAllMenus) if (who.hasMenu(m)) return true;
+            return false;
+        }
+
+        private boolean matchesGate(List<String> requiredMenus, List<String> requiredRoles, Who who) {
+            if (requiredMenus.isEmpty() && requiredRoles.isEmpty()) return true;
             if (who != null && (who.consoleAdmin() || who.function() || who.admin())) return true;
             if (who == null || who.anonymous()) return false;
             for (String m : requiredMenus) if (who.hasMenu(m)) return true;
-            for (String r : allowRoles) if (who.hasRole(r)) return true;
+            for (String r : requiredRoles) if (who.hasRole(r)) return true;
             return false;
         }
 
         public void checkReadAccess(Who who) {
             if (who != null && (who.consoleAdmin() || who.function())) return;
             List<String> reqMenus = effectiveReadMenus();
-            if (reqMenus.isEmpty() && allowRoles.isEmpty()) return;
+            List<String> reqRoles = effectiveReadRoles();
+            if (reqMenus.isEmpty() && reqRoles.isEmpty()) return;
             requireLogin(who);
-            if (!matchesGate(reqMenus, who)) {
+            if (!matchesGate(reqMenus, reqRoles, who)) {
                 throw menuForbidden("当前账号无权访问该模块数据");
             }
         }
@@ -255,20 +310,21 @@ public final class CloudPolicy {
         public void checkWriteAccess(Who who) {
             if (who != null && (who.consoleAdmin() || who.function())) return;
             List<String> reqMenus = effectiveWriteMenus();
-            if (reqMenus.isEmpty() && allowRoles.isEmpty()) return;
+            List<String> reqRoles = effectiveWriteRoles();
+            if (reqMenus.isEmpty() && reqRoles.isEmpty()) return;
             requireLogin(who);
-            if (!matchesGate(reqMenus, who)) {
+            if (!matchesGate(reqMenus, reqRoles, who)) {
                 throw menuForbidden("当前账号无权操作该模块数据");
             }
         }
 
         public boolean canRead(Who who) {
             if (who != null && (who.consoleAdmin() || who.function())) return true;
-            if (!matchesGate(effectiveReadMenus(), who)) return false;
+            if (!matchesGate(effectiveReadMenus(), effectiveReadRoles(), who)) return false;
             Preset p = PRESETS.getOrDefault(preset, PRESETS.get(DEFAULT_PRESET));
             return switch (p.read()) {
                 case "all" -> true;
-                case "admin" -> who != null && !who.anonymous() && who.admin();
+                case "admin" -> who != null && !who.anonymous() && (who.admin() || hasReadAllGrant(who));
                 case "own", "own_admin" -> who != null && !who.anonymous();
                 default -> false;
             };
@@ -276,7 +332,7 @@ public final class CloudPolicy {
 
         public boolean canWrite(Who who) {
             if (who != null && (who.consoleAdmin() || who.function())) return true;
-            if (!matchesGate(effectiveWriteMenus(), who)) return false;
+            if (!matchesGate(effectiveWriteMenus(), effectiveWriteRoles(), who)) return false;
             Preset p = PRESETS.getOrDefault(preset, PRESETS.get(DEFAULT_PRESET));
             return switch (p.write()) {
                 case "all", "insert_all" -> true;
@@ -338,17 +394,40 @@ public final class CloudPolicy {
     static String readFilter(JsonNode policy, Who who) {
         TablePolicy tp = TablePolicy.fromJson(policy);
         tp.checkReadAccess(who);
-        return readFilter(preset(policy), who, tp.effectiveOwnerColumn());
+        if (who != null && (who.consoleAdmin() || who.function() || who.admin())) return null;
+        Preset p = preset(policy);
+        return switch (p.read()) {
+            case "all" -> null;
+            case "admin" -> {
+                requireLogin(who);
+                if (!tp.hasReadAllGrant(who)) throw denied("只有管理员能查看这张表");
+                yield null;
+            }
+            case "own", "own_admin" -> {
+                requireLogin(who);
+                if (tp.hasReadAllGrant(who)) yield null;
+                yield rowScopeExpr(tp, who);
+            }
+            default -> throw denied("没有读取权限");
+        };
+    }
+
+    static List<Object> readFilterParams(JsonNode policy, Who who) {
+        if (who == null || who.anonymous() || who.consoleAdmin() || who.function() || who.admin()) return List.of();
+        TablePolicy tp = TablePolicy.fromJson(policy);
+        if (tp.hasReadAllGrant(who)) return List.of();
+        String r = preset(policy).read();
+        if (!"own".equals(r) && !"own_admin".equals(r)) return List.of();
+        return rowScopeParams(tp, who);
     }
 
     private static String readFilter(Preset p, Who who, String ownerCol) {
-        if (who != null && (who.consoleAdmin() || who.function())) return null;
+        if (who != null && (who.consoleAdmin() || who.function() || who.admin())) return null;
         String colExpr = ownerFilterExpr(ownerCol);
         return switch (p.read()) {
             case "all" -> null;
             case "admin" -> { requireLogin(who); if (!who.admin()) throw denied("只有管理员能查看这张表"); yield null; }
-            case "own" -> { requireLogin(who); yield colExpr; }
-            case "own_admin" -> { requireLogin(who); yield who.admin() ? null : colExpr; }
+            case "own", "own_admin" -> { requireLogin(who); yield colExpr; }
             default -> throw denied("没有读取权限");
         };
     }
@@ -371,7 +450,7 @@ public final class CloudPolicy {
         checkInsert(preset(policy), who);
     }
 
-    /** 修改 / 删除：返回附加的 where 条件（只能改自己的时是 created_by = ? 或 ownerField = ?） */
+    /** 修改 / 删除：返回附加的 where 条件（支持 own / own_admin_read 下的 ownerField 或 owner-or-assignee） */
     static String writeFilter(Preset p, Who who) {
         return writeFilter(p, who, "created_by");
     }
@@ -379,7 +458,24 @@ public final class CloudPolicy {
     static String writeFilter(JsonNode policy, Who who) {
         TablePolicy tp = TablePolicy.fromJson(policy);
         tp.checkWriteAccess(who);
-        return writeFilter(preset(policy), who, tp.effectiveOwnerColumn());
+        if (who != null && (who.consoleAdmin() || who.function())) return null;
+        Preset p = preset(policy);
+        return switch (p.write()) {
+            case "all" -> null;
+            case "insert_all" -> { requireLogin(who); if (!who.admin()) throw denied("提交后只有管理员能修改"); yield null; }
+            case "admin" -> { requireLogin(who); if (!who.admin()) throw denied("只有管理员能修改"); yield null; }
+            case "own", "own_admin" -> { requireLogin(who); yield who.admin() ? null : rowScopeExpr(tp, who); }
+            case "function" -> throw denied("只能由云函数修改或删除，请通过应用内操作");
+            default -> throw denied("没有修改权限");
+        };
+    }
+
+    static List<Object> writeFilterParams(JsonNode policy, Who who) {
+        if (who == null || who.anonymous() || who.consoleAdmin() || who.function() || who.admin()) return List.of();
+        TablePolicy tp = TablePolicy.fromJson(policy);
+        String w = preset(policy).write();
+        if (!"own".equals(w) && !"own_admin".equals(w)) return List.of();
+        return rowScopeParams(tp, who);
     }
 
     private static String writeFilter(Preset p, Who who, String ownerCol) {
@@ -389,11 +485,32 @@ public final class CloudPolicy {
             case "all" -> null;
             case "insert_all" -> { requireLogin(who); if (!who.admin()) throw denied("提交后只有管理员能修改"); yield null; }
             case "admin" -> { requireLogin(who); if (!who.admin()) throw denied("只有管理员能修改"); yield null; }
-            case "own" -> { requireLogin(who); yield colExpr; }
-            case "own_admin" -> { requireLogin(who); yield who.admin() ? null : colExpr; }
+            case "own", "own_admin" -> { requireLogin(who); yield who.admin() ? null : colExpr; }
             case "function" -> throw denied("只能由云函数修改或删除，请通过应用内操作");
             default -> throw denied("没有修改权限");
         };
+    }
+
+    private static boolean includeAssignee(TablePolicy tp, Who who) {
+        return tp.hasAssigneeField()
+                && ("own".equals(tp.preset()) || "own_admin_read".equals(tp.preset()))
+                && who != null && !who.anonymous()
+                && who.loginName() != null && !who.loginName().isBlank();
+    }
+
+    private static String rowScopeExpr(TablePolicy tp, Who who) {
+        String ownerExpr = ownerFilterExpr(tp.effectiveOwnerColumn());
+        if (!includeAssignee(tp, who)) return ownerExpr;
+        return "(" + ownerExpr + " or lower(\"" + tp.assigneeField() + "\"::text) = lower(?))";
+    }
+
+    private static List<Object> rowScopeParams(TablePolicy tp, Who who) {
+        List<Object> params = new ArrayList<>(2);
+        params.add(ownerValue(tp, who));
+        if (includeAssignee(tp, who)) {
+            params.add(who.loginName());
+        }
+        return params;
     }
 
     private static String ownerFilterExpr(String ownerCol) {
@@ -403,7 +520,11 @@ public final class CloudPolicy {
 
     static String ownerValue(JsonNode policy, Who who) {
         if (who == null) return null;
-        TablePolicy tp = TablePolicy.fromJson(policy);
+        return ownerValue(TablePolicy.fromJson(policy), who);
+    }
+
+    private static String ownerValue(TablePolicy tp, Who who) {
+        if (who == null) return null;
         return tp.hasCustomOwnerField() ? who.loginName() : who.userId();
     }
 
@@ -416,6 +537,27 @@ public final class CloudPolicy {
             return Objects.equals(val, who.userId());
         }
         return val != null && who.loginName() != null && String.valueOf(val).equalsIgnoreCase(who.loginName());
+    }
+
+    static boolean isRowAssignee(JsonNode policy, Map<String, Object> row, Who who) {
+        if (who == null || who.anonymous() || row == null || who.loginName() == null || who.loginName().isBlank()) return false;
+        TablePolicy tp = TablePolicy.fromJson(policy);
+        if (!tp.hasAssigneeField()) return false;
+        if (!"own".equals(tp.preset()) && !"own_admin_read".equals(tp.preset())) return false;
+        Object val = row.get(tp.assigneeField());
+        return val != null && String.valueOf(val).equalsIgnoreCase(who.loginName());
+    }
+
+    static boolean isRowReadable(JsonNode policy, Map<String, Object> row, Who who) {
+        if (who != null && (who.consoleAdmin() || who.function() || who.admin())) return true;
+        TablePolicy tp = TablePolicy.fromJson(policy);
+        if (tp.hasReadAllGrant(who)) return true;
+        return isRowOwner(policy, row, who) || isRowAssignee(policy, row, who);
+    }
+
+    static boolean isRowUpdatable(JsonNode policy, Map<String, Object> row, Who who) {
+        if (who != null && (who.consoleAdmin() || who.function() || who.admin())) return true;
+        return isRowOwner(policy, row, who) || isRowAssignee(policy, row, who);
     }
 
     private static void requireLogin(Who who) {
@@ -469,6 +611,10 @@ public final class CloudPolicy {
             copyValidatedKeyList(t, clean, "allowRoles", "表 " + table + " 的 allowRoles");
             copyValidatedKeyList(t, clean, "readMenus", "表 " + table + " 的 readMenus");
             copyValidatedKeyList(t, clean, "writeMenus", "表 " + table + " 的 writeMenus");
+            copyValidatedKeyList(t, clean, "readRoles", "表 " + table + " 的 readRoles");
+            copyValidatedKeyList(t, clean, "writeRoles", "表 " + table + " 的 writeRoles");
+            copyValidatedKeyList(t, clean, "readAllRoles", "表 " + table + " 的 readAllRoles");
+            copyValidatedKeyList(t, clean, "readAllMenus", "表 " + table + " 的 readAllMenus");
 
             if (t.has("ownerField") && !t.get("ownerField").isNull()) {
                 if (!t.get("ownerField").isTextual()) throw ApiException.validation("表 " + table + " 的 ownerField 要是列名字符串");
@@ -478,6 +624,16 @@ public final class CloudPolicy {
                         throw ApiException.validation("表 " + table + " 的 ownerField「" + of + "」没有在 cloud/schema.sql 里声明");
                     }
                     clean.put("ownerField", of);
+                }
+            }
+            if (t.has("assigneeField") && !t.get("assigneeField").isNull()) {
+                if (!t.get("assigneeField").isTextual()) throw ApiException.validation("表 " + table + " 的 assigneeField 要是列名字符串");
+                String af = t.get("assigneeField").asText().trim();
+                if (!af.isEmpty()) {
+                    if (!cols.containsKey(af)) {
+                        throw ApiException.validation("表 " + table + " 的 assigneeField「" + af + "」没有在 cloud/schema.sql 里声明");
+                    }
+                    clean.put("assigneeField", af);
                 }
             }
 

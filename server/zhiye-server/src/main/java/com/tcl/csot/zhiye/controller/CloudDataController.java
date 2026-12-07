@@ -24,12 +24,12 @@ import java.util.Map;
 @RestController
 @RequestMapping({"/cloud/{appId}", "/__zhiye"})
 public class CloudDataController {
-    /** 值和列类型对不上、非空约束等：返回 400 和中文说明，应用可以直接提示用户 */
+    /** 值和列类型对不上、非空约束、并发恢复锁冲突等：返回明确中文说明，避免暴露 500 */
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
     public ResponseEntity<Map<String, Object>> badData(org.springframework.dao.DataAccessException e) {
         ApiException bad = CloudService.badValue(e);
         if (bad == null) throw e;
-        return ResponseEntity.badRequest().body(Map.of("code", bad.code(), "message", bad.getMessage()));
+        return ResponseEntity.status(bad.status()).body(Map.of("code", bad.code(), "message", bad.getMessage()));
     }
 
     public static final String ATTR_APP = "zhiye.site.app";
@@ -49,7 +49,7 @@ public class CloudDataController {
 
     private Ctx ctx(String appId, HttpServletRequest req) {
         if (req.getAttribute(ATTR_APP) instanceof String siteApp && appId == null)
-            return new Ctx(cloud.forSite(siteApp), (CloudPolicy.Who) req.getAttribute(ATTR_WHO));
+            return new Ctx(cloud.forPublishedSite(siteApp), (CloudPolicy.Who) req.getAttribute(ATTR_WHO));
         if (appId == null) throw ApiException.notFound("应用");
         String header = req.getHeader("Authorization");
         String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : header;

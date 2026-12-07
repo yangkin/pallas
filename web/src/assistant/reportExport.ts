@@ -1,7 +1,9 @@
 import { markdownToDocx } from '../lib/docx';
 import { marked, type Token, type Tokens } from 'marked';
 import { renderChartSvg, resolveKeys } from './charts';
-import type { AssistantPart, ChartSpec, KpiItem, ReportSpec, TableColumn } from './protocol';
+import { buildTableCsv, formatCsvCell, type AssistantPart, type ChartSpec, type KpiItem, type ReportSpec, type TableColumn } from './protocol';
+
+export { buildTableCsv, formatCsvCell };
 
 function triggerDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
@@ -679,14 +681,8 @@ export async function exportReportPdf(report: ReportSpec): Promise<void> {
   triggerDownload(`${report.title || '分析报告'}.pdf`, blob);
 }
 
-/** 导出 UTF-8 带 BOM 的 CSV，双击即可在 Excel 正确打开中文。 */
+/** 导出 UTF-8 带 BOM 的 CSV（含 Excel 公式注入中和：= / + / - / @ 前置 '，纯数字除外），双击即可在 Excel 正确打开中文。 */
 export function exportTableCsv(title: string, columns: TableColumn[], rows: Record<string, unknown>[]): void {
-  const cell = (v: unknown) => {
-    const s = String(v ?? '').replace(/\r?\n/g, ' ');
-    return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const header = columns.map((c) => cell(c.label)).join(',');
-  const body = rows.map((r) => columns.map((c) => cell(r[c.key])).join(',')).join('\r\n');
-  const bom = '\uFEFF';
-  triggerDownload(`${title || '数据明细'}.csv`, new Blob([bom + header + '\r\n' + body], { type: 'text/csv;charset=utf-8' }));
+  const csv = buildTableCsv(columns, rows);
+  triggerDownload(`${title || '数据明细'}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
 }

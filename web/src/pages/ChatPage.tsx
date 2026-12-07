@@ -24,6 +24,17 @@ import { confirmDialog } from '../components/ConfirmDialog';
 import { QuestionCard } from '../components/QuestionCard';
 import { splitQuestions } from '../lib/questionCard';
 import { loadDraft, saveDraft } from '../lib/drafts';
+import {
+  nextBuildWaitState,
+  shouldBlockAutoBuild,
+  shouldForceStartBuild,
+  type ConversationBuildWaitState,
+} from '../lib/workbenchHelpers';
+
+type ConversationWaitMeta = {
+  buildWaitState?: ConversationBuildWaitState;
+  buildWaitReason?: string;
+};
 
 export interface ChatNavigationState {
   initialMessage: string;
@@ -60,18 +71,19 @@ const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/.test(text);
 /** 用户明确表示暂缓构建/仍在分步给料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」）：绝不误触发创建 */
 export const DEFER_BUILD_REQUEST =
   /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
-export const START_REQUEST = /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)/;
+export const START_REQUEST = /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!怎么)(?<!如何)(?<!从何)(开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\n。！!]{0,12}开始)/;
 const STARTED_CLAIM = /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
 /** 模型偶尔会漏掉 [[build]] 却声称已经开工；只在这种自相矛盾时由前端兜底触发创建。 */
-function missedStart(messages: ChatMessage[], index: number): boolean {
+function missedStart(messages: ChatMessage[], index: number, waitState: ConversationBuildWaitState = 'idle'): boolean {
+  if (waitState === 'waiting_materials' || waitState === 'building') return false;
   const answer = messages[index];
   if (answer?.role !== 'assistant' || !STARTED_CLAIM.test(answer.content)) return false;
   if (messages.slice(index + 1).some((m) => m.role === 'assistant')) return false;
   for (let i = index - 1; i >= 0; i--) {
     if (messages[i].role === 'user') {
       const userText = parseEcosystemContext(messages[i].content).text || messages[i].content;
-      return !DEFER_BUILD_REQUEST.test(userText) && START_REQUEST.test(userText);
+      return !DEFER_BUILD_REQUEST.test(userText) && shouldForceStartBuild(userText);
     }
   }
   return false;
@@ -151,6 +163,11 @@ export function ChatPage() {
   const [waitingUpload, setWaitingUpload] = useState(false);
   const waitingUploadRef = useRef(false);
   const [building, setBuilding] = useState(false);
+  const [waitState, setWaitState] = useState<ConversationBuildWaitState>('idle');
+  const [waitReason, setWaitReason] = useState<string | undefined>(undefined);
+  const waitStateRef = useRef<ConversationBuildWaitState>('idle');
+  waitStateRef.current = waitState;
+  const buildTriggeredRef = useRef(false);
   const [sourceSaving, setSourceSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -248,6 +265,10 @@ export function ChatPage() {
     setActionError('');
     setAsking(false);
     setBuilding(false);
+    setWaitState('idle');
+    setWaitReason(undefined);
+    waitStateRef.current = 'idle';
+    buildTriggeredRef.current = false;
     setType(initial?.type ?? (id ? loadDraft<AppType>('chat-type:' + id) : null) ?? '开发网站');
     setModel(initial?.model ?? 'auto');
     modelTouched.current = !!initial?.model;
@@ -279,6 +300,12 @@ export function ChatPage() {
 
   useEffect(() => {
     if (!data) return;
+    const wm = data as typeof data & ConversationWaitMeta;
+    if (wm.buildWaitState && action.current !== 'ask') {
+      setWaitState(wm.buildWaitState);
+      waitStateRef.current = wm.buildWaitState;
+      setWaitReason(wm.buildWaitReason);
+    }
     setTitle((cur) => {
       if (data.title && data.title !== '新会话' && data.title !== '新对话') return data.title;
       return cur === '新会话' || cur === '新对话' ? (data.title || '新会话') : cur;
@@ -293,7 +320,7 @@ export function ChatPage() {
       if (data.assets) setAttachments(data.assets);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data?.title, data?.type, data?.model, data?.mode, data?.assets, initial, id]);
+  }, [data?.title, data?.type, data?.model, data?.mode, data?.assets, (data as (typeof data & ConversationWaitMeta) | undefined)?.buildWaitState, (data as (typeof data & ConversationWaitMeta) | undefined)?.buildWaitReason, initial, id]);
 
   useEffect(() => {
     if (data?.sources) setSources(data.sources);
@@ -333,15 +360,21 @@ export function ChatPage() {
     }
   };
 
-  const startBuild = async (selection?: { skills: SkillRef[] }) => {
-    if (!id || action.current) return;
+  const startBuild = async (selection?: { skills: SkillRef[] }, opts?: { manual?: boolean }) => {
+    if (!id || action.current || buildTriggeredRef.current) return;
+    if (!opts?.manual && waitStateRef.current === 'waiting_materials') return;
+    if (waitStateRef.current === 'building' || data?.appId) return;
     const buildSkills = selection?.skills ?? skills;
     if (active) {
       setActionError(`「${active.appName}」正在生成中，完成后再开始新的生成。`);
       return;
     }
+    const prevWait = waitStateRef.current;
+    buildTriggeredRef.current = true;
     action.current = 'build';
     setBuilding(true);
+    setWaitState('building');
+    waitStateRef.current = 'building';
     setActionError('');
     try {
       const app = await api.buildConversation(id, {
@@ -354,11 +387,17 @@ export function ChatPage() {
         ...(canUseAssistant && assistantPick ? { assistantEnabled: true, assistantPresetId: assistantPick.presetId } : {}),
       });
       qc.setQueryData(['app', app.id], app);
+      qc.setQueryData(['conversation', id], (old: typeof data) =>
+        old ? { ...old, buildWaitState: 'building', appId: app.id, appName: app.name, appPhase: app.phase } : old,
+      );
       void qc.invalidateQueries({ queryKey: ['apps'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
       navigate('/apps/' + app.id);
       toast(app.phase === 'generating' ? '需求很清晰，已跳过计划步骤，正在直接为你生成应用。' : '正在为你整理创造计划。');
     } catch (err) {
+      buildTriggeredRef.current = false;
+      setWaitState(prevWait);
+      waitStateRef.current = prevWait;
       setActionError(errorMessage(err));
     } finally {
       if (action.current === 'build') action.current = null;
@@ -450,7 +489,16 @@ export function ChatPage() {
     askAbort.current?.abort();
     askAbort.current = ctrl;
     const userPlain = parseEcosystemContext(content).text || content;
-    const deferred = DEFER_BUILD_REQUEST.test(userPlain);
+    const prevWait = waitStateRef.current;
+    const blockAutoBuild = shouldBlockAutoBuild({ text: userPlain, buildWaitState: prevWait });
+    const expectedWait = nextBuildWaitState(prevWait, userPlain);
+    setWaitState(expectedWait);
+    waitStateRef.current = expectedWait;
+    if (expectedWait === 'waiting_materials' && DEFER_BUILD_REQUEST.test(userPlain)) {
+      setWaitReason(userPlain.replace(/\s+/g, ' ').slice(0, 120));
+    } else if (expectedWait !== 'waiting_materials') {
+      setWaitReason(undefined);
+    }
     let answer = '';
     let thinking = '';
     let thinkSeconds: number | undefined;
@@ -463,7 +511,7 @@ export function ChatPage() {
         (text) => {
           if (!answer && thinking && thinkSeconds === undefined) thinkSeconds = Math.max(1, Math.round((Date.now() - stamp) / 1000));
           answer += text;
-          const detectedBuild = !deferred && hasBuildMarker(answer);
+          const detectedBuild = !blockAutoBuild && hasBuildMarker(answer);
           setMessages((list) =>
             list.map((m) =>
               m.id === assistantId
@@ -487,9 +535,27 @@ export function ChatPage() {
         },
       );
       // 优先认模型的 [[build]]；若用户已明确要求现在开始且模型声称在写却没给标记，也直接创建；
-      // 但若用户明确表示「先别开始 / 后面再发页面 / 到时再开始」，绝不擅自进入建应用流程。
-      const wantsBuild = !deferred && (/\[\[build(?::[^\]]*)?\]\]/.test(answer) || (START_REQUEST.test(userPlain) && STARTED_CLAIM.test(answer)));
+      // 但若本轮暂缓或会话处于持久化 waiting_materials 状态且本轮未明确开工，绝不擅自进入建应用流程。
+      const wantsBuild =
+        !blockAutoBuild &&
+        !data?.appId &&
+        (hasBuildMarker(answer) || (shouldForceStartBuild(userPlain) && STARTED_CLAIM.test(answer)));
       setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: stripBuildMarker(answer), pending: false, builtApp: wantsBuild } : m)));
+      // 同步服务端持久化的 buildWaitState，保证刷新或跨轮状态一致（已准备启动构建时不覆盖 building 状态）
+      if (!wantsBuild) {
+        void api.conversation(id).then((fresh) => {
+          if (buildTriggeredRef.current || waitStateRef.current === 'building') return;
+          const fm = fresh as typeof fresh & ConversationWaitMeta;
+          if (fm.buildWaitState) {
+            setWaitState(fm.buildWaitState);
+            waitStateRef.current = fm.buildWaitState;
+            setWaitReason(fm.buildWaitReason);
+          }
+          qc.setQueryData(['conversation', id], (old: typeof data) =>
+            old ? { ...old, buildWaitState: fm.buildWaitState, buildWaitReason: fm.buildWaitReason } : fresh,
+          );
+        }).catch(() => undefined);
+      }
       // 后端在首个用户消息时自动命名；这里同步一下标题，避免停留在「新会话」
       const cleanTitleText = parseEcosystemContext(content).text || content;
       setTitle((t) => (t === '新会话' || t === '新对话' ? cleanTitleText.replace(/\s+/g, ' ').slice(0, 20) : t));
@@ -750,12 +816,12 @@ export function ChatPage() {
                       </span>
                       <Icon name="arrow" />
                     </Link>
-                  ) : !message.pending && (message.builtApp || missedStart(messages, index) || stripBuildMarker(message.content) !== message.content) && !data?.appId ? (
+                  ) : !message.pending && waitState !== 'waiting_materials' && (message.builtApp || missedStart(messages, index, waitState) || stripBuildMarker(message.content) !== message.content) && !data?.appId ? (
                     <button
                       type="button"
                       className="conv-app-card"
                       disabled={building || Boolean(active)}
-                      onClick={() => void startBuild()}
+                      onClick={() => void startBuild(undefined, { manual: true })}
                     >
                       <span className="conv-app-icon"><Icon name="refresh" className={building ? 'spinning' : ''} /></span>
                       <span className="conv-app-info">
@@ -774,6 +840,29 @@ export function ChatPage() {
 
       <div className="conversation-composer-wrap">
         <div className="conversation-composer-inner">
+          {waitState === 'waiting_materials' && !data?.appId ? (
+            <div
+              className="conversation-buildbar"
+              role="status"
+              aria-live="polite"
+              title={waitReason ? `暂缓说明：${waitReason}` : undefined}
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                color: '#334155',
+              }}
+            >
+              <span>等待补充材料中 · 说「材料齐了，开始做」后启动生成</span>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy || Boolean(active)}
+                onClick={() => void startBuild(undefined, { manual: true })}
+              >
+                开始生成
+              </button>
+            </div>
+          ) : null}
           {active ? (
             <div className="conversation-buildbar">
               <span>「{active.appName}」正在生成</span>

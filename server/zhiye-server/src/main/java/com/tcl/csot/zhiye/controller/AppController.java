@@ -328,6 +328,43 @@ public class AppController {
         return publishReviews.cancel(ws(), id, reqId);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.app.ReleaseSnapshotService releaseSnapshots;
+
+    @GetMapping("/{id}/release-preview")
+    public Map<String, Object> releasePreview(@PathVariable String id,
+                                              @RequestParam(required = false) String versionId) {
+        return apps.releasePreview(ws(), id, versionId);
+    }
+
+    @GetMapping("/{id}/releases")
+    public List<Map<String, Object>> releases(@PathVariable String id) {
+        apps.require(ws(), id);
+        return releaseSnapshots == null ? List.of() : releaseSnapshots.history(id);
+    }
+
+    @GetMapping("/{id}/versions/{versionId}/rollback-preview")
+    public Map<String, Object> rollbackLivePreview(@PathVariable String id, @PathVariable String versionId) {
+        return apps.rollbackLivePreview(ws(), id, versionId);
+    }
+
+    @PostMapping("/{id}/versions/{versionId}/rollback-live")
+    public Map<String, Object> rollbackLive(@PathVariable String id,
+                                            @PathVariable String versionId,
+                                            jakarta.servlet.http.HttpServletRequest req) {
+        String workspaceId = ws();
+        String actor = authService == null ? null
+                : authService.currentUser(req).map(u -> u.loginName()).orElse(null);
+        Map<String, Object> res = apps.rollbackLive(workspaceId, id, versionId, actor);
+        if (platformLogs != null) {
+            platformLogs.info("lifecycle", "APP_LIVE_ROLLBACK", workspaceId, actor, id, null,
+                    "将线上站点从 V" + res.getOrDefault("previousPublishedVersionNumber", "")
+                            + " 切回 V" + res.getOrDefault("publishedVersionNumber", ""),
+                    null, res);
+        }
+        return res;
+    }
+
     @PostMapping("/{id}/publish")
     public Map<String, Object> publish(@PathVariable String id, @RequestBody(required = false) JsonNode body) {
         String workspaceId = ws();
@@ -358,6 +395,37 @@ public class AppController {
     private SkillHubController skillHub;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.template.TemplateRequirementsService templateRequirements;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.admin.AdminService adminService;
+
+    /** 应用归属人查看 6 大类交接前就绪度清单 */
+    @GetMapping("/{id}/handover-preview")
+    public Map<String, Object> handoverPreview(@PathVariable String id,
+                                               @RequestParam(required = false) String target,
+                                               @RequestParam(defaultValue = "true") boolean includeDataSources) {
+        apps.require(ws(), id);
+        if (adminService == null) {
+            throw com.tcl.csot.zhiye.exception.ApiException.validation("交接服务未就绪");
+        }
+        return adminService.handoverPreview(id, target, includeDataSources);
+    }
+
+    /** 接手人（新归属人）执行交接后实时体检校验（含可选原子回滚写探针） */
+    @PostMapping("/{id}/handover-verify")
+    public Map<String, Object> verifyHandover(@PathVariable String id,
+                                              @RequestBody(required = false) JsonNode body,
+                                              jakarta.servlet.http.HttpServletRequest req) {
+        String workspaceId = ws();
+        apps.require(workspaceId, id);
+        if (adminService == null) {
+            throw com.tcl.csot.zhiye.exception.ApiException.validation("交接服务未就绪");
+        }
+        boolean testWrite = body != null && body.path("testWrite").asBoolean(false);
+        String actor = authService == null ? workspaceId
+                : authService.currentUser(req).map(u -> u.loginName()).orElse(workspaceId);
+        return adminService.verifyHandover(workspaceId, id, actor, testWrite);
+    }
 
     /** 复刻自灵感社区的应用配置体检：实时检测缺失的数据源绑定、私有飞书连接器与单体服务环境变量 */
     @GetMapping("/{id}/setup-check")

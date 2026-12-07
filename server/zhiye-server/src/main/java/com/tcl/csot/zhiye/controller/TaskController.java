@@ -60,6 +60,8 @@ public class TaskController {
     private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.assistant.AppAssistantService appAssistantService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.task.TaskQueueService taskQueue;
 
     public TaskController(TaskService tasks, TaskEventRepository eventRepo, TaskEvents events, Views views, CurrentPrincipal principal,
                           com.tcl.csot.zhiye.repository.AppRepository apps, TaskSignals signals, com.tcl.csot.zhiye.repository.MessageRepository messages,
@@ -346,27 +348,130 @@ public class TaskController {
         return "application/octet-stream";
     }
 
-    /** 对话中途补充要求：只在 agent 正在编写时可用，其余情况 409 */
+    /** 只读任务进度摘要：不触发 steer，也不入队待发送消息 */
+    @GetMapping("/{id}/progress-summary")
+    public Map<String, Object> progressSummary(@PathVariable String id) {
+        TaskRow t = tasks.get(principal.workspaceId(), id);
+        Map<String, Object> latestTool = null;
+        var all = eventRepo.after(t.id(), 0);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            var ev = all.get(i);
+            if ("tool".equals(ev.type()) && ev.payload() != null) {
+                String name = ev.payload().path("name").asText("");
+                if ("todo_write".equals(name)) continue;
+                latestTool = new LinkedHashMap<>();
+                latestTool.put("name", name);
+                latestTool.put("summary", ev.payload().path("summary").asText(name));
+                latestTool.put("state", ev.payload().path("state").asText(""));
+                if (ev.payload().has("ok")) latestTool.put("ok", ev.payload().path("ok").asBoolean(true));
+                latestTool.put("createdAt", Db.iso(ev.createdAt()));
+                break;
+            }
+        }
+        int totalTodos = 0;
+        int doneTodos = 0;
+        String activeTodo = null;
+        if (t.todos() != null && t.todos().isArray()) {
+            for (JsonNode td : t.todos()) {
+                totalTodos++;
+                String st = td.path("status").asText("");
+                if ("completed".equals(st)) doneTodos++;
+                else if (activeTodo == null && "in_progress".equals(st)) activeTodo = td.path("content").asText("");
+            }
+        }
+        String phase = (t.phaseLabel() == null || t.phaseLabel().isBlank()) ? t.status() : t.phaseLabel();
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前状态：").append(phase).append("（").append(t.progress()).append("%）");
+        if (totalTodos > 0) {
+            sb.append("；待办 ").append(doneTodos).append('/').append(totalTodos).append(" 已完成");
+            if (activeTodo != null && !activeTodo.isBlank()) sb.append("（进行中：").append(activeTodo).append('）');
+        }
+        if (latestTool != null) {
+            sb.append("；最近步骤：").append(latestTool.get("summary"));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("taskId", t.id());
+        out.put("status", t.status());
+        out.put("phaseLabel", phase);
+        out.put("progress", t.progress());
+        out.put("todos", t.todos() != null && t.todos().isArray() ? t.todos() : List.of());
+        if (latestTool != null) out.put("latestTool", latestTool);
+        out.put("summary", sb.toString());
+        return out;
+    }
+
+    /** 对话中途补充要求：返回真实投递状态（applied_current_turn / pending_steer / queued_next_round）；终态或不可插话类型返回 409 */
     @PostMapping("/{id}/steer")
     public Map<String, Object> steer(@PathVariable String id, @RequestBody JsonNode body) {
-        TaskRow t = tasks.get(principal.workspaceId(), id);
+        String ws = principal.workspaceId();
+        TaskRow t = tasks.get(ws, id);
         String text = body == null ? "" : body.path("text").asText(body.path("content").asText("")).trim();
         if (text.isEmpty()) throw ApiException.validation("请输入要补充的内容");
         if (text.length() > 2000) throw ApiException.validation("补充内容最多 2000 字");
-        if (!"RUNNING".equals(t.status()) || !Set.of("generate", "modify").contains(t.type()))
+        if (!Set.of("generate", "modify").contains(t.type()) || t.terminal() || "CANCELLING".equals(t.status()))
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：只有 AI 正在编写时才可以");
+
+        // 已进入校验/保存阶段：直接转入下一轮队列，并如实返回 queued_next_round
+        if (Set.of("VERIFYING", "COMMITTING").contains(t.status())) {
+            return queueSteerForNextRound(ws, t, text, body);
+        }
+        if (!"RUNNING".equals(t.status())) {
+            throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 尚未进入编写阶段（正在准备或排队）");
+        }
+
+        boolean local = signals.isLocal(t.id());
         boolean ok;
         try {
-            // 任务在另一个实例里跑：经数据库转过去（那边约 1 秒内交给 agent）
-            ok = signals.isLocal(t.id()) ? signals.steer(t.id(), text)
+            // 本地执行中：直接注入活跃 runner；跨实例执行中：经数据库 task_signal 转交（等待目标 worker 轮询）
+            ok = local
+                    ? signals.steer(t.id(), text)
                     : taskRepo.postSignal(t.id(), "steer", null, com.tcl.csot.zhiye.util.Json.obj().put("text", text));
         } catch (UnsupportedOperationException | IllegalStateException e) {
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：" + e.getMessage());
         }
-        if (!ok) throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 不在编写阶段（正在准备、校验或保存）");
+        if (!ok) {
+            TaskRow latest = tasks.get(ws, id);
+            if (taskQueue != null && Set.of("VERIFYING", "COMMITTING").contains(latest.status())) {
+                return queueSteerForNextRound(ws, latest, text, body);
+            }
+            throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 不在编写阶段（正在准备、校验或保存）");
+        }
+        String deliveryStatus = local ? TaskSignals.STEER_APPLIED_CURRENT_TURN : TaskSignals.STEER_PENDING;
+        String deliveryLabel = TaskSignals.steerDeliveryLabel(deliveryStatus);
         var msg = messages.insertSteer(t.appId(), t.id(), text);
-        events.emit(t.id(), "steer", Map.of("text", text, "messageId", msg.id()));
-        return Map.of("message", views.message(msg), "task", views.task(tasks.get(principal.workspaceId(), id)));
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("text", text);
+        ev.put("messageId", msg.id());
+        ev.put("deliveryStatus", deliveryStatus);
+        ev.put("deliveryLabel", deliveryLabel);
+        events.emit(t.id(), "steer", ev);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("message", views.message(msg));
+        out.put("task", views.task(tasks.get(ws, id)));
+        out.put("deliveryStatus", deliveryStatus);
+        out.put("deliveryLabel", deliveryLabel);
+        return out;
+    }
+
+    private Map<String, Object> queueSteerForNextRound(String ws, TaskRow t, String text, JsonNode rawOptions) {
+        if (taskQueue == null) {
+            throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 不在编写阶段（正在校验或保存）");
+        }
+        Map<String, Object> queuedItem = taskQueue.enqueue(ws, t.id(), text, false, rawOptions);
+        String deliveryStatus = TaskSignals.STEER_QUEUED_NEXT_ROUND;
+        String deliveryLabel = TaskSignals.steerDeliveryLabel(deliveryStatus);
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("text", text);
+        if (queuedItem.get("id") != null) ev.put("queuedId", queuedItem.get("id"));
+        ev.put("deliveryStatus", deliveryStatus);
+        ev.put("deliveryLabel", deliveryLabel);
+        events.emit(t.id(), "steer", ev);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("queued", queuedItem);
+        out.put("task", views.task(tasks.get(ws, t.id())));
+        out.put("deliveryStatus", deliveryStatus);
+        out.put("deliveryLabel", deliveryLabel);
+        return out;
     }
 
     /** 确认卡：用户对 agent 请求的操作（如启用云服务）做出选择 */
@@ -393,7 +498,9 @@ public class TaskController {
         // 随「继续」说的话记成补充要求，对话和进度里都能看到
         if (accept && !text.isEmpty()) {
             var msg = messages.insertSteer(t.appId(), t.id(), text);
-            events.emit(t.id(), "steer", Map.of("text", text, "messageId", msg.id()));
+            String ds = signals.isLocal(t.id()) ? TaskSignals.STEER_APPLIED_CURRENT_TURN : TaskSignals.STEER_PENDING;
+            events.emit(t.id(), "steer", Map.of("text", text, "messageId", msg.id(),
+                    "deliveryStatus", ds, "deliveryLabel", TaskSignals.steerDeliveryLabel(ds)));
         }
         return Map.of("ok", true, "accept", accept);
     }

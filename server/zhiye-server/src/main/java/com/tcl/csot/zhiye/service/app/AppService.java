@@ -72,6 +72,10 @@ public class AppService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService appAssistants;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReleaseSnapshotService releaseSnapshots;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.CloudService cloudService;
 
     public AppRow require(String ws, String id) {
         return apps.find(ws, id).orElseThrow(() -> ApiException.notFound("应用"));
@@ -981,6 +985,13 @@ public class AppService {
 
     /** 审核通过后（或未开启发布审核门禁时）执行正式发布上线。 */
     public Map<String, Object> publishApproved(String ws, String id, String versionId) {
+        return publishApproved(ws, id, versionId, null, null, "publish", null, null);
+    }
+
+    public Map<String, Object> publishApproved(String ws, String id, String versionId,
+                                               com.tcl.csot.zhiye.service.cloud.AccessService.Access accessOverride,
+                                               Map<String, JsonNode> policyOverrides,
+                                               String source, String actor, String note) {
         AppRow app = require(ws, id);
         if (app.isSkill()) throw skillNotPublishable();
         if (app.isScript()) throw scriptNotPublishable();
@@ -989,7 +1000,7 @@ public class AppService {
         String vid = versionId == null || versionId.isBlank() ? app.currentVersionId() : versionId;
         if (vid == null) throw ApiException.conflict("INVALID_PHASE", "请先完成生成再发布");
         VersionRow v = versions.find(vid).filter(x -> x.appId().equals(app.id())).orElseThrow(() -> ApiException.notFound("版本"));
-        var acc = accessService.get(app.id());
+        var acc = accessOverride != null ? accessOverride : accessService.get(app.id());
         List<String> sourcesNeedLogin = acc.needsLogin() ? List.of() : accessService.sourcesNeedingLogin(app.id());
         if (!sourcesNeedLogin.isEmpty())
             throw ApiException.conflict("ACCESS_MISMATCH", "数据源 " + String.join("、", sourcesNeedLogin)
@@ -1001,17 +1012,175 @@ public class AppService {
             } catch (Exception e) {
                 throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "DEPLOY_FAILED", "单体服务部署失败：" + e.getMessage());
             }
-            versionService.publishInternal(app.id(), v.id());
-            return Map.of("siteUrl", views.siteUrl(app.slug()), "versionId", v.id());
+            var outcome = versionService.publishInternal(app.id(), v.id(), acc, policyOverrides, source, actor, note);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("siteUrl", views.siteUrl(app.slug()));
+            out.put("versionId", v.id());
+            out.put("versionNumber", v.number());
+            out.put("releaseSnapshotId", outcome.releaseSnapshotId());
+            out.put("autoBackup", outcome.autoBackup() == null ? null : outcome.autoBackup().toMap());
+            return out;
         }
         if (versions.build(v.buildId()).isEmpty()) throw ApiException.conflict("BUILD_MISSING", "这个版本没有可用的构建产物");
         // 20.4.3：表的权限需要知道「是谁」，但应用是内网公开（谁都能打开、没人登录）——发布出去就会全部报错，先拦下
-        List<String> needLogin = acc.needsLogin() ? List.of() : accessService.tablesNeedingLogin(app.id());
+        List<String> needLogin = acc.needsLogin() ? List.of() : accessService.tablesNeedingLoginForVersion(app.id(), v.id(), policyOverrides);
         if (!needLogin.isEmpty())
             throw ApiException.conflict("ACCESS_MISMATCH", "数据表 " + String.join("、", needLogin)
                     + " 的权限需要知道是谁在用，但应用现在是「内网公开」。请在发布设置里改成「员工登录」，或在数据控制台把这些表改成「所有人可看可改」/「免登录可提交」");
-        versionService.publishInternal(app.id(), v.id());
-        return Map.of("siteUrl", views.siteUrl(app.slug()), "versionId", v.id());
+        var outcome = versionService.publishInternal(app.id(), v.id(), acc, policyOverrides, source, actor, note);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("siteUrl", views.siteUrl(app.slug()));
+        out.put("versionId", v.id());
+        out.put("versionNumber", v.number());
+        out.put("releaseSnapshotId", outcome.releaseSnapshotId());
+        out.put("autoBackup", outcome.autoBackup() == null ? null : outcome.autoBackup().toMap());
+        return out;
+    }
+
+    /** 预览本次发布与当前线上的版本、权限、表结构、数据影响和验证结果差异 */
+    public Map<String, Object> releasePreview(String ws, String id, String versionId) {
+        AppRow app = require(ws, id);
+        String vid = versionId == null || versionId.isBlank() ? app.currentVersionId() : versionId;
+        if (vid == null) throw ApiException.conflict("INVALID_PHASE", "还没有可发布的版本");
+        VersionRow v = versions.find(vid).filter(x -> x.appId().equals(app.id())).orElseThrow(() -> ApiException.notFound("版本"));
+        if (releaseSnapshots == null) return Map.of("versionId", v.id(), "versionNumber", v.number());
+        return releaseSnapshots.buildReleaseManifest(app, v, accessService.get(app.id()));
+    }
+
+    /** 「将线上切回旧版」执行前预览：明确展示将恢复的页面/权限快照以及已有业务数据的处理方式 */
+    public Map<String, Object> rollbackLivePreview(String ws, String id, String targetVersionId) {
+        AppRow app = require(ws, id);
+        if (app.publishedVersionId() == null) {
+            throw ApiException.conflict("NOT_PUBLISHED", "应用尚未发布上线，无需切换线上版本");
+        }
+        VersionRow currentLive = versions.find(app.publishedVersionId()).orElseThrow(() -> ApiException.notFound("线上版本"));
+        VersionRow target = versions.find(targetVersionId).filter(x -> x.appId().equals(app.id()))
+                .orElseThrow(() -> ApiException.notFound("目标版本"));
+        if (target.id().equals(app.publishedVersionId())) {
+            throw ApiException.conflict("ALREADY_PUBLISHED", "线上当前已经是 V" + target.number());
+        }
+        boolean wasPublished = releaseSnapshots != null && releaseSnapshots.previouslyPublishedVersionIds(app.id()).contains(target.id());
+        var targetSnapOpt = releaseSnapshots == null ? Optional.<ReleaseSnapshotService.ReleaseSnapshot>empty()
+                : releaseSnapshots.latestForVersion(app.id(), target.id());
+        var targetAccess = targetSnapOpt.map(ReleaseSnapshotService.ReleaseSnapshot::access)
+                .orElseGet(() -> accessService.getPublished(app.id()));
+        var targetSchema = targetSnapOpt.isPresent()
+                ? new com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot(
+                targetSnapOpt.get().tableSchemas(), targetSnapOpt.get().tablePolicies())
+                : (cloudService != null && cloudService.isOn(app.id())
+                ? cloudService.inspectVersionSchemaSnapshot(app.id(), target.id())
+                : com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot.EMPTY);
+
+        var liveAccess = accessService.getPublished(app.id());
+        var liveSchema = (cloudService != null && cloudService.isOn(app.id()))
+                ? cloudService.readPublishedSchemaSnapshot(app.id())
+                : com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot.EMPTY;
+        Map<String, Long> rowCounts = (cloudService != null && cloudService.isOn(app.id()))
+                ? cloudService.rowCounts(cloudService.forSite(app.id()))
+                : Map.of();
+        Map<String, Object> diff = releaseSnapshots == null ? Map.of()
+                : releaseSnapshots.computeDiff(currentLive, liveAccess, liveSchema, target, targetAccess, targetSchema, rowCounts);
+        long totalRows = rowCounts.values().stream().mapToLong(Long::longValue).sum();
+        boolean reviewBlocked = props != null && props.publish().reviewRequired() && !wasPublished;
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("appId", app.id());
+        out.put("currentPublishedVersion", views.versionRef(currentLive));
+        out.put("targetVersion", views.versionRef(target));
+        out.put("wasPublished", wasPublished);
+        out.put("hasReleaseSnapshot", targetSnapOpt.isPresent());
+        out.put("canRollbackDirect", !reviewBlocked);
+        if (reviewBlocked) {
+            out.put("blockedReason", "V" + target.number() + " 从未通过发布审核上线，不能跳过审批直接切回；请先恢复到编辑区并提交发布审核。");
+        }
+        out.put("restoredAccess", ReleaseSnapshotService.accessToMap(targetAccess));
+        out.put("currentPublishedAccess", ReleaseSnapshotService.accessToMap(liveAccess));
+        out.put("diff", diff);
+        out.put("totalExistingRows", totalRows);
+        out.put("rowCounts", rowCounts);
+        out.put("whatWillRestore", "将线上站点从 V" + currentLive.number() + " 切回 V" + target.number()
+                + (targetSnapOpt.isPresent() ? "（同步恢复 V" + target.number() + " 上线时的访问范围、角色菜单与表权限快照）" : "（同步恢复 V" + target.number() + " 的表结构与权限声明）")
+                + "；编辑区当前草稿保持不变。");
+        boolean oversizeForAutoBackup = totalRows > 10_000L;
+        String backupHint = (cloudService == null || !cloudService.isOn(app.id()))
+                ? "当前未启用云数据库，无需备份业务数据。"
+                : oversizeForAutoBackup
+                ? "当前云表共 " + totalRows + " 条记录（超过 10,000 行自动快照上限），切回时自动备份会超限跳过，建议先按表导出 CSV 备份。"
+                : "切回前系统会尝试自动备份一份当前数据（成功、超限跳过或失败均会明确展示）。";
+        out.put("estimatedBackupStatus", (cloudService == null || !cloudService.isOn(app.id()))
+                ? "not_applicable" : (oversizeForAutoBackup ? "may_skip_oversize" : "will_backup"));
+        out.put("estimatedBackupMessage", backupHint);
+        out.put("dataHandling", "已有 " + totalRows + " 条业务记录全部保留，不会被删除或覆盖；" + backupHint + " 若新版曾新增字段，已写入的数据继续安全保存在数据库中。");
+        return out;
+    }
+
+    /** 「将线上切回旧版」：切换 published_version_id 与线上权限/表策略快照回指定历史版本，保留全部业务记录与当前草稿 */
+    public Map<String, Object> rollbackLive(String ws, String id, String targetVersionId, String actor) {
+        AppRow app = require(ws, id);
+        if (app.isSkill()) throw skillNotPublishable();
+        if (app.isScript()) throw scriptNotPublishable();
+        if (app.publishedVersionId() == null) {
+            throw ApiException.conflict("NOT_PUBLISHED", "应用尚未发布上线，无需切换线上版本");
+        }
+        if (tasks.activeForApp(app.id()).isPresent()) throw ApiException.busy();
+        VersionRow currentLive = versions.find(app.publishedVersionId()).orElseThrow(() -> ApiException.notFound("线上版本"));
+        VersionRow target = versions.find(targetVersionId).filter(x -> x.appId().equals(app.id()))
+                .orElseThrow(() -> ApiException.notFound("目标版本"));
+        if (target.id().equals(app.publishedVersionId())) {
+            throw ApiException.conflict("ALREADY_PUBLISHED", "线上当前已经是 V" + target.number());
+        }
+        boolean wasPublished = releaseSnapshots != null && releaseSnapshots.previouslyPublishedVersionIds(app.id()).contains(target.id());
+        if (props != null && props.publish().reviewRequired() && !wasPublished) {
+            throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "PUBLISH_REVIEW_REQUIRED",
+                    "V" + target.number() + " 从未通过发布审核上线，不能跳过审批直接切回线上；请先恢复到编辑区再提交发布审核");
+        }
+        if (!app.isService() && versions.build(target.buildId()).isEmpty()) {
+            throw ApiException.conflict("BUILD_MISSING", "V" + target.number() + " 没有可用的构建产物，无法切回线上");
+        }
+        var snapOpt = releaseSnapshots == null ? Optional.<ReleaseSnapshotService.ReleaseSnapshot>empty()
+                : releaseSnapshots.latestForVersion(app.id(), target.id());
+        var restoredAccess = snapOpt.map(ReleaseSnapshotService.ReleaseSnapshot::access)
+                .orElseGet(() -> accessService.getPublished(app.id()));
+        Map<String, JsonNode> restoredPolicies = snapOpt.map(ReleaseSnapshotService.ReleaseSnapshot::tablePolicies).orElse(null);
+
+        if (app.isService()) {
+            if (monolithService == null) throw ApiException.conflict("SERVICE_DISABLED", "当前环境未启用单体后端托管服务");
+            try {
+                monolithService.publishDeploy(app, target);
+            } catch (Exception e) {
+                throw new ApiException(org.springframework.http.HttpStatus.BAD_REQUEST, "DEPLOY_FAILED", "单体服务切回部署失败：" + e.getMessage());
+            }
+        }
+        String note = "将线上从 V" + currentLive.number() + " 切回 V" + target.number();
+        boolean explicitEmptySchema = snapOpt.isPresent() && snapOpt.get().tableSchemas().isEmpty();
+        var outcome = versionService.publishInternal(app.id(), target.id(), restoredAccess, restoredPolicies, "rollback", actor, note, explicitEmptySchema);
+        var backup = outcome.autoBackup();
+        String backupMsg = "";
+        if (backup != null) {
+            if ("succeeded".equals(backup.status())) {
+                backupMsg = " 切回前自动备份成功（快照 " + backup.snapshotId() + "，共 " + backup.totalRows() + " 条）。";
+            } else if ("skipped_oversize".equals(backup.status())) {
+                backupMsg = " ⚠️ 切回前自动备份已超限跳过（" + backup.reason() + "；" + backup.nextAction() + "）。";
+            } else if ("failed".equals(backup.status())) {
+                backupMsg = " ⚠️ 切回前自动备份失败（" + backup.reason() + "；" + backup.nextAction() + "）。";
+            }
+        }
+        messages.insert(app.id(), "system",
+                "已将线上站点从 V" + currentLive.number() + " 切回 V" + target.number()
+                        + "（已恢复 V" + target.number() + " 的线上页面与权限规则，已有业务记录与编辑区草稿均完整保留）。" + backupMsg,
+                null, null, "ok");
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("siteUrl", views.siteUrl(app.slug()));
+        out.put("previousPublishedVersionId", currentLive.id());
+        out.put("previousPublishedVersionNumber", currentLive.number());
+        out.put("publishedVersionId", target.id());
+        out.put("publishedVersionNumber", target.number());
+        out.put("restoredFromSnapshot", snapOpt.isPresent());
+        out.put("releaseSnapshotId", outcome.releaseSnapshotId());
+        out.put("autoBackup", backup == null ? null : backup.toMap());
+        return out;
     }
 
     public static ApiException skillNotPublishable() {

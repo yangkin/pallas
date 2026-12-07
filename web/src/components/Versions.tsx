@@ -15,12 +15,24 @@ interface RowProps {
   appName: string;
   version: Version;
   compact?: boolean;
+  hasPublished?: boolean;
   onOpenApp?: () => void;
   onPreview: () => void;
   onRestore: () => void;
+  onRollbackLive?: () => void;
 }
 
-export function VersionRow({ appId, appName, version: v, compact, onOpenApp, onPreview, onRestore }: RowProps) {
+export function VersionRow({
+  appId,
+  appName,
+  version: v,
+  compact,
+  hasPublished,
+  onOpenApp,
+  onPreview,
+  onRestore,
+  onRollbackLive,
+}: RowProps) {
   const qc = useQueryClient();
   const [fav, setFav] = useState(v.favorite);
   useEffect(() => setFav(v.favorite), [v.favorite]);
@@ -54,8 +66,8 @@ export function VersionRow({ appId, appName, version: v, compact, onOpenApp, onP
             <div className="version-top">
               <span className="version-number">V{v.number}</span>
               {v.note ? <span className="version-note">{v.note}</span> : null}
-              {v.isCurrent ? <span className="tiny-badge current">当前版本</span> : null}
-              {v.isPublished ? <span className="tiny-badge online">线上版本</span> : null}
+              {v.isCurrent ? <span className="tiny-badge current">当前草稿</span> : null}
+              {v.isPublished ? <span className="tiny-badge online">线上运行中</span> : v.wasPublished ? <span className="tiny-badge">曾上线</span> : null}
             </div>
             <h3>
               {v.title}
@@ -73,8 +85,8 @@ export function VersionRow({ appId, appName, version: v, compact, onOpenApp, onP
                 {v.title}
                 {v.restoredFromNumber ? <small className="restored-from"> · 恢复自 V{v.restoredFromNumber}</small> : null}
               </h3>
-              {v.isCurrent ? <span className="tiny-badge current">当前版本</span> : null}
-              {v.isPublished ? <span className="tiny-badge online">线上版本</span> : null}
+              {v.isCurrent ? <span className="tiny-badge current">当前草稿</span> : null}
+              {v.isPublished ? <span className="tiny-badge online">线上运行中</span> : v.wasPublished ? <span className="tiny-badge">曾上线</span> : null}
               {v.note ? <span className="version-note">{v.note}</span> : null}
             </div>
             <div className="version-author">
@@ -99,10 +111,30 @@ export function VersionRow({ appId, appName, version: v, compact, onOpenApp, onP
           <Icon name="eye" />
           {compact ? null : <span>预览</span>}
         </button>
-        <button type="button" className="text-button" disabled={v.isCurrent} aria-label={`恢复 ${appName} V${v.number}`} onClick={onRestore}>
+        <button
+          type="button"
+          className="text-button"
+          disabled={v.isCurrent}
+          title="仅将该版本代码与规则复制到编辑区草稿，不改线上站点与业务数据"
+          aria-label={`恢复 ${appName} V${v.number} 到编辑区`}
+          onClick={onRestore}
+        >
           <Icon name="history" />
-          {compact ? null : <span>恢复</span>}
+          <span>{compact ? '到编辑区' : '恢复到编辑区'}</span>
         </button>
+        {onRollbackLive && hasPublished && !v.isPublished ? (
+          <button
+            type="button"
+            className="text-button"
+            title="将线上站点切回此版本（同步恢复该版本上线时的权限规则，保留已有业务记录）"
+            aria-label={`将线上切回 ${appName} V${v.number}`}
+            onClick={onRollbackLive}
+            style={{ color: '#b45309' }}
+          >
+            <Icon name="globe" />
+            <span>{compact ? '切回线上' : '将线上切回此版'}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className={`icon-button bookmark ${fav ? 'is-starred' : ''}`}
@@ -200,7 +232,7 @@ export function VersionPreviewModal({
           </button>
           <button className="primary-button" disabled={v.isCurrent} onClick={onRestore}>
             <Icon name="history" />
-            恢复此版本
+            恢复到编辑区
           </button>
         </>
       }
@@ -255,7 +287,7 @@ export function RestoreModal({
   };
   return (
     <Modal
-      title={`恢复到 V${v.number}？`}
+      title={`将 V${v.number} 恢复到编辑区？`}
       onClose={onClose}
       footer={
         <>
@@ -263,7 +295,7 @@ export function RestoreModal({
             再想想
           </button>
           <button className="primary-button" disabled={busy} onClick={() => void confirm()}>
-            {busy ? '正在恢复…' : '确认恢复'}
+            {busy ? '正在恢复到编辑区…' : '确认恢复到编辑区'}
           </button>
         </>
       }
@@ -274,14 +306,157 @@ export function RestoreModal({
         </span>
         <h3>{v.title}</h3>
         <p>
-          {appName} · {fmtDate(v.createdAt)} {fmtTime(v.createdAt)}
+          {appName} · V{v.number} · {fmtDate(v.createdAt)} {fmtTime(v.createdAt)}
         </p>
       </div>
-      <div className="notice-box">
-        恢复会创建一个新版本，已有记录会保留。
-        <br />
-        线上版本不会自动改变，确认效果后可以再发布。
+      <div className="notice-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div>
+          <b>操作类型：恢复到编辑区（仅影响草稿与预览）</b>
+        </div>
+        <div>• <b>将会恢复：</b>把 V{v.number} 的页面代码、云表字段声明与权限规则复制为新草稿版本。</div>
+        <div>• <b>线上站点与已有业务记录：</b>线上当前运行的版本<b>不会改变</b>，云数据库中的已有业务记录<b>全部保留、不会被删除</b>。</div>
+        <div style={{ color: '#64748b', fontSize: 11.5 }}>
+          如需直接切换线上用户看到的版本，请使用「将线上切回旧版」；如需回退表内数据，请前往「云服务 → 数据库 → 数据快照」。
+        </div>
       </div>
+      {error ? (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </Modal>
+  );
+}
+
+/** 「将线上切回旧版」确认弹窗：展示将恢复的线上版本/权限快照以及已有业务记录处理说明 */
+export function LiveRollbackModal({
+  appId,
+  appName,
+  version: v,
+  onClose,
+  onDone,
+}: {
+  appId: string;
+  appName: string;
+  version: Version;
+  onClose: () => void;
+  onDone?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const invalidate = useInvalidateApp();
+  const previewQ = useQuery({
+    queryKey: ['rollback-preview', appId, v.id],
+    queryFn: () => api.rollbackLivePreview(appId, v.id),
+  });
+  const pv = previewQ.data;
+  const confirm = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.rollbackLive(appId, v.id);
+      invalidate(appId);
+      const bk = res.autoBackup;
+      const bkNote = !bk || bk.status === 'not_applicable'
+        ? ''
+        : bk.status === 'succeeded'
+          ? ` 自动备份成功（快照 ${bk.snapshotId}，${bk.totalRows ?? 0} 条）。`
+          : bk.status === 'skipped_oversize'
+            ? ` ⚠️ 自动备份已超限跳过（${bk.reason || '数据超限'}；${bk.nextAction || '建议导出 CSV'}）。`
+            : ` ⚠️ 自动备份失败（${bk.reason || '异常'}；${bk.nextAction || '请手动备份'}）。`;
+      toast(
+        `线上站点已从 V${res.previousPublishedVersionNumber} 切回 V${res.publishedVersionNumber}，已有业务记录完整保留。${bkNote}`,
+        bk && (bk.status === 'skipped_oversize' || bk.status === 'failed') ? 'error' : undefined,
+      );
+      onDone?.();
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const permChanges = [
+    ...(pv?.diff?.accessChanges ?? []),
+    ...(pv?.diff?.permissionChanges ?? []),
+  ];
+  return (
+    <Modal
+      title={`将线上站点切回 V${v.number}？`}
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          <button className="subtle-button" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button
+            className="primary-button"
+            disabled={busy || previewQ.isLoading || Boolean(previewQ.error) || (pv ? !pv.canRollbackDirect : true)}
+            onClick={() => void confirm()}
+          >
+            {busy ? '正在切回线上…' : `确认将线上切回 V${v.number}`}
+          </button>
+        </>
+      }
+    >
+      <div className="restore-preview">
+        <span className="restore-icon" style={{ background: '#fef3c7', color: '#b45309' }}>
+          <Icon name="globe" />
+        </span>
+        <h3>
+          {appName} · 切回至 V{v.number}（{v.title}）
+        </h3>
+        <p>
+          {pv
+            ? `当前线上：V${pv.currentPublishedVersion.number} → 切回目标：V${pv.targetVersion.number}`
+            : `V${v.number} · ${fmtDate(v.createdAt)} ${fmtTime(v.createdAt)}`}
+        </p>
+      </div>
+      {previewQ.isLoading ? (
+        <p className="muted-note">正在核对版本快照与业务数据影响…</p>
+      ) : previewQ.error ? (
+        <p className="inline-error" role="alert">
+          {errorMessage(previewQ.error)}
+        </p>
+      ) : pv ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
+          {!pv.canRollbackDirect && pv.blockedReason ? (
+            <div className="inline-error" role="alert">
+              {pv.blockedReason}
+            </div>
+          ) : null}
+          <div className="notice-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div>
+              <b>操作类型：将线上切回旧版（立即对线上同事生效）</b>
+            </div>
+            <div>• <b>将会恢复：</b>{pv.whatWillRestore}</div>
+            <div>• <b>已有业务记录：</b>{pv.dataHandling}</div>
+            <div>• <b>编辑区草稿：</b>工作台当前草稿不受影响，可继续修改调试。</div>
+          </div>
+          {permChanges.length > 0 ? (
+            <div
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 8,
+                padding: 10,
+                background: '#f8fafc',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <b style={{ color: '#334155' }}>切回后线上权限将同步恢复为 V{v.number} 的规则：</b>
+              <ul style={{ margin: 0, paddingLeft: 16, color: '#475569' }}>
+                {permChanges.map((c, idx) => (
+                  <li key={idx}>
+                    <b>{c.label}</b>：{c.before} → {c.after}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {error ? (
         <p className="inline-error" role="alert">
           {error}
@@ -296,18 +471,24 @@ export function VersionSheet({
   appName,
   versions,
   loading,
+  hasPublished,
   onClose,
   onPreview,
   onRestore,
+  onRollbackLive,
+  onOpenDataSnapshots,
   appId,
 }: {
   appId: string;
   appName: string;
   versions: Version[];
   loading: boolean;
+  hasPublished?: boolean;
   onClose: () => void;
   onPreview: (v: Version) => void;
   onRestore: (v: Version) => void;
+  onRollbackLive?: (v: Version) => void;
+  onOpenDataSnapshots?: () => void;
 }) {
   const [sheetTab, setSheetTab] = useState<'versions' | 'checkpoints'>('versions');
   const [q, setQ] = useState('');
@@ -396,6 +577,49 @@ export function VersionSheet({
         </div>
         {sheetTab === 'versions' ? (
           <>
+            <div
+              style={{
+                margin: '0 0 10px',
+                padding: '9px 11px',
+                borderRadius: 8,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                fontSize: 11.5,
+                color: '#475569',
+                lineHeight: 1.55,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+              }}
+            >
+              <div>
+                <b>三种恢复操作互不混淆：</b>
+              </div>
+              <div>
+                1. <b>恢复到编辑区</b>：仅复制历史代码与规则为草稿，不动线上与业务数据；
+              </div>
+              <div>
+                2. <b>将线上切回旧版</b>：把线上站点与规则切回曾上线的版本，保留全部业务记录；
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                <span>
+                  3. <b>恢复业务数据</b>：仅回退云数据库记录，不改代码版本。
+                </span>
+                {onOpenDataSnapshots ? (
+                  <button
+                    type="button"
+                    className="text-button"
+                    style={{ fontSize: 11.5, padding: '1px 6px', color: '#2563eb' }}
+                    onClick={() => {
+                      onClose();
+                      onOpenDataSnapshots();
+                    }}
+                  >
+                    前往数据快照 →
+                  </button>
+                ) : null}
+              </div>
+            </div>
             <label className="search-field">
               <Icon name="search" />
               <input placeholder="输入标题搜索" aria-label="搜索当前应用版本" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -409,8 +633,10 @@ export function VersionSheet({
                   appName={appName}
                   version={v}
                   compact
+                  hasPublished={hasPublished}
                   onPreview={() => onPreview(v)}
                   onRestore={() => onRestore(v)}
+                  onRollbackLive={onRollbackLive ? () => onRollbackLive(v) : undefined}
                 />
               ))}
               {!loading && !rows.length ? (

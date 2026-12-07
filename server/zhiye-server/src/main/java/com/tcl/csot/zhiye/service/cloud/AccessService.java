@@ -101,16 +101,104 @@ public class AccessService {
                 .optional().orElse(new Access("public", List.of(), List.of(), RbacConfig.EMPTY));
     }
 
+    /** 读取已发布线上站点生效的访问与 RBAC 快照；若老应用尚未对齐则先按历史版本对齐，避免漏带草稿分叉 */
+    public Access getPublished(String appId) {
+        if (cloudService != null) {
+            cloudService.ensurePublishedSchemaState(appId);
+        }
+        return jdbc.sql("""
+                select published_level, published_members, published_admins, published_rbac_config,
+                       level, members, admins, rbac_config
+                from app_site_access where app_id = ?
+                """).param(appId)
+                .query((rs, i) -> {
+                    String pubLevel = rs.getString(1);
+                    if (pubLevel != null && !pubLevel.isBlank()) {
+                        return new Access(
+                                pubLevel,
+                                rs.getString(2) == null ? List.of() : Json.read(rs.getString(2), new TypeReference<List<String>>() {}),
+                                rs.getString(3) == null ? List.of() : Json.read(rs.getString(3), new TypeReference<List<String>>() {}),
+                                parseRbac(rs.getString(4)));
+                    }
+                    return new Access(
+                            rs.getString(5),
+                            Json.read(rs.getString(6), new TypeReference<List<String>>() {}),
+                            Json.read(rs.getString(7), new TypeReference<List<String>>() {}),
+                            parseRbac(rs.getString(8)));
+                })
+                .optional().orElse(new Access("public", List.of(), List.of(), RbacConfig.EMPTY));
+    }
+
+    /** 将指定的访问与 RBAC 快照提升为线上已发布生效配置（不影响草稿列，用于发布、审批生效、线上回退） */
+    public Access promotePublished(String appId, Access snapshot) {
+        Access src = snapshot == null ? get(appId) : snapshot;
+        String level = (src.level() == null || !LEVELS.contains(src.level())) ? "public" : src.level();
+        List<String> m = src.members() == null ? List.of() : src.members();
+        List<String> a = src.admins() == null ? List.of() : src.admins();
+        RbacConfig r = src.rbac() == null ? RbacConfig.EMPTY : src.rbac();
+        jdbc.sql("""
+                insert into app_site_access (
+                    app_id, level, members, admins, rbac_config,
+                    published_level, published_members, published_admins, published_rbac_config, published_updated_at, updated_at
+                ) values (?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?::jsonb, now(), now())
+                on conflict (app_id) do update set
+                    published_level = excluded.published_level,
+                    published_members = excluded.published_members,
+                    published_admins = excluded.published_admins,
+                    published_rbac_config = excluded.published_rbac_config,
+                    published_updated_at = now()
+                """).params(
+                appId, level, Json.write(m), Json.write(a), Json.write(r),
+                level, Json.write(m), Json.write(a), Json.write(r)
+        ).update();
+        return getPublished(appId);
+    }
+
+    /** 从任意 JSON 节点解析 RbacConfig（供发布快照 / 回退恢复复用） */
+    public static RbacConfig parseRbacNode(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) return RbacConfig.EMPTY;
+        return parseRbac(Json.write(node));
+    }
+
     /** 兼容旧 4 参更新：保留已有 rbac_config，避免管理后台或旧客户端覆盖菜单权限配置 */
     public Access update(AppRow app, String level, List<String> members, List<String> admins) {
-        return update(app.id(), level, members, admins, null);
+        return update(app, level, members, admins, null, null);
     }
 
     public Access update(AppRow app, String level, List<String> members, List<String> admins, RbacConfig rbac) {
-        return update(app.id(), level, members, admins, rbac);
+        return update(app, level, members, admins, rbac, null);
+    }
+
+    /**
+     * 更新草稿访问与 RBAC 配置；当应用已上线且存在未发布新草稿、待审发布单、开启发布审核或修改了 RBAC 时，
+     * 严禁直接篡改线上 published_* 配置，确保草稿修改不干扰线上用户（审批/发布后再同步上线）。
+     */
+    public Access update(AppRow app, String level, List<String> members, List<String> admins, RbacConfig rbac, Boolean applyToLive) {
+        Access updated = updateDraft(app.id(), level, members, admins, rbac);
+        boolean syncLive;
+        if (Boolean.TRUE.equals(applyToLive)) {
+            syncLive = true;
+        } else if (Boolean.FALSE.equals(applyToLive)) {
+            syncLive = false;
+        } else {
+            boolean published = app.publishedVersionId() != null && !app.publishedVersionId().isBlank();
+            boolean sameVersion = published && app.publishedVersionId().equals(app.currentVersionId());
+            boolean reviewRequired = props != null && props.publish() != null && props.publish().reviewRequired();
+            boolean hasPendingReview = published && hasPendingPublishRequest(app.id());
+            // 仅在「未开启发布审核 + 无待审单 + 线上与草稿同版本 + 未改 RBAC」的轻量访问名单调整下沿用即时同步
+            syncLive = published && sameVersion && !reviewRequired && !hasPendingReview && rbac == null;
+        }
+        if (syncLive) {
+            promotePublished(app.id(), updated);
+        }
+        return updated;
     }
 
     public Access update(String appId, String level, List<String> members, List<String> admins, RbacConfig rbac) {
+        return updateDraft(appId, level, members, admins, rbac);
+    }
+
+    private Access updateDraft(String appId, String level, List<String> members, List<String> admins, RbacConfig rbac) {
         if (level == null || !LEVELS.contains(level)) throw ApiException.validation("访问级别只能是：内网公开 / 员工登录 / 指定人员");
         if (!"public".equals(level) && !auth.ssoEnabled())
             throw new ApiException(HttpStatus.CONFLICT, "SSO_UNAVAILABLE", "当前环境还没有接入公司统一登录，暂时只能选「内网公开」");
@@ -130,6 +218,12 @@ public class AccessService {
                     """).params(appId, level, Json.write(m), Json.write(a), Json.write(clean)).update();
         }
         return get(appId);
+    }
+
+    private boolean hasPendingPublishRequest(String appId) {
+        Boolean b = jdbc.sql("select exists(select 1 from publish_request where app_id = ? and status = 'pending')")
+                .param(appId).query(Boolean.class).single();
+        return Boolean.TRUE.equals(b);
     }
 
     private static RbacConfig parseRbac(String raw) {
@@ -300,10 +394,19 @@ public class AccessService {
     }
 
     public boolean isAdmin(String appId, SsoUser user) {
+        return isAdmin(appId, user, false);
+    }
+
+    public boolean isAdminPublished(String appId, SsoUser user) {
+        return isAdmin(appId, user, true);
+    }
+
+    public boolean isAdmin(String appId, SsoUser user, boolean published) {
         if (user == null) return false;
         if (author(appId).map(a -> a.id().equals(user.id())
                 || (a.loginName() != null && a.loginName().equalsIgnoreCase(user.loginName()))).orElse(false)) return true;
-        return containsLoginIgnoreCase(get(appId).admins(), user.loginName());
+        Access acc = published ? getPublished(appId) : get(appId);
+        return containsLoginIgnoreCase(acc.admins(), user.loginName());
     }
 
     public boolean canVisit(String appId, Access access, SsoUser user) {
@@ -312,7 +415,8 @@ public class AccessService {
         if ("login".equals(access.level())) return true;
         return containsLoginIgnoreCase(access.members(), user.loginName())
                 || containsLoginIgnoreCase(access.admins(), user.loginName())
-                || isAdmin(appId, user);
+                || author(appId).map(a -> a.id().equals(user.id())
+                || (a.loginName() != null && a.loginName().equalsIgnoreCase(user.loginName()))).orElse(false);
     }
 
     /** 仅凭 SSO 登录名判断是否允许访问该已发布应用（用于非平台白名单员工的站点免平台直连鉴权） */
@@ -327,7 +431,14 @@ public class AccessService {
     }
 
     private CloudPolicy.ParsedPolicies declaredPolicies(String appId) {
-        return cloudService == null ? CloudPolicy.ParsedPolicies.EMPTY : cloudService.readPoliciesMeta(appId);
+        return declaredPolicies(appId, false);
+    }
+
+    private CloudPolicy.ParsedPolicies declaredPolicies(String appId, boolean published) {
+        if (cloudService == null) return CloudPolicy.ParsedPolicies.EMPTY;
+        if (!published) return cloudService.readPoliciesMeta(appId);
+        String pubVerId = apps.findById(appId).map(AppRow::publishedVersionId).orElse(null);
+        return pubVerId == null ? CloudPolicy.ParsedPolicies.EMPTY : cloudService.readPoliciesMeta(appId, pubVerId);
     }
 
     private List<CloudPolicy.MenuDef> mergedMenus(CloudPolicy.ParsedPolicies declared, RbacConfig rbac) {
@@ -352,10 +463,10 @@ public class AccessService {
         return map;
     }
 
-    private CloudPolicy.Who attachGrants(String appId, CloudPolicy.Who base) {
+    private CloudPolicy.Who attachGrants(String appId, CloudPolicy.Who base, boolean published) {
         if (base == null || base.anonymous()) return CloudPolicy.Who.ANON;
-        Access acc = get(appId);
-        CloudPolicy.ParsedPolicies declared = declaredPolicies(appId);
+        Access acc = published ? getPublished(appId) : get(appId);
+        CloudPolicy.ParsedPolicies declared = declaredPolicies(appId, published);
         List<CloudPolicy.MenuDef> allMenus = mergedMenus(declared, acc.rbac());
         Map<String, CloudPolicy.RoleDef> roleMap = mergedRoleMap(declared, acc.rbac());
 
@@ -381,14 +492,22 @@ public class AccessService {
     }
 
     public CloudPolicy.Who who(String appId, SsoUser user) {
+        return who(appId, user, false);
+    }
+
+    public CloudPolicy.Who whoPublished(String appId, SsoUser user) {
+        return who(appId, user, true);
+    }
+
+    public CloudPolicy.Who who(String appId, SsoUser user, boolean published) {
         if (user == null) return CloudPolicy.Who.ANON;
         CloudPolicy.Who base = new CloudPolicy.Who(
                 user.id(),
                 user.loginName(),
                 user.realName() == null ? user.loginName() : user.realName(),
-                isAdmin(appId, user)
+                isAdmin(appId, user, published)
         );
-        return attachGrants(appId, base);
+        return attachGrants(appId, base, published);
     }
 
     /**
@@ -401,18 +520,33 @@ public class AccessService {
     public CloudPolicy.Who previewWho(String appId, String role) {
         if ("anon".equals(role)) return CloudPolicy.Who.ANON;
         if ("member".equals(role)) {
-            return attachGrants(appId, new CloudPolicy.Who("preview-member", "preview-member", "示例员工", false));
+            return attachGrants(appId, new CloudPolicy.Who("preview-member", "preview-member", "示例员工", false), false);
         }
         if (role != null && role.startsWith("member:")) {
             String login = role.substring("member:".length()).trim();
             if (!login.isEmpty()) {
-                return attachGrants(appId, new CloudPolicy.Who("preview:" + login, login, login + "（预览）", false));
+                var realUser = jdbc.sql("""
+                        select id, login_name, real_name
+                        from app_user
+                        where lower(login_name) = lower(?)
+                        order by last_login_at desc nulls last, created_at desc
+                        limit 1
+                        """).param(login)
+                        .query((rs, i) -> new String[]{rs.getString(1), rs.getString(2), rs.getString(3)})
+                        .optional();
+                if (realUser.isPresent()) {
+                    String[] u = realUser.get();
+                    String realLogin = (u[1] != null && !u[1].isBlank()) ? u[1] : login;
+                    String realName = (u[2] != null && !u[2].isBlank()) ? u[2] : realLogin;
+                    return attachGrants(appId, new CloudPolicy.Who(u[0], realLogin, realName + "（预览）", false), false);
+                }
+                return attachGrants(appId, new CloudPolicy.Who("preview:" + login, login, login + "（预览）", false), false);
             }
         }
         CloudPolicy.Who authorWho = author(appId)
                 .map(a -> new CloudPolicy.Who(a.id(), a.loginName(), a.realName() == null ? a.loginName() : a.realName(), true))
                 .orElse(new CloudPolicy.Who("author", "author", "我（作者）", true));
-        return attachGrants(appId, authorWho);
+        return attachGrants(appId, authorWho, false);
     }
 
     /** 表的预设或菜单门禁需要知道「是谁」、访问级别却是内网公开：发布前拦下 */
@@ -421,6 +555,19 @@ public class AccessService {
                 .param(appId)
                 .query((rs, i) -> CloudPolicy.TablePolicy.fromJson(Json.read(rs.getString(2))).needsLogin() ? rs.getString(1) : null)
                 .list().stream().filter(Objects::nonNull).toList();
+    }
+
+    /** 指定版本的云表权限校验（供按版本发布或审批通过时精确校验，不受更新的草稿干扰） */
+    public List<String> tablesNeedingLoginForVersion(String appId, String versionId, Map<String, JsonNode> policyOverrides) {
+        if (cloudService == null || !cloudService.isOn(appId)) return List.of();
+        Map<String, JsonNode> policies = (policyOverrides != null && !policyOverrides.isEmpty())
+                ? policyOverrides
+                : cloudService.inspectVersionSchemaSnapshot(appId, versionId).policies();
+        List<String> need = new ArrayList<>();
+        for (var e : policies.entrySet()) {
+            if (CloudPolicy.TablePolicy.fromJson(e.getValue()).needsLogin()) need.add(e.getKey());
+        }
+        return need;
     }
 
     /** 控制台/发布视图用的表权限摘要（表名、行级预设、菜单/角色门禁、自定义归属字段） */
@@ -436,7 +583,12 @@ public class AccessService {
                     m.put("allowRoles", tp.allowRoles());
                     m.put("readMenus", tp.readMenus());
                     m.put("writeMenus", tp.writeMenus());
+                    m.put("readRoles", tp.readRoles());
+                    m.put("writeRoles", tp.writeRoles());
+                    m.put("readAllRoles", tp.readAllRoles());
+                    m.put("readAllMenus", tp.readAllMenus());
                     if (tp.ownerField() != null) m.put("ownerField", tp.ownerField());
+                    if (tp.assigneeField() != null) m.put("assigneeField", tp.assigneeField());
                     return m;
                 }).list();
     }
@@ -472,8 +624,16 @@ public class AccessService {
 
     /** 注入到页面的 window.zhiye.user：{id, loginName, name, email, admin, roles, menus}；未登录为 null */
     public Map<String, Object> userView(String appId, SsoUser user) {
+        return userView(appId, user, false);
+    }
+
+    public Map<String, Object> userViewPublished(String appId, SsoUser user) {
+        return userView(appId, user, true);
+    }
+
+    public Map<String, Object> userView(String appId, SsoUser user, boolean published) {
         if (user == null) return null;
-        CloudPolicy.Who w = who(appId, user);
+        CloudPolicy.Who w = who(appId, user, published);
         Map<String, Object> m = new LinkedHashMap<>(user.view());
         m.put("name", m.remove("realName"));
         m.put("admin", w.admin());
@@ -545,6 +705,29 @@ public class AccessService {
         m.put("tablesNeedingLogin", tablesNeedingLogin(app.id()));
         m.put("sourcesNeedingLogin", sourcesNeedingLogin(app.id()));
         m.put("presets", CloudPolicy.presetViews());
+        boolean isPublished = app.publishedVersionId() != null && !app.publishedVersionId().isBlank();
+        if (isPublished) {
+            Access pub = getPublished(app.id());
+            boolean hasDrift = !Objects.equals(a.level(), pub.level())
+                    || !new LinkedHashSet<>(a.members()).equals(new LinkedHashSet<>(pub.members()))
+                    || !new LinkedHashSet<>(a.admins()).equals(new LinkedHashSet<>(pub.admins()))
+                    || !Json.write(a.rbac()).equals(Json.write(pub.rbac()));
+            Map<String, Object> pubView = new LinkedHashMap<>();
+            pubView.put("level", pub.level());
+            pubView.put("members", pub.members());
+            pubView.put("admins", pub.admins());
+            pubView.put("rbac", pub.rbac());
+            pubView.put("hasDrift", hasDrift);
+            m.put("publishedAccess", pubView);
+            boolean sameVer = app.publishedVersionId().equals(app.currentVersionId());
+            boolean reviewRequired = props != null && props.publish() != null && props.publish().reviewRequired();
+            m.put("draftOnlySave", !sameVer || reviewRequired || hasPendingPublishRequest(app.id()));
+            m.put("legacyReconcileAudit", cloudService != null ? cloudService.readPublishedReconcileAudit(app.id()) : null);
+        } else {
+            m.put("publishedAccess", null);
+            m.put("draftOnlySave", false);
+            m.put("legacyReconcileAudit", null);
+        }
         return m;
     }
 }

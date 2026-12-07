@@ -56,7 +56,8 @@ export class AssistantStreamError extends Error {
 
 export interface StreamHandlers {
   onStatus?: (label: string) => void;
-  onStepDone?: (step: { label: string; detail: string }) => void;
+  onStepDone?: (step: { label: string; detail: string; ok?: boolean }) => void;
+  onVerifiedMetric?: (metric: Record<string, unknown>) => void;
   onResetDelta?: () => void;
   onDelta: (text: string) => void;
   onProvenance?: (prov: ProvenancePayload) => void;
@@ -120,7 +121,13 @@ export async function streamAssistantChat(
     }
     if (ev === 'delta' && typeof data.text === 'string') handlers.onDelta(data.text);
     else if (ev === 'status' && typeof data.label === 'string') handlers.onStatus?.(data.label);
-    else if (ev === 'step_done') handlers.onStepDone?.({ label: String(data.label ?? ''), detail: String(data.detail ?? '') });
+    else if (ev === 'step_done') {
+      handlers.onStepDone?.({
+        label: String(data.label ?? ''),
+        detail: String(data.detail ?? ''),
+        ...(typeof data.ok === 'boolean' ? { ok: data.ok } : {}),
+      });
+    } else if (ev === 'verified_metric') handlers.onVerifiedMetric?.(data);
     else if (ev === 'reset_delta') handlers.onResetDelta?.();
     else if (ev === 'provenance') handlers.onProvenance?.(data as unknown as ProvenancePayload);
     else if (ev === 'done') {

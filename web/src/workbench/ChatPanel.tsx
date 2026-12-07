@@ -5,20 +5,33 @@ import { ApiError, api, errorMessage, newIdempotencyKey } from '../api/client';
 import { api as convApi } from '../api/conversation';
 import { qk, useMessages, useMeta } from '../api/queries';
 import type { TaskStreamState } from '../api/sse';
-import { isScriptApp, isServiceApp, isTerminal, type AppDetail, type Asset, type ElementContext, type Message, type QueuedMessage, type Task, type Version } from '../api/types';
+import { isScriptApp, isServiceApp, isTerminal, type AppDetail, type Asset, type ElementContext, type Message, type QueuedMessage, type Task, type VerifyCheck, type Version } from '../api/types';
 import { Icon } from '../lib/icons';
 import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
 import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
 import { buildSkillNameMap, resolveSkillBadges } from '../lib/skillBadges';
 import {
+  BACK_TO_PLAN_RE,
   MAX_STEER_CHARS,
+  REGEN_TASK_RE,
+  RESUME_TASK_RE,
   buildAskHistory,
   buildRetryTaskOptions,
   formatModelBadge,
+  formatSteerDeliveryToast,
+  formatStoppedTaskExplanation,
+  formatTaskProgressSummary,
+  isProgressQuery,
+  isReadOnlyStoppedQuestion,
+  isStopReasonQuery,
   shortModelLabel,
+  steerDeliveryLabel,
+  summarizeCompletionChanges,
+  summarizeVerifyChecks,
   validateRunningSendLength,
   type ModelBadgeInfo,
+  type SteerDeliveryStatus,
 } from '../lib/workbenchHelpers';
 import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
@@ -30,7 +43,7 @@ import { AppAssistantModal } from './AppAssistantModal';
 import { styleFor } from '../components/Thumbnail';
 import { PlanCard } from './PlanCard';
 import { TaskCard } from './TaskCard';
-import { Timeline } from './Timeline';
+import { Timeline, type SteerDeliveryInfo } from './Timeline';
 import { computeChatCardPlacement, isDupSystemMessage } from './chatOrdering';
 import { Markdown, NextSteps, splitNext } from '../lib/markdown';
 
@@ -73,10 +86,6 @@ interface Props {
   onClearElementSelection?: () => void;
 }
 
-/** 当首次生成已停止且处于 stopped 阶段时，用户说「继续 / 接着做（可附带补充）」直接走 resume */
-const RESUME_TASK_RE =
-  /^(继续|接着做|继续做|恢复)(这个|那个|刚才的?|上个|上一轮|当前)?(任务|修改|生成)?(吧)?(?:[，,。.:：\s]+([\s\S]+))?$/;
-
 /** 计划待确认阶段：用户直接说「开始做 / 可以了 / 立即执行」时直接启动生成，无需点按钮 */
 const PLAN_START_RE =
   /^(?:(?:好的?|可以了?|没问题|没意见|同意|确认|通过|满意|就这样|就按这个|按这个来?)[，,、\s]*)?(?:开始|开始做|开始生成|立即执行|执行|生成|动手|开工|开干)(?:吧|啦|了)?[。！!～~]*$|^(?:可以了|没问题|就这样吧?|按这个来吧?|按这个做吧?|没意见)[。！!～~]*$/;
@@ -86,9 +95,21 @@ const CONFIRM_YES_RE = /^(?:确认|确定|好|好的|可以|行|同意|启用|�
 const CONFIRM_NO_RE = /^(?:取消|不用|不要|算了|拒绝|不启用|不开|不开通|暂不启用|暂不开通|先不启用|先不开通|不了|就在这里|就在当前|就在当前应用|就在当前改|当前应用|不新开)(?:吧|啦|了)?[。！!～~]*$/;
 const CONTINUE_DECLINE_RE = /^(?:先到这里|先停|停吧|停止|暂停|不用继续|不要继续|暂不继续|不了|算了)(?:吧|了)?[。！!～~]*$/;
 
-/** 已停止 / 失败首轮生成阶段的快捷对话控制 */
-const REGEN_TASK_RE = /^(?:重新生成|重新开始|重来|重新做|重试|再试一次|再生成一次)(?:吧|了)?[。！!～~]*$/;
-const BACK_TO_PLAN_RE = /^(?:返回修改计划|返回计划|修改计划|改计划|回到计划|放弃|算了|先不做|不要做了?|取消)(?:吧|了)?[。！!～~]*$/;
+interface LocalReadOnlyNote {
+  id: string;
+  kind: 'progress' | 'stop_reason';
+  question: string;
+  answer: string;
+  createdAt: string;
+}
+
+type SteerTaskResponse = {
+  message?: Message;
+  queued?: QueuedMessage;
+  task: Task;
+  deliveryStatus?: SteerDeliveryStatus;
+  deliveryLabel?: string;
+};
 
 /** 启用云服务后自动发给 AI 的那句话 */
 const CLOUD_DESIGN_PROMPT = '云服务已启用。请按这个应用现在的功能设计表结构和数据权限，把数据改成云端读写。';
@@ -175,6 +196,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [removingQueued, setRemovingQueued] = useState<string | null>(null);
   /** 任务运行中发送模式：默认直接插话纠偏（steerTask），用户可随时切为加入下一轮队列 */
   const [runningSendMode, setRunningSendMode] = useState<'steer' | 'queue'>('steer');
+  /** 只读进度查询 / 停止原因说明气泡（不触发 steer、入队或 resume） */
+  const [localNotes, setLocalNotes] = useState<LocalReadOnlyNote[]>([]);
+  /** 每条 steer 消息的真实投递状态（applied_current_turn / pending_steer / queued_next_round） */
+  const [steerDeliveriesByMsgId, setSteerDeliveriesByMsgId] = useState<Record<string, SteerDeliveryInfo>>({});
+  const [steerDeliveriesByText, setSteerDeliveriesByText] = useState<Record<string, SteerDeliveryInfo>>({});
   /** 存在已暂停/可继续的检查点任务时，发送全新指令前的二次确认 */
   const [discardWarn, setDiscardWarn] = useState<null | { rawContent: string; forceModify: boolean }>(null);
   const [planUpdatedTick, setPlanUpdatedTick] = useState(0);
@@ -210,6 +236,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     setPlanUpdatedTick(0);
     setSuppressPlanAuto(false);
     setDiscardWarn(null);
+    setLocalNotes([]);
+    setSteerDeliveriesByMsgId({});
+    setSteerDeliveriesByText({});
     setError('');
   }, [app.id]);
 
@@ -242,7 +271,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(id);
-  }, [count, app.phase, planUpdatedTick, stream.taskId]);
+  }, [count, localNotes.length, app.phase, planUpdatedTick, stream.taskId]);
 
   const chatAssets = useChat((s) => s.assets);
   const chatHint = useChat((s) => s.hint);
@@ -509,6 +538,24 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       const content = rawContent || (!runningTaskId && currentAssets.length ? '请根据我附上的参考内容帮我处理' : '');
       if (!content) return;
       composer.dismissPasteNotice();
+    // 运行中纯进度查询（如「现在做到哪了？」）：只读拉取最新任务快照并回复，绝不调用 steerTask 或 enqueueQueued
+    if (runningTaskId && currentAssets.length === 0 && chatSkills.length === 0 && isProgressQuery(content)) {
+      setSending(true);
+      setError('');
+      try {
+        const freshTask = await api.getTask(runningTaskId).catch(() => stream.task);
+        const answer = formatTaskProgressSummary({ task: freshTask, stream });
+        const nowIso = new Date().toISOString();
+        setLocalNotes((prev) => [
+          ...prev,
+          { id: `local-prog-${Date.now()}`, kind: 'progress', question: content, answer, createdAt: nowIso },
+        ]);
+        setDraft('');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     // 正在等「继续」「方案确认」「云服务确认」或「文件存储确认」：输入框里说的话直接作为回复发给当前任务，不进队列
     const waitingPromptConfirm =
       runningTaskId && stream.taskId === runningTaskId && stream.confirm?.state === 'pending' && (stream.confirm.kind === 'continue' || stream.confirm.kind === 'choice')
@@ -602,8 +649,30 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         return;
       }
     }
-    // 首轮生成已停止 / 失败阶段：全对话操控「继续 / 补充继续 / 重新生成 / 返回改计划」（支持同时附带 HTML/ZIP/图片等参考文件）
+    // 首轮生成已停止 / 失败阶段：先拦截只读原因询问（绝不误触 resume/retry/generate），其余走全对话操控
     if (!runningTaskId && (app.phase === 'stopped' || app.phase === 'failed')) {
+      if (isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
+        setSending(true);
+        setError('');
+        try {
+          const targetId = stream.taskId ?? appTasksQ.data?.[0]?.id ?? null;
+          const freshTask = targetId ? await api.getTask(targetId).catch(() => stream.task ?? appTasksQ.data?.[0] ?? null) : (stream.task ?? null);
+          const answer = formatStoppedTaskExplanation({
+            task: freshTask,
+            phase: app.phase,
+            fallbackPhaseLabel: stream.phaseLabel,
+            fallbackProgress: stream.progress,
+          });
+          setLocalNotes((prev) => [
+            ...prev,
+            { id: `local-stop-${Date.now()}`, kind: 'stop_reason', question: content, answer, createdAt: new Date().toISOString() },
+          ]);
+          setDraft('');
+        } finally {
+          setSending(false);
+        }
+        return;
+      }
       if (otherBusy) {
         setError(`「${otherBusy.name}」正在运行任务，完成后再试。`);
         return;
@@ -717,37 +786,62 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       try {
         if (effectiveRunningMode === 'steer') {
           try {
-            const res = await api.steerTask(runningTaskId, fullContent);
-            if (res.message) {
-              qc.setQueryData<Message[]>(qk.messages(app.id), (old) => {
-                const prev = old ?? [];
-                return prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message];
-              });
+            const res = (await api.steerTask(runningTaskId, fullContent)) as SteerTaskResponse;
+            const status: SteerDeliveryStatus = res.deliveryStatus ?? 'pending_steer';
+            const label = res.deliveryLabel?.trim() || steerDeliveryLabel(status);
+            const info: SteerDeliveryInfo = { status, label };
+            setSteerDeliveriesByText((prev) => ({ ...prev, [fullContent]: info, [content]: info }));
+            if (status === 'queued_next_round') {
+              if (res.queued) {
+                const queuedItem = res.queued;
+                qc.setQueryData<QueuedMessage[]>(['queued', app.id], (old) => {
+                  const prev = old ?? [];
+                  return prev.some((q) => q.id === queuedItem.id) ? prev : [...prev, queuedItem];
+                });
+              }
+              void qc.invalidateQueries({ queryKey: ['queued', app.id] });
+              setDraft('');
+              setEcosystems([]);
+              setQueueOpen(true);
+              toast(formatSteerDeliveryToast(status, label));
+            } else {
+              if (res.message) {
+                const msgItem = res.message;
+                setSteerDeliveriesByMsgId((prev) => ({ ...prev, [msgItem.id]: info }));
+                qc.setQueryData<Message[]>(qk.messages(app.id), (old) => {
+                  const prev = old ?? [];
+                  return prev.some((m) => m.id === msgItem.id) ? prev : [...prev, msgItem];
+                });
+              }
+              setDraft('');
+              setEcosystems([]);
+              toast(formatSteerDeliveryToast(status, label));
             }
-            setDraft('');
-            setEcosystems([]);
-            toast('已直接插话纠偏，AI 将在当前任务中立即参考。');
           } catch (steerErr) {
             if (steerErr instanceof ApiError && steerErr.code === 'NOT_STEERABLE') {
               const item = await api.enqueueQueued(runningTaskId, fullContent, queueOpts);
+              const qInfo: SteerDeliveryInfo = { status: 'queued_next_round', label: steerDeliveryLabel('queued_next_round') };
+              setSteerDeliveriesByText((prev) => ({ ...prev, [fullContent]: qInfo, [content]: qInfo }));
               qc.setQueryData<QueuedMessage[]>(['queued', app.id], (old) => [...(old ?? []), item]);
               void qc.invalidateQueries({ queryKey: ['queued', app.id] });
               setDraft('');
               setEcosystems([]);
               setQueueOpen(true);
-              toast('当前任务已进入校验/保存阶段，已自动改为加入下一轮队列。');
+              toast(formatSteerDeliveryToast('queued_next_round'));
             } else {
               throw steerErr;
             }
           }
         } else {
           const item = await api.enqueueQueued(runningTaskId, fullContent, queueOpts);
+          const qInfo: SteerDeliveryInfo = { status: 'queued_next_round', label: steerDeliveryLabel('queued_next_round') };
+          setSteerDeliveriesByText((prev) => ({ ...prev, [fullContent]: qInfo, [content]: qInfo }));
           qc.setQueryData<QueuedMessage[]>(['queued', app.id], (old) => [...(old ?? []), item]);
           void qc.invalidateQueries({ queryKey: ['queued', app.id] });
           setDraft('');
           setEcosystems([]);
           setQueueOpen(true);
-          toast('已加入下一轮队列');
+          toast('已安排到下一轮：将在当前任务完成后自动执行。');
         }
       } catch (err) {
         setError(errorMessage(err));
@@ -787,8 +881,35 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         }
         return;
       }
-      setDiscardWarn({ rawContent, forceModify });
-      return;
+      // 只读询问停止/失败原因（如「刚才为什么停了？」）：直接用真实任务元数据回复，不恢复也不丢弃检查点
+      if (currentAssets.length === 0 && isStopReasonQuery(content)) {
+        setSending(true);
+        setError('');
+        try {
+          const freshTask = await api.getTask(resumableCheckpointTask.id).catch(() => resumableCheckpointTask);
+          const answer = formatStoppedTaskExplanation({
+            task: freshTask,
+            phase: app.phase,
+            fallbackPhaseLabel: stream.phaseLabel,
+            fallbackProgress: stream.progress,
+          });
+          setLocalNotes((prev) => [
+            ...prev,
+            { id: `local-stop-${Date.now()}`, kind: 'stop_reason', question: content, answer, createdAt: new Date().toISOString() },
+          ]);
+          setDraft('');
+        } finally {
+          setSending(false);
+        }
+        return;
+      }
+      // 其他纯疑问句（以 ？ 结尾且无修改/继续指令）：允许只读问答而不弹出丢弃检查点警告
+      if (!forceModify && isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
+        // 放行进入下方 ask 流程；保留 resumableCheckpointTask 检查点不动
+      } else {
+        setDiscardWarn({ rawContent, forceModify });
+        return;
+      }
     }
     if (discardWarn) setDiscardWarn(null);
     if (app.phase === 'plan') {
@@ -1402,7 +1523,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             )}
             {convMessages.length ? null : <p>{topAssistantText}</p>}
             {topPhaseCard ? renderPhaseCard() : null}
-            {topGenerateTimeline ? <Timeline stream={stream} finished summaryOnly /> : null}
+            {topGenerateTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} /> : null}
           </div>
         </div>
         ) : null}
@@ -1422,6 +1543,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   m={m}
                   canEdit={phase === 'ready' || phase === 'plan'}
                   draftNote={draftNotes[m.id]}
+                  steerDelivery={m.steer ? (steerDeliveriesByMsgId[m.id] ?? steerDeliveriesByText[m.content]) : undefined}
                   skillNames={skillNames}
                   skillsLoading={mySkills.isLoading}
                   version={version}
@@ -1433,7 +1555,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onEnableCloud={phase === 'ready' ? onEnableCloud : undefined}
                   onRestoreVersion={onRestoreVersion}
                   onRestoreEcosystems={setEcosystems}
-                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly /> : null}
+                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} /> : null}
                   answeredQuestions={list.slice(idx + 1).some((x) => x.role === 'user')}
                   onAnswerQuestions={!asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
                   next={idx === lastAssistant && !asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
@@ -1560,7 +1682,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               <img src="/brand.svg" alt="" />
             </span>
             <div className="assistant-content">
-              <Timeline stream={stream} finished summaryOnly />
+              <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} />
             </div>
           </div>
         ) : null}
@@ -1590,6 +1712,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               <CompletionCard
                 app={app}
                 version={currentVersion}
+                checks={stream.checks}
                 onPublish={onPublish}
                 onFocusPreview={onFocusPreview}
                 onEnableCloud={onEnableCloud}
@@ -1600,6 +1723,37 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             </div>
           </div>
         ) : null}
+        {localNotes.map((note) => (
+          <Fragment key={note.id}>
+            <UserBubble content={note.question} createdAt={note.createdAt} canEdit={false} />
+            <div className="assistant-message msg-row" role="status" aria-live="polite">
+              <span className="assistant-avatar">
+                <img src="/brand.svg" alt="" />
+              </span>
+              <div className="assistant-content">
+                <b className="assistant-head">
+                  Pallas{' '}
+                  <small
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      fontSize: 11,
+                      fontWeight: 500,
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      background: '#f1f5f9',
+                      color: '#475569',
+                      marginLeft: 6,
+                    }}
+                  >
+                    {note.kind === 'progress' ? '只读进度查询' : '只读原因说明'}
+                  </small>
+                </b>
+                <Markdown className="markdown-lite" text={note.answer} />
+              </div>
+            </div>
+          </Fragment>
+        ))}
       </div>
       <div className={`chat-composer${composer.dragOver ? ' is-drag-over' : ''}${focusPulse ? ' is-focus-pulse' : ''}`} {...composer.dropHandlers}>
         <ComposerDropOverlay visible={composer.dragOver} />
@@ -2513,6 +2667,7 @@ function UserBubble({
   failed,
   cancelled,
   steer,
+  steerDelivery,
   files,
   canEdit,
   currentVersionId,
@@ -2526,6 +2681,7 @@ function UserBubble({
   failed?: boolean;
   cancelled?: boolean;
   steer?: boolean;
+  steerDelivery?: SteerDeliveryInfo;
   files?: ReactNode;
   canEdit: boolean;
   currentVersionId?: string | null;
@@ -2544,7 +2700,32 @@ function UserBubble({
       <section className="msg-col">
         <span className="msg-name">{name}</span>
         <div className="msg-bubble">
-          {steer ? <span className="steer-tag bubble-tag">补充要求</span> : null}
+          {steer ? (
+            <>
+              <span className="steer-tag bubble-tag">补充要求</span>
+              {steerDelivery ? (
+                <span
+                  className="bubble-tag"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    fontSize: 11,
+                    fontWeight: 500,
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    marginLeft: 4,
+                    ...(steerDelivery.status === 'applied_current_turn'
+                      ? { background: '#ecfdf3', color: '#027a48', border: '1px solid #abefc6' }
+                      : steerDelivery.status === 'queued_next_round'
+                        ? { background: '#eef4ff', color: '#1d4ed8', border: '1px solid #c7d7fe' }
+                        : { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89' }),
+                  }}
+                >
+                  {steerDelivery.label}
+                </span>
+              ) : null}
+            </>
+          ) : null}
           {elementContext ? (
             <span className="message-element">
               <Icon name="edit" />
@@ -2620,6 +2801,7 @@ function MessageItem({
   m,
   canEdit,
   draftNote,
+  steerDelivery,
   skillNames,
   skillsLoading = false,
   currentVersionId,
@@ -2647,6 +2829,7 @@ function MessageItem({
   next?: (s: string) => void;
   canEdit: boolean;
   draftNote?: number;
+  steerDelivery?: SteerDeliveryInfo;
   skillNames: Map<string, string>;
   skillsLoading?: boolean;
   currentVersionId?: string | null;
@@ -2688,6 +2871,7 @@ function MessageItem({
           failed={m.status === 'failed'}
           cancelled={m.status === 'cancelled'}
           steer={m.steer}
+          steerDelivery={steerDelivery}
           canEdit={canEdit}
           currentVersionId={currentVersionId}
           skills={resolveSkillBadges(m.skillAppIds, skillNames, { loading: skillsLoading })}
@@ -2896,6 +3080,7 @@ function FailedNoTask({ app, onTaskStarted }: { app: AppDetail; onTaskStarted: (
 function CompletionCard({
   app,
   version: v,
+  checks = [],
   onPublish,
   onFocusPreview,
   onEnableCloud,
@@ -2905,6 +3090,7 @@ function CompletionCard({
 }: {
   app: AppDetail;
   version: Version | undefined;
+  checks?: VerifyCheck[];
   onPublish: () => void;
   onFocusPreview: () => void;
   onEnableCloud?: () => void;
@@ -2914,8 +3100,21 @@ function CompletionCard({
 }) {
   const qc = useQueryClient();
   const ref = app.currentVersion;
+  const versionId = v?.id ?? ref?.id ?? null;
   const isOnline = !!ref && app.publishedVersionId === ref.id;
   const imported = app.source === 'import';
+  const isFollowUpEdit = (ref?.number ?? 0) > 1 && !imported;
+  const changesQ = useQuery({
+    queryKey: ['version-changes', app.id, versionId],
+    queryFn: () => api.versionChanges(app.id, versionId!),
+    enabled: Boolean(versionId),
+    staleTime: 60_000,
+  });
+  const diffSummary = summarizeCompletionChanges(changesQ.data);
+  const checkSummary = summarizeVerifyChecks(checks);
+  const openChanges = () => {
+    if (versionId) window.dispatchEvent(new CustomEvent('zhiye:open-changes', { detail: { versionId } }));
+  };
   const toggleFav = async () => {
     if (!v) return;
     try {
@@ -2930,46 +3129,123 @@ function CompletionCard({
     <div className="completion-content">
       <div className="completed-line">
         <Icon name="check" />
-        {imported ? (skill ? '技能包导入完成' : '代码导入与部署') : skill ? '已完成技能包' : '已完成页面与交互'}
+        {imported ? (skill ? '技能包导入完成' : '代码导入与部署') : skill ? '已完成技能包' : isFollowUpEdit ? '已完成本轮修改' : '已完成页面与交互'}
       </div>
       <div className="next-steps">
         <button type="button" className="text-button" onClick={() => { useChat.getState().requestFocus(); toast('在下方输入框继续描述要改的地方'); }}>
           继续修改
         </button>
+        {versionId ? (
+          <button type="button" className="text-button" onClick={openChanges}>
+            查看改动
+          </button>
+        ) : null}
         {!skill && app.projectKind !== 'script' && !cloudEnabled && onEnableCloud ? (
           <button type="button" className="text-button" onClick={onEnableCloud}>
             启用云服务
           </button>
         ) : null}
       </div>
-      <div className="completed-points">
-        {imported ? (
-          <>
-            <p>
-              <Icon name="check" />
-              {skill ? 'SKILL.md、参考资料与脚本文件已保存' : `${app.framework ?? '项目'} 源码已保存`}
+      <div className="completed-points" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div>
+          <p style={{ fontWeight: 600 }}>
+            <Icon name="check" />
+            改了哪几处
+          </p>
+          {changesQ.isLoading ? (
+            <p style={{ paddingLeft: 20, opacity: 0.75, fontSize: 12 }}>正在读取本次版本改动…</p>
+          ) : diffSummary.fileCount > 0 ? (
+            <div style={{ paddingLeft: 20, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span>
+                共 <b>{diffSummary.fileCount}</b> 个文件（
+                <em className="diff-add">+{diffSummary.totalAdded}</em> / <em className="diff-del">-{diffSummary.totalRemoved}</em> 行）
+              </span>
+              <span style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {diffSummary.topFiles.map((f) => (
+                  <code
+                    key={f.path}
+                    style={{
+                      fontSize: 11,
+                      padding: '1px 6px',
+                      borderRadius: 4,
+                      background: 'rgba(15, 23, 42, 0.05)',
+                    }}
+                  >
+                    {f.path}
+                  </code>
+                ))}
+                {diffSummary.remainingCount > 0 ? (
+                  <span style={{ opacity: 0.7 }}>等 +{diffSummary.remainingCount} 个文件</span>
+                ) : null}
+              </span>
+              {!skill && app.projectKind !== 'script' ? (
+                <span style={{ opacity: 0.85 }}>{diffSummary.preservedSummary}</span>
+              ) : null}
+            </div>
+          ) : (
+            <p style={{ paddingLeft: 20, opacity: 0.8, fontSize: 12 }}>
+              {imported
+                ? skill
+                  ? 'SKILL.md、参考资料与脚本文件已保存'
+                  : `${app.framework ?? '项目'} 源码已保存并完成预览部署`
+                : skill
+                  ? 'SKILL.md、参考资料与脚本已生成'
+                  : `页面布局与 ${app.type} 适配已保存`}
             </p>
-            <p>
-              <Icon name="check" />
-              {skill ? '已加入「我的技能」，支持对话挂载与发布到 SkillHub' : '构建与预览部署已完成'}
+          )}
+        </div>
+
+        <div>
+          <p style={{ fontWeight: 600 }}>
+            <Icon name="check" />
+            怎么试 &amp; 待确认
+          </p>
+          <p style={{ paddingLeft: 20, opacity: 0.85, fontSize: 12 }}>
+            {skill
+              ? '可在「代码」中核对 SKILL.md 与脚本引用，确认无误后发布到 SkillHub。'
+              : app.projectKind === 'script'
+                ? '可点击「在线运行」验证输出，确认无误后导出源码。'
+                : isFollowUpEdit
+                  ? '先在预览中核对本次调整效果，并抽查原有字段、权限与查询逻辑是否保持正常；确认后点击「发布应用」。'
+                  : '预览已就绪，建议核对核心交互、表单字段与示例数据后再发布。'}
+          </p>
+        </div>
+
+        <details style={{ fontSize: 12, paddingLeft: 2 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}>
+            {checkSummary.total > 0
+              ? `检查明细（${checkSummary.passed}/${checkSummary.active} 项通过${checkSummary.skipped ? ` · ${checkSummary.skipped} 项跳过` : ''}${checkSummary.failed ? ` · ${checkSummary.failed} 项需关注` : ''}）`
+              : '检查明细（可展开）'}
+          </summary>
+          {checkSummary.total > 0 ? (
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {checks.map((c) => (
+                <li key={c.name} style={{ listStyle: 'none' }}>
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      width: 24,
+                      fontWeight: 700,
+                      color: c.skipped ? '#64748b' : c.ok ? '#027a48' : '#b42318',
+                    }}
+                  >
+                    {c.skipped ? '–' : c.ok ? 'ok' : '!'}
+                  </span>
+                  <span>{c.name}</span>
+                  {c.skipped ? (
+                    <small style={{ marginLeft: 6, opacity: 0.7 }}>已跳过</small>
+                  ) : c.detail ? (
+                    <small style={{ marginLeft: 6, opacity: 0.75 }}>{c.detail}</small>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p style={{ margin: '6px 0 0', paddingLeft: 18, opacity: 0.75 }}>
+              当前会话无实时 verify 明细，可点击「查看改动」核对本次版本差异。
             </p>
-          </>
-        ) : (
-          <>
-            <p>
-              <Icon name="check" />
-              {skill ? 'SKILL.md、参考资料与脚本已生成' : `页面布局与 ${app.type} 适配`}
-            </p>
-            <p>
-              <Icon name="check" />
-              {skill ? '格式、引用与脚本检查已通过' : '构建与检查已通过'}
-            </p>
-          </>
-        )}
-        <p>
-          <Icon name="check" />
-          {skill ? '可在「代码」中查看，下载后即可使用' : '预览已就绪，可以开始体验'}
-        </p>
+          )}
+        </details>
       </div>
       <div className="version-card">
         <div className="version-card-top">
@@ -2995,12 +3271,17 @@ function CompletionCard({
           <button
             className="subtle-button"
             onClick={onFocusPreview}
-            disabled={!skill && app.projectKind !== 'script' && previewVisible}
-            title={!skill && app.projectKind !== 'script' && previewVisible ? '当前已在预览' : undefined}
+            title={!skill && app.projectKind !== 'script' && previewVisible ? '聚焦到预览面板' : undefined}
           >
             <Icon name={app.projectKind === 'script' ? 'play' : skill ? 'code' : 'eye'} />
-            {app.projectKind === 'script' ? '在线运行' : skill ? '查看文件' : previewVisible ? '已打开预览' : '打开预览'}
+            {app.projectKind === 'script' ? '在线运行' : skill ? '查看文件' : '打开预览'}
           </button>
+          {versionId ? (
+            <button type="button" className="subtle-button" onClick={openChanges}>
+              <Icon name="code" />
+              查看改动
+            </button>
+          ) : null}
           {skill ? (
             <button className="dark-button" aria-label="发布技能" onClick={onPublish}>
               <Icon name="cloud" />

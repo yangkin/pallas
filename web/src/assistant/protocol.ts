@@ -303,7 +303,9 @@ function extractReadableFallback(raw: string): string {
   return raw;
 }
 
-const KNOWN_NEXT_KEY_RE = /^\s*(?:,\s*"(?:title|subtitle|summary|kpis|markdown|content|body|text|charts|type|xKey|yKey|unit|data|columns|rows|items|level|note|delta|trend)"\s*:|\s*\}|\s*$)/;
+// 匹配任意合法 JSON 兄弟键（含已知键与未知键）、对象闭合符 `}` 或截断结尾，避免未知键将后续 JSON 泄漏进 partialMarkdown
+const NEXT_JSON_FIELD_OR_END_RE =
+  /^\s*(?:,\s*"(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[\u4e00-\u9fa5A-Za-z0-9_$-]{1,32})"\s*:\s*(?:["{\[\d\-]|true\b|false\b|null\b|$)|\}|\s*$)/;
 
 /** 从截断或畸形 JSON 中尽最大努力提取并反转义指定字符串字段，避免半份报告直接变成空白气泡。 */
 export function extractPartialJsonStringField(raw: string, field: string): string | undefined {
@@ -336,8 +338,8 @@ export function extractPartialJsonStringField(raw: string, field: string): strin
     }
     if (ch === '"') {
       const rest = raw.slice(i + 1);
-      // 仅当引号后紧跟下一个合法 JSON 字段分隔或闭合符时结束；容忍模型偶发未转义内嵌引号
-      if (KNOWN_NEXT_KEY_RE.test(rest)) break;
+      // 仅当引号后紧跟下一个合法 JSON 兄弟键分隔、对象闭合符或流末尾时结束；容忍模型偶发未转义内嵌引号
+      if (NEXT_JSON_FIELD_OR_END_RE.test(rest)) break;
       out += '"';
       i += 1;
       continue;
@@ -373,6 +375,24 @@ function buildIncompleteBlock(
     ...(partialMarkdown ? { partialMarkdown } : {}),
     rawChars: cleaned.length,
   };
+}
+
+const PLAIN_CSV_NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
+
+/** 格式化单个 CSV 单元格并中和 Excel 公式注入（以 = / + / - / @ 开头且非纯数字时前加单引号 '）。 */
+export function formatCsvCell(v: unknown): string {
+  let s = String(v ?? '').replace(/\r?\n/g, ' ');
+  if (s.length > 0 && '=+-@'.includes(s[0]) && !PLAIN_CSV_NUMBER_RE.test(s)) {
+    s = `'${s}`;
+  }
+  return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** 构造 UTF-8 带 BOM 的安全 CSV 文本（供 reportExport.exportTableCsv 与纯 Node 单测复用）。 */
+export function buildTableCsv(columns: TableColumn[], rows: Record<string, unknown>[]): string {
+  const header = columns.map((c) => formatCsvCell(c.label)).join(',');
+  const body = rows.map((r) => columns.map((c) => formatCsvCell(r[c.key])).join(',')).join('\r\n');
+  return '\uFEFF' + header + '\r\n' + body;
 }
 
 export const BLOCK_TYPE_LABELS: Record<BlockType, string> = {

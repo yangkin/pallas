@@ -108,15 +108,27 @@ public final class Catalog {
         return PURE_HTML_INTENT.matcher(text).find() && !EXPLICIT_BUILD_BACKEND_ACTION.matcher(text).find();
     }
 
-    /** 用户明确要单个/纯静态 HTML 页面（非 React/Vue 工程、非后端服务）。 */
+    private static final java.util.regex.Pattern PURE_STATIC_EXACT = java.util.regex.Pattern.compile(
+            "(纯静态|纯\\s*html|单个?\\s*html|静态\\s*html|静态网页|静态页面)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern STATIC_APP_HINT = java.util.regex.Pattern.compile(
+            "静态[^\\n。！？，,]{0,12}(?:计数器|计算器|看板|工具|页面|网页|表单|台账|单页)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern NON_STATIC_BACKEND_OR_CLOUD = java.util.regex.Pattern.compile(
+            "(数据库|postgres|postgresql|mysql|sqlite|云服务|云数据库|云函数|后端|服务端|全栈|前后端|spring\\s*boot|springboot|fastapi|flask|django|express|nestjs|\\bnode\\.?js\\b)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** 用户明确要单个/纯静态 HTML 页面（非 React/Vue 工程、非后端/数据库/云服务）。 */
     public static boolean looksLikePureStaticHtml(String raw) {
         String text = extractUserOnlyText(raw);
         if (text.isBlank()) return false;
         if (EXPLICIT_BUILD_BACKEND_ACTION.matcher(text).find()) return false;
         if (REACT_HINT.matcher(text).find() || VUE_HINT.matcher(text).find()) return false;
-        return PURE_HTML_INTENT.matcher(text).find()
-                || java.util.regex.Pattern.compile("(纯静态|纯\\s*html|单个?\\s*html|静态\\s*html|静态网页|静态页面)",
-                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text).find();
+        if (PURE_HTML_INTENT.matcher(text).find() || PURE_STATIC_EXACT.matcher(text).find()) {
+            return true;
+        }
+        if (NON_STATIC_BACKEND_OR_CLOUD.matcher(text).find()) return false;
+        return STATIC_APP_HINT.matcher(text).find();
     }
 
     /** 判断用户是否明确要求搭建独立后端 / 全栈服务（过滤助手回复与「只要 HTML/不要后端」的场景）。 */

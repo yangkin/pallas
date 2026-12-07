@@ -22,11 +22,14 @@ import {
   type DoneMeta,
 } from './sseClient';
 import {
+  applyProvenanceExtras,
   buildChatHistory,
   canExportMessage,
   finalizeAssistantMessage,
   prepareRetryInPlace,
+  recordVerifiedMetric,
   type StoredMessage,
+  type VerifiedMetric,
 } from './state';
 
 declare global {
@@ -73,6 +76,59 @@ const ICONS = {
   close: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>`,
 };
 
+const EXTRA_ASSISTANT_CSS = `
+.p-step-fail { color: #dc2626; font-weight: 700; }
+.p-step-item.fail { color: #991b1b; }
+.p-step-item.fail .p-step-detail { color: #dc2626; }
+.p-verified-stack { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.p-verified-card {
+  border: 1px solid #a7f3d0;
+  border-left: 4px solid #059669;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #ecfdf5 0%, #ffffff 70%);
+  padding: 9px 12px;
+}
+.p-verified-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.p-verified-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; font-weight: 700; color: #047857;
+  background: #d1fae5; padding: 1px 7px; border-radius: 999px;
+}
+.p-verified-scope { font-size: 11px; color: #065f46; }
+.p-verified-main { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.p-verified-val { font-size: 22px; font-weight: 800; color: #064e3b; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.p-verified-unit { font-size: 12px; font-weight: 600; color: #047857; }
+.p-verified-label { font-size: 12px; color: #334155; font-weight: 500; }
+.p-verified-meta { margin-top: 3px; font-size: 11px; color: #475569; line-height: 1.45; }
+.p-verified-warn { margin-top: 3px; font-size: 11px; color: #92400e; background: #fef3c7; padding: 2px 6px; border-radius: 5px; display: inline-block; }
+.p-verified-groups { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.p-verified-chip {
+  font-size: 11px; color: #065f46; background: #ffffff;
+  border: 1px solid #a7f3d0; border-radius: 999px; padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.p-verified-chip.sum { background: #d1fae5; font-weight: 600; }
+.p-recovery-card {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-top: 6px; padding: 10px 12px; border-radius: 11px;
+  background: #fffbeb; border: 1px solid #fde68a; color: #78350f;
+  font-size: 12px; line-height: 1.5;
+}
+.p-recovery-card.err { background: #fef2f2; border-color: #fecaca; color: #7f1d1d; }
+.p-recovery-section { display: flex; flex-direction: column; gap: 3px; }
+.p-recovery-title { font-size: 11.5px; font-weight: 700; color: #92400e; }
+.p-recovery-card.err .p-recovery-title { color: #991b1b; }
+.p-recovery-row { display: flex; align-items: flex-start; gap: 6px; }
+.p-recovery-retry {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px dashed rgba(180, 83, 9, .25);
+}
+.p-recovery-card.err .p-recovery-retry { border-top-color: rgba(185, 28, 28, .22); }
+`;
+
 class PallasAppAssistant extends HTMLElement {
   private shadow: ShadowRoot;
   private cfg: AssistantRuntimeCfg;
@@ -89,8 +145,8 @@ class PallasAppAssistant extends HTMLElement {
   private liveMsgId = '';
 
   // 运行期渲染索引（供点击图表导出/表排序/研报打开使用）
-  private chartRegistry = new Map<string, { spec: ChartSpec; mode: 'chart' | 'table' }>();
-  private tableRegistry = new Map<string, { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string }>();
+  private chartRegistry = new Map<string, { spec: ChartSpec; mode: 'chart' | 'table'; allowExport: boolean }>();
+  private tableRegistry = new Map<string, { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string; allowExport: boolean }>();
   private reportRegistry = new Map<string, { spec: ReportSpec; allowExport: boolean }>();
   private expandedSteps = new Set<string>();
 
@@ -160,7 +216,7 @@ class PallasAppAssistant extends HTMLElement {
   connectedCallback(): void {
     const ast = this.cfg.assistant!;
     const style = document.createElement('style');
-    style.textContent = ASSISTANT_CSS;
+    style.textContent = ASSISTANT_CSS + EXTRA_ASSISTANT_CSS;
 
     const root = document.createElement('div');
     root.innerHTML = `
@@ -333,7 +389,7 @@ class PallasAppAssistant extends HTMLElement {
       } else if (act === 'chart-png') {
         const cid = target.dataset.cid || '';
         const entry = this.chartRegistry.get(cid);
-        if (entry) {
+        if (entry && entry.allowExport) {
           downloadSvgAsPng(renderChartSvg(entry.spec), entry.spec.title || '统计图表');
           this.showToast('正在导出高清 PNG 图表…');
         }
@@ -349,7 +405,7 @@ class PallasAppAssistant extends HTMLElement {
       } else if (act === 'table-csv') {
         const tid = target.dataset.tid || '';
         const entry = this.tableRegistry.get(tid);
-        if (entry) {
+        if (entry && entry.allowExport) {
           exportTableCsv(entry.spec.title || '数据明细', entry.spec.columns, this.filteredSortedRows(entry));
           this.showToast('已导出 Excel/CSV 表格');
         }
@@ -646,26 +702,38 @@ class PallasAppAssistant extends HTMLElement {
         { runId, message: text, history, ...(pageContext ? { pageContext } : {}) },
         {
           onStatus: (label) => {
+            if (this.abortCtrl !== ctrl) return;
             this.currentStatus = label;
             scheduleRender();
           },
           onStepDone: (step) => {
-            assistantMsg.steps = [...(assistantMsg.steps ?? []), step];
+            if (this.abortCtrl !== ctrl) return;
+            const s = step as { label: string; detail: string; ok?: boolean };
+            assistantMsg.steps = [...(assistantMsg.steps ?? []), s];
+            scheduleRender();
+          },
+          onVerifiedMetric: (metric) => {
+            if (this.abortCtrl !== ctrl) return;
+            recordVerifiedMetric(assistantMsg, metric);
             scheduleRender();
           },
           onResetDelta: () => {
+            if (this.abortCtrl !== ctrl) return;
             assistantMsg.content = '';
             scheduleRender();
           },
           onDelta: (chunk) => {
+            if (this.abortCtrl !== ctrl) return;
             assistantMsg.content += chunk;
             scheduleRender();
           },
           onProvenance: (prov) => {
-            assistantMsg.provenance = prov;
+            if (this.abortCtrl !== ctrl) return;
+            applyProvenanceExtras(assistantMsg, prov);
             scheduleRender();
           },
           onDone: (meta) => {
+            if (this.abortCtrl !== ctrl) return;
             doneMeta = meta;
           },
         },
@@ -698,16 +766,16 @@ class PallasAppAssistant extends HTMLElement {
         this.currentRunId = '';
         this.liveMsgId = '';
         this.updateSendButton();
+        finalizeAssistantMessage(assistantMsg, {
+          aborted,
+          errMessage,
+          errMeta,
+          doneMeta,
+          parts: parseAssistantContent(assistantMsg.content, false),
+        });
+        this.saveHistory();
+        this.renderMessages(scrollBottom);
       }
-      finalizeAssistantMessage(assistantMsg, {
-        aborted,
-        errMessage,
-        errMeta,
-        doneMeta,
-        parts: parseAssistantContent(assistantMsg.content, false),
-      });
-      this.saveHistory();
-      this.renderMessages(scrollBottom);
     }
   }
 
@@ -783,25 +851,34 @@ class PallasAppAssistant extends HTMLElement {
     // 透明执行步骤轨迹
     const steps = m.steps ?? [];
     if (steps.length > 0) {
-      const open = this.expandedSteps.has(m.id) || isLive;
+      const failCount = steps.filter((s) => s.ok === false).length;
+      const open = this.expandedSteps.has(m.id) || isLive || failCount > 0;
+      const headLabel = failCount > 0
+        ? `已执行 ${steps.length} 步查数与计算（${failCount} 步异常）`
+        : `已完成 ${steps.length} 步查数与计算`;
       html.push(`
         <div class="p-steps-box">
           <button type="button" class="p-steps-head" data-act="toggle-steps" data-mid="${esc(m.id)}">
-            <span>已完成 ${steps.length} 步查数与计算</span>
+            <span>${esc(headLabel)}</span>
             <span>${open ? '收起 ▲' : '展开 ▼'}</span>
           </button>
           ${
             open
               ? `<div class="p-steps-list">${steps
-                  .map(
-                    (s) =>
-                      `<div class="p-step-item"><span class="p-step-check">✓</span><span>${esc(s.label)}</span><span class="p-step-detail">${esc(s.detail)}</span></div>`,
-                  )
+                  .map((s) => {
+                    const failed = s.ok === false;
+                    return `<div class="p-step-item${failed ? ' fail' : ''}"><span class="${failed ? 'p-step-fail' : 'p-step-check'}">${failed ? '✗' : '✓'}</span><span>${esc(s.label)}</span><span class="p-step-detail">${esc(s.detail)}</span></div>`;
+                  })
                   .join('')}</div>`
               : ''
           }
         </div>
       `);
+    }
+
+    // 系统核验主数值卡（直接来自服务端确定性聚合引擎，避免模型口述错数）
+    if (m.verifiedMetrics && m.verifiedMetrics.length > 0) {
+      html.push(this.renderVerifiedMetrics(m.verifiedMetrics));
     }
 
     if (isLive && (!m.content || this.currentStatus)) {
@@ -851,15 +928,17 @@ class PallasAppAssistant extends HTMLElement {
       } else if (part.kind === 'chart') {
         hasRichVisual = true;
         const existing = this.chartRegistry.get(key);
-        const entry = existing ? { ...existing, spec: part.spec } : { spec: part.spec, mode: 'chart' as const };
+        const entry = existing ? { ...existing, spec: part.spec, allowExport } : { spec: part.spec, mode: 'chart' as const, allowExport };
         this.chartRegistry.set(key, entry);
-        html.push(this.renderChartCard(key, entry));
+        html.push(this.renderChartCard(key, entry, allowExport));
       } else if (part.kind === 'table') {
         hasRichVisual = true;
         const existing = this.tableRegistry.get(key);
-        const entry = existing ? { ...existing, spec: part.spec } : { spec: part.spec, sortKey: '', sortAsc: false, filter: '' };
+        const entry = existing
+          ? { ...existing, spec: part.spec, allowExport }
+          : { spec: part.spec, sortKey: '', sortAsc: false, filter: '', allowExport };
         this.tableRegistry.set(key, entry);
-        html.push(this.renderTableCard(key, entry));
+        html.push(this.renderTableCard(key, entry, allowExport));
       } else if (part.kind === 'callout') {
         html.push(`
           <div class="p-callout ${safeCalloutLevel(part.spec.level)}">
@@ -882,39 +961,8 @@ class PallasAppAssistant extends HTMLElement {
       html.push(`<div class="p-live-status inline-foot"><span class="p-spinner"></span><span>${esc(this.currentStatus)}</span></div>`);
     }
 
-    if (!isLive && m.incomplete) {
-      const hasBodyText = m.content.trim().length > 0;
-      const doneSteps = m.completedSteps ?? [];
-      if (!hasBodyText && (doneSteps.length > 0 || m.uncompletedStep)) {
-        html.push(`
-          <div class="p-incomplete-steps">
-            ${doneSteps.length ? `<div class="p-incomplete-step-title">已查到哪一步</div>${doneSteps.map((s) => `<div class="p-incomplete-step-row"><span class="p-step-check">✓</span><span>${esc(s)}</span></div>`).join('')}` : ''}
-            ${m.uncompletedStep ? `<div class="p-incomplete-step-title">未完成步骤</div><div class="p-incomplete-step-row"><span>○</span><span>${esc(m.uncompletedStep)}</span></div>` : ''}
-          </div>
-        `);
-      }
-      const promptHint = m.retryPrompt ? `原问题：${m.retryPrompt}` : '将使用原问题重新生成';
-      html.push(`
-        <div class="p-incomplete-foot">
-          <span class="p-incomplete-prompt" title="${esc(m.retryPrompt ?? '')}">${esc(promptHint)}</span>
-          <div class="p-err-actions">
-            <button type="button" class="p-mini-btn primary" data-act="retry-msg" data-mid="${esc(m.id)}" title="${esc(promptHint)}">重试</button>
-          </div>
-        </div>
-      `);
-    } else if (m.error) {
-      html.push(`
-        <div class="p-err">
-          <span>${esc(m.error)}</span>
-          ${
-            !isLive
-              ? `<div class="p-err-actions">
-                  <button type="button" class="p-mini-btn primary" data-act="retry-msg" data-mid="${esc(m.id)}">重试</button>
-                </div>`
-              : ''
-          }
-        </div>
-      `);
+    if (!isLive && (m.incomplete || m.error)) {
+      html.push(this.renderRecoveryCard(m));
     }
 
     // 对非研报卡片但含图表/指标/长分析的完整回答，支持一键导出 Word / PDF（未完成/报错绝不提供导出）
@@ -958,7 +1006,112 @@ class PallasAppAssistant extends HTMLElement {
     return html.join('');
   }
 
-  private renderChartCard(cid: string, entry: { spec: ChartSpec; mode: 'chart' | 'table' }): string {
+  private renderVerifiedMetrics(metrics: VerifiedMetric[]): string {
+    const shown = metrics.slice(-3);
+    const cards = shown
+      .map((vm) => {
+        const valText = Number.isInteger(vm.value) ? vm.value.toLocaleString('en-US') : String(vm.value);
+        const scopeParts: string[] = [];
+        if (vm.table) scopeParts.push(`来源：${vm.table}`);
+        if (vm.dateScope) scopeParts.push(`日期：${vm.dateScope}`);
+        const metaParts: string[] = [];
+        if (vm.filterSummary) metaParts.push(`口径：${vm.filterSummary}`);
+        if (typeof vm.totalRows === 'number' && vm.totalRows >= 0) {
+          metaParts.push(`匹配 ${vm.matchedRows} / 共 ${vm.totalRows} 行`);
+        }
+        const nonBlankWarn =
+          vm.countMode === 'non_blank_field_count' &&
+          typeof vm.nonBlankCount === 'number' &&
+          vm.nonBlankCount !== vm.matchedRows
+            ? `<div class="p-verified-warn">注：匹配总行数 ${vm.matchedRows} 条；字段 ${esc(vm.nonBlankField || '')} 非空计数 ${vm.nonBlankCount} 条</div>`
+            : '';
+        const groupsHtml =
+          vm.groups && vm.groups.length > 0
+            ? `<div class="p-verified-groups">${vm.groups
+                .map((g) => `<span class="p-verified-chip">${esc(g.key)}：${esc(g.value)}</span>`)
+                .join('')}${
+                typeof vm.groupSum === 'number'
+                  ? `<span class="p-verified-chip sum">合计 = ${esc(vm.groupSum)}${vm.groupSumMatchesTotal !== false ? ' ✓' : ''}</span>`
+                  : ''
+              }</div>`
+            : '';
+        return `
+          <div class="p-verified-card" data-verified-metric="true">
+            <div class="p-verified-head">
+              <span class="p-verified-badge">✓ 系统核验数值</span>
+              ${scopeParts.length ? `<span class="p-verified-scope">${esc(scopeParts.join(' · '))}</span>` : ''}
+            </div>
+            <div class="p-verified-main">
+              <span class="p-verified-val">${esc(valText)}</span>
+              ${vm.unit ? `<span class="p-verified-unit">${esc(vm.unit)}</span>` : ''}
+              <span class="p-verified-label">${esc(vm.label)}</span>
+            </div>
+            ${metaParts.length ? `<div class="p-verified-meta">${esc(metaParts.join(' ｜ '))}</div>` : ''}
+            ${nonBlankWarn}
+            ${groupsHtml}
+          </div>
+        `;
+      })
+      .join('');
+    return `<div class="p-verified-stack">${cards}</div>`;
+  }
+
+  private renderRecoveryCard(m: StoredMessage): string {
+    const isHardErr = Boolean(m.error && !m.incomplete);
+    const doneSteps = m.completedSteps ?? (m.steps ?? []).filter((s) => s.ok !== false).map((s) => (s.detail ? `${s.label}（${s.detail}）` : s.label));
+    const failedSteps = m.failedSteps ?? (m.steps ?? []).filter((s) => s.ok === false).map((s) => (s.detail ? `${s.label}（${s.detail}）` : s.label));
+    const bodyLen = m.content.trim().length;
+    const latestVm = m.verifiedMetrics?.length ? m.verifiedMetrics[m.verifiedMetrics.length - 1] : undefined;
+
+    const obtainedRows: string[] = [];
+    for (const s of doneSteps) {
+      obtainedRows.push(`<div class="p-recovery-row"><span class="p-step-check">✓</span><span>${esc(s)}</span></div>`);
+    }
+    if (latestVm) {
+      obtainedRows.push(
+        `<div class="p-recovery-row"><span class="p-step-check">✓</span><span>已核验数值：${esc(latestVm.label)} = ${esc(latestVm.value)}${latestVm.unit ? ' ' + esc(latestVm.unit) : ''}</span></div>`,
+      );
+    }
+    if (bodyLen > 0) {
+      obtainedRows.push(`<div class="p-recovery-row"><span class="p-step-check">✓</span><span>已生成部分正文（${bodyLen} 字，仅作参考，未完成）</span></div>`);
+    }
+    if (obtainedRows.length === 0) {
+      obtainedRows.push(`<div class="p-recovery-row"><span>—</span><span>尚未取得有效查询结果或正文</span></div>`);
+    }
+
+    const missingRows: string[] = [];
+    for (const fs of failedSteps) {
+      missingRows.push(`<div class="p-recovery-row"><span class="p-step-fail">✗</span><span>${esc(fs)}</span></div>`);
+    }
+    const uncompleted = m.uncompletedStep || '生成完整回复正文';
+    const reason = m.incompleteReason || m.error || '响应在完成前中断';
+    missingRows.push(`<div class="p-recovery-row"><span class="p-step-fail">○</span><span>${esc(uncompleted)}（${esc(reason)}）</span></div>`);
+
+    const promptHint = m.retryPrompt ? `原问题：${m.retryPrompt}` : '将使用原问题原地重新生成（不新增重复提问）';
+    return `
+      <div class="p-recovery-card${isHardErr ? ' err' : ''}" data-recovery-card="true" role="status">
+        <div class="p-recovery-section">
+          <div class="p-recovery-title">① 已取得什么</div>
+          ${obtainedRows.join('')}
+        </div>
+        <div class="p-recovery-section">
+          <div class="p-recovery-title">② 哪里没完成</div>
+          ${missingRows.join('')}
+        </div>
+        <div class="p-recovery-section">
+          <div class="p-recovery-title">③ 怎么重试</div>
+          <div class="p-recovery-retry">
+            <span class="p-incomplete-prompt" title="${esc(m.retryPrompt ?? '')}">${esc(promptHint)}</span>
+            <div class="p-err-actions">
+              <button type="button" class="p-mini-btn primary" data-act="retry-msg" data-mid="${esc(m.id)}" title="${esc(promptHint)}">原题重试</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderChartCard(cid: string, entry: { spec: ChartSpec; mode: 'chart' | 'table' }, allowExport = true): string {
     const { spec, mode } = entry;
     const { xKey, yKey } = resolveKeys(spec);
     const body =
@@ -976,7 +1129,7 @@ class PallasAppAssistant extends HTMLElement {
           </div>
           <div class="p-card-tools">
             <button type="button" class="p-mini-btn" data-act="chart-mode" data-cid="${esc(cid)}">${mode === 'chart' ? '切表格' : '切图表'}</button>
-            <button type="button" class="p-mini-btn" data-act="chart-png" data-cid="${esc(cid)}">存 PNG</button>
+            ${allowExport ? `<button type="button" class="p-mini-btn" data-act="chart-png" data-cid="${esc(cid)}">存 PNG</button>` : ''}
           </div>
         </div>
         ${body}
@@ -1039,14 +1192,14 @@ class PallasAppAssistant extends HTMLElement {
     `;
   }
 
-  private renderTableCard(tid: string, entry: { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string }): string {
+  private renderTableCard(tid: string, entry: { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string }, allowExport = true): string {
     return `
       <div class="p-table-card">
         <div class="p-table-top">
           <div class="p-card-title">${esc(entry.spec.title || `数据明细（${entry.spec.rows.length} 行）`)}</div>
           <div class="p-card-tools">
             ${entry.spec.rows.length > 5 ? `<input class="p-table-search" data-tid="${esc(tid)}" placeholder="筛选…" value="${esc(entry.filter)}" />` : ''}
-            <button type="button" class="p-mini-btn" data-act="table-csv" data-tid="${esc(tid)}">导出 Excel</button>
+            ${allowExport ? `<button type="button" class="p-mini-btn" data-act="table-csv" data-tid="${esc(tid)}">导出 Excel</button>` : ''}
           </div>
         </div>
         <div class="p-table-wrap">${this.renderTableInner(tid, entry)}</div>

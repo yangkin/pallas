@@ -14,7 +14,8 @@ import {
   type TablePolicySummary,
 } from '../api/client';
 import { describeSiteGate, describeTablePolicy } from '../lib/cloudPolicyDisplay';
-import { copyText } from '../lib/format';
+import { copyText, fmtDate, fmtTime } from '../lib/format';
+import type { CloudDataSnapshotItem } from '../api/types';
 import { Icon, type IconName } from '../lib/icons';
 import { toast } from '../lib/store';
 import { excelDate, parseCsv, parseXlsx, type Sheet } from '../lib/sheet';
@@ -119,11 +120,15 @@ export function AccessForm({
   compact = false,
   onBlocked,
   onStateChange,
+  onAiConfigureRbac,
+  aiBusy = false,
 }: {
   appId: string;
   compact?: boolean;
   onBlocked?: (tables: string[], ssoAvailable: boolean, sources: string[]) => void;
   onStateChange?: (state: AccessFormState) => void;
+  onAiConfigureRbac?: (instruction: string) => void;
+  aiBusy?: boolean;
 }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: accessKey(appId), queryFn: () => api.access(appId) });
@@ -131,6 +136,8 @@ export function AccessForm({
   const [members, setMembers] = useState('');
   const [admins, setAdmins] = useState('');
   const [rbac, setRbac] = useState<AppRbacConfig>(EMPTY_RBAC);
+  const [aiRbacGoal, setAiRbacGoal] = useState('');
+  const [showAdvancedManual, setShowAdvancedManual] = useState(false);
   const [newMenuKey, setNewMenuKey] = useState('');
   const [newMenuLabel, setNewMenuLabel] = useState('');
   const [newMenuPath, setNewMenuPath] = useState('');
@@ -322,7 +329,13 @@ export function AccessForm({
       });
       qc.setQueryData(accessKey(appId), next);
       void qc.invalidateQueries({ queryKey: consoleKey(appId) });
-      if (!compact) toast('访问与权限设置已保存，线上站点与预览立即生效。');
+      if (!compact) {
+        toast(
+          next.draftOnlySave
+            ? '草稿访问与权限设置已保存（仅预览生效，发布/审批上线后对线上用户生效）。'
+            : '访问与权限设置已保存。',
+        );
+      }
       return next;
     } catch (e) {
       setErr(errorMessage(e));
@@ -361,6 +374,118 @@ export function AccessForm({
       onBlocked={onBlocked}
     />
     <div className={`cc-access ${compact ? 'is-compact' : ''}`}>
+      {!compact && a.publishedAccess ? (
+        <div
+          style={{
+            padding: '8px 12px',
+            borderRadius: 8,
+            border: `1px solid ${a.publishedAccess.hasDrift ? '#f59e0b' : '#cbd5e1'}`,
+            background: a.publishedAccess.hasDrift ? '#fffbeb' : '#f8fafc',
+            fontSize: 12,
+            color: a.publishedAccess.hasDrift ? '#92400e' : '#475569',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            <b>草稿与线上已隔离：</b>
+            线上当前按「{ACCESS_OPTIONS.find((o) => o.value === a.publishedAccess?.level)?.label ?? a.publishedAccess.level}」运行；
+            {a.draftOnlySave
+              ? ' 此处修改仅作用于草稿预览，提交发布审批/更新线上后才对线上用户生效。'
+              : ' 如新建草稿版本或修改菜单角色权限，将不会干扰线上旧版用户。'}
+          </span>
+          {a.publishedAccess.hasDrift ? (
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '1px 7px',
+                borderRadius: 999,
+                background: '#fef3c7',
+                color: '#b45309',
+              }}
+            >
+              草稿权限待发布
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {a.legacyReconcileAudit &&
+      ((a.legacyReconcileAudit.manualReviewItems?.length ?? 0) > 0 ||
+        (a.legacyReconcileAudit.pendingDiffs?.length ?? 0) > 0 ||
+        (a.legacyReconcileAudit.verifiedBasis?.length ?? 0) > 0) ? (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 9,
+            border: `1px solid ${a.legacyReconcileAudit.requiresManualReview ? '#f59e0b' : '#38bdf8'}`,
+            background: a.legacyReconcileAudit.requiresManualReview ? '#fffbeb' : '#f0f9ff',
+            color: a.legacyReconcileAudit.requiresManualReview ? '#92400e' : '#0c4a6e',
+            fontSize: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <b>
+            老应用升级授权核对
+            {a.legacyReconcileAudit.sameCodeVersionAccessChanged ? '（同代码版本控制台访问改动）' : '（已隔离草稿差异）'}
+          </b>
+          {a.legacyReconcileAudit.effectivePublished ? (
+            <div style={{ fontSize: 11.5, background: 'rgba(255,255,255,0.65)', padding: '6px 8px', borderRadius: 6 }}>
+              <b>当前线上实际生效：</b>
+              级别 <code>{a.legacyReconcileAudit.effectivePublished.level}</code> · 成员（
+              {a.legacyReconcileAudit.effectivePublished.members?.length ?? 0}）：
+              {a.legacyReconcileAudit.effectivePublished.members?.length
+                ? a.legacyReconcileAudit.effectivePublished.members.join('、')
+                : '无'}
+              {a.legacyReconcileAudit.effectivePublished.admins?.length
+                ? ` · 管理员：${a.legacyReconcileAudit.effectivePublished.admins.join('、')}`
+                : ''}
+            </div>
+          ) : null}
+          {a.legacyReconcileAudit.verifiedBasis?.length ? (
+            <div>
+              <span style={{ fontWeight: 600, color: '#047857' }}>✓ 有历史依据已自动还原：</span>
+              <ul style={{ margin: '2px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 2, color: '#065f46' }}>
+                {a.legacyReconcileAudit.verifiedBasis.map((it, idx) => (
+                  <li key={idx}>
+                    <b>{it.title}</b>：{it.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {a.legacyReconcileAudit.pendingDiffs?.length ? (
+            <div>
+              <span style={{ fontWeight: 600 }}>⇄ 待确认差异（线上生效 vs 当前草稿）：</span>
+              <ul style={{ margin: '2px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {a.legacyReconcileAudit.pendingDiffs.map((d, idx) => (
+                  <li key={idx}>
+                    <b>{d.label}</b>：线上「{d.effectivePublished}」 vs 草稿「{d.currentDraft}」
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {a.legacyReconcileAudit.manualReviewItems?.length ? (
+            <div>
+              <span style={{ fontWeight: 600 }}>⚠ 历史不足以还原，需人工核对：</span>
+              <ul style={{ margin: '2px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {a.legacyReconcileAudit.manualReviewItems.map((it, idx) => (
+                  <li key={idx}>
+                    <b>{it.title}</b>：{it.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="cc-access-options" role="radiogroup" aria-label="谁能打开这个应用">
         {ACCESS_OPTIONS.map((o) => {
           const locked = o.value !== 'public' && !a.ssoAvailable;
@@ -439,22 +564,94 @@ export function AccessForm({
                 {allMenus.length} 个菜单
               </span>
             </div>
-            <button
-              type="button"
-              className="subtle-button"
-              style={{ fontSize: 11, padding: '3px 8px' }}
-              onClick={() => setShowRoles((v) => !v)}
-            >
-              {showRoles ? '收起角色组' : `角色组（${allRoles.length}）`}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {allRoles.length > 0 ? (
+                <button
+                  type="button"
+                  className="subtle-button"
+                  style={{ fontSize: 11, padding: '3px 8px' }}
+                  onClick={() => setShowRoles((v) => !v)}
+                >
+                  {showRoles ? '收起角色组' : `角色组（${allRoles.length}）`}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="subtle-button"
+                style={{ fontSize: 11, padding: '3px 8px' }}
+                onClick={() => setShowAdvancedManual((v) => !v)}
+              >
+                {showAdvancedManual ? '收起高级手动配置' : '高级手动配置'}
+              </button>
+            </div>
           </div>
           <p className="cc-hint" style={{ margin: 0 }}>
-            按成员精细控制每个功能菜单的可见性与对应表/云函数的接口访问权限（未勾选的菜单默认拒绝访问；作者与管理员自动拥有全部菜单）。
+            按角色和菜单控制页面可见性与对应数据表/云函数的接口权限（服务端接口层强制执行；作者与管理员自动拥有全部权限）。
           </p>
 
-          {/* 菜单定义列表 + 添加自定义菜单 */}
+          {/* AI 自动梳理菜单、角色与数据权限（业务人员免手写 key） */}
+          {onAiConfigureRbac ? (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 9,
+                border: '1px solid #c7d2fe',
+                background: 'linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <b style={{ fontSize: 12.5, color: '#312e81' }}>
+                  <Icon name="spark" /> 让 AI 自动梳理并配置菜单、角色与数据权限（无需手动填 key）
+                </b>
+                <span style={{ fontSize: 11, color: '#4338ca' }}>自动写入 cloud/policies.json 并联动页面导航</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  aria-label="用自然语言描述权限规则"
+                  placeholder="直接描述分工，如：报修人只能看自己的单，维修员处理分给自己的单，主管看部门汇总（留空则自动识别现有页面模块）"
+                  value={aiRbacGoal}
+                  disabled={busy || aiBusy}
+                  onChange={(e) => setAiRbacGoal(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !busy && !aiBusy) {
+                      e.preventDefault();
+                      onAiConfigureRbac(aiRbacGoal.trim());
+                      setAiRbacGoal('');
+                    }
+                  }}
+                  style={{
+                    flex: '1 1 320px',
+                    border: '1px solid #c7d2fe',
+                    borderRadius: 7,
+                    padding: '6px 10px',
+                    fontSize: 12,
+                    background: '#ffffff',
+                    color: '#0f172a',
+                  }}
+                />
+                <button
+                  type="button"
+                  className="primary-button"
+                  style={{ fontSize: 12, padding: '6px 12px', whiteSpace: 'nowrap' }}
+                  disabled={busy || aiBusy}
+                  onClick={() => {
+                    onAiConfigureRbac(aiRbacGoal.trim());
+                    setAiRbacGoal('');
+                  }}
+                >
+                  <Icon name="spark" />
+                  {aiBusy ? 'AI 配置中…' : allMenus.length ? '让 AI 调整权限规则' : '让 AI 自动配置权限'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* 菜单定义列表（自动检测优先；手动添加收纳至高级手动配置） */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>应用菜单清单</span>
+            <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>已识别的应用菜单</span>
             {allMenus.length ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {allMenus.map((m) => {
@@ -488,7 +685,7 @@ export function AccessForm({
                             color: 'var(--st-accent-ink)',
                           }}
                         >
-                          代码声明
+                          AI 自动声明
                         </small>
                       ) : (
                         <button
@@ -507,44 +704,46 @@ export function AccessForm({
               </div>
             ) : (
               <p className="cc-hint" style={{ margin: 0 }}>
-                暂未检测到菜单声明。可以让 AI 在 <code>cloud/policies.json</code> 中自动声明菜单，或直接在下方手动添加自定义菜单。
+                当前应用尚未拆分菜单权限。点击上方「让 AI 自动配置权限」，AI 会自动分析页面模块、声明菜单与角色并配置数据表行级隔离；如需自行填写标识，可展开右上角「高级手动配置」。
               </p>
             )}
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
-              <input
-                aria-label="自定义菜单标识"
-                placeholder="标识（如 menu1）"
-                value={newMenuKey}
-                disabled={busy}
-                onChange={(e) => setNewMenuKey(e.target.value)}
-                style={{ width: 130, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
-              />
-              <input
-                aria-label="自定义菜单名称"
-                placeholder="名称（如 菜单1）"
-                value={newMenuLabel}
-                disabled={busy}
-                onChange={(e) => setNewMenuLabel(e.target.value)}
-                style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
-              />
-              <input
-                aria-label="自定义菜单路径"
-                placeholder="路径选填（如 /menu1）"
-                value={newMenuPath}
-                disabled={busy}
-                onChange={(e) => setNewMenuPath(e.target.value)}
-                style={{ width: 150, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
-              />
-              <button type="button" className="subtle-button" disabled={busy || !newMenuKey.trim()} onClick={addCustomMenu}>
-                <Icon name="plus" /> 添加菜单
-              </button>
-            </div>
+            {showAdvancedManual ? (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
+                <input
+                  aria-label="自定义菜单标识"
+                  placeholder="标识（如 menu1）"
+                  value={newMenuKey}
+                  disabled={busy}
+                  onChange={(e) => setNewMenuKey(e.target.value)}
+                  style={{ width: 130, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                />
+                <input
+                  aria-label="自定义菜单名称"
+                  placeholder="名称（如 菜单1）"
+                  value={newMenuLabel}
+                  disabled={busy}
+                  onChange={(e) => setNewMenuLabel(e.target.value)}
+                  style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                />
+                <input
+                  aria-label="自定义菜单路径"
+                  placeholder="路径选填（如 /menu1）"
+                  value={newMenuPath}
+                  disabled={busy}
+                  onChange={(e) => setNewMenuPath(e.target.value)}
+                  style={{ width: 150, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                />
+                <button type="button" className="subtle-button" disabled={busy || !newMenuKey.trim()} onClick={addCustomMenu}>
+                  <Icon name="plus" /> 添加菜单
+                </button>
+              </div>
+            ) : null}
           </div>
 
           {/* 可选角色组配置 */}
-          {showRoles ? (
+          {showRoles || showAdvancedManual ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px dashed var(--st-line)' }}>
-              <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>可选角色组（批量授予一组菜单）</span>
+              <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>角色组（批量授予一组菜单）</span>
               {allRoles.map((r) => {
                 const isCustom = !declaredRoleKeys.has(r.key);
                 return (
@@ -585,27 +784,29 @@ export function AccessForm({
                   </div>
                 );
               })}
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <input
-                  aria-label="自定义角色标识"
-                  placeholder="角色 key（如 ops）"
-                  value={newRoleKey}
-                  disabled={busy}
-                  onChange={(e) => setNewRoleKey(e.target.value)}
-                  style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
-                />
-                <input
-                  aria-label="自定义角色名称"
-                  placeholder="角色名称（如 运营专员）"
-                  value={newRoleLabel}
-                  disabled={busy}
-                  onChange={(e) => setNewRoleLabel(e.target.value)}
-                  style={{ width: 160, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
-                />
-                <button type="button" className="subtle-button" disabled={busy || !newRoleKey.trim()} onClick={addCustomRole}>
-                  <Icon name="plus" /> 添加角色
-                </button>
-              </div>
+              {showAdvancedManual ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    aria-label="自定义角色标识"
+                    placeholder="角色 key（如 ops）"
+                    value={newRoleKey}
+                    disabled={busy}
+                    onChange={(e) => setNewRoleKey(e.target.value)}
+                    style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                  />
+                  <input
+                    aria-label="自定义角色名称"
+                    placeholder="角色名称（如 运营专员）"
+                    value={newRoleLabel}
+                    disabled={busy}
+                    onChange={(e) => setNewRoleLabel(e.target.value)}
+                    style={{ width: 160, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                  />
+                  <button type="button" className="subtle-button" disabled={busy || !newRoleKey.trim()} onClick={addCustomRole}>
+                    <Icon name="plus" /> 添加角色
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -901,6 +1102,10 @@ export function CloudConsole({
   onEnableCloud,
   onEnableStorage,
   onDisableStorage,
+  initialSection,
+  initialDbTab,
+  onAiConfigureRbac,
+  aiBusy,
 }: {
   appId: string;
   onDisable: () => void;
@@ -908,9 +1113,13 @@ export function CloudConsole({
   onEnableCloud: () => void;
   onEnableStorage: () => void;
   onDisableStorage: () => void;
+  initialSection?: Section;
+  initialDbTab?: 'data' | 'policy' | 'snapshots';
+  onAiConfigureRbac?: (instruction: string) => void;
+  aiBusy?: boolean;
 }) {
-  const [section, setSection] = useState<Section>('db');
-  const [dbTab, setDbTab] = useState<'data' | 'policy'>('data');
+  const [section, setSection] = useState<Section>(initialSection ?? 'db');
+  const [dbTab, setDbTab] = useState<'data' | 'policy' | 'snapshots'>(initialDbTab ?? 'data');
   const ov = useQuery({ queryKey: consoleKey(appId), queryFn: () => api.consoleOverview(appId) });
   const acc = useQuery({ queryKey: accessKey(appId), queryFn: () => api.access(appId) });
   const accessLevel = acc.data?.level;
@@ -923,10 +1132,16 @@ export function CloudConsole({
   const current = tables.find((t) => t.name === table) ?? tables[0] ?? null;
   const initForApp = useRef<string | null>(null);
   useEffect(() => {
+    if (initialSection) setSection(initialSection);
+  }, [initialSection]);
+  useEffect(() => {
+    if (initialDbTab) setDbTab(initialDbTab);
+  }, [initialDbTab]);
+  useEffect(() => {
     if (!ov.data || initForApp.current === appId) return;
     initForApp.current = appId;
-    setSection(ov.data.cloudEnabled ? 'db' : 'files');
-  }, [appId, ov.data]);
+    if (!initialSection) setSection(ov.data.cloudEnabled ? 'db' : 'files');
+  }, [appId, ov.data, initialSection]);
   return (
     <div className="cc cc-layout">
       <nav className="cc-nav" aria-label="云服务">
@@ -979,7 +1194,7 @@ export function CloudConsole({
           ) : (
             <>
               <div className="cc-subtabs" role="tablist" aria-label="数据库">
-                {([['data', '数据'], ['policy', '权限']] as const).map(([v, label]) => (
+                {([['data', '数据'], ['policy', '权限'], ['snapshots', '数据快照（恢复业务数据）']] as const).map(([v, label]) => (
                   <button key={v} type="button" role="tab" aria-selected={dbTab === v} className={dbTab === v ? 'active' : ''} onClick={() => setDbTab(v)}>
                     {label}
                   </button>
@@ -1021,6 +1236,8 @@ export function CloudConsole({
                 <EmptyState icon="database" title="还没有数据表" desc="让 AI 按应用设计表结构，任务成功后会自动建表。" />
               ) : dbTab === 'data' && current ? (
                 <TableView key={current.name} appId={appId} table={current} tables={tables} counts={ov.data!.counts} onPick={setTable} presets={ov.data!.presets} accessLevel={accessLevel} />
+              ) : dbTab === 'snapshots' ? (
+                <DataSnapshotsView appId={appId} currentCounts={ov.data!.counts} />
               ) : (
                 <div className="cc-section">
                   <div className="cc-policy-note" style={{ marginTop: 0, marginBottom: 10 }}>
@@ -1080,10 +1297,279 @@ export function CloudConsole({
         ) : (
           <div className="cc-section">
             <h3>谁能打开这个应用</h3>
-            <AccessForm appId={appId} />
+            <AccessForm appId={appId} onAiConfigureRbac={onAiConfigureRbac} aiBusy={aiBusy} />
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+const SNAP_KIND_LABEL: Record<string, string> = {
+  manual: '手动备份',
+  pre_publish: '发布前自动备份',
+  pre_rollback: '线上切回前备份',
+  pre_restore: '数据恢复前备份',
+};
+
+function DataSnapshotsView({ appId, currentCounts }: { appId: string; currentCounts: Record<string, number> }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['cloud-snapshots', appId], queryFn: () => api.consoleSnapshots(appId) });
+  const [label, setLabel] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<CloudDataSnapshotItem | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [err, setErr] = useState('');
+  const [restoreAbortedReason, setRestoreAbortedReason] = useState('');
+
+  const items = q.data?.items ?? [];
+  const currentTotal = Object.values(currentCounts).reduce((s, n) => s + (Number(n) || 0), 0);
+
+  const createSnapshot = async () => {
+    setCreating(true);
+    setErr('');
+    setRestoreAbortedReason('');
+    try {
+      await api.createConsoleSnapshot(appId, label.trim() || undefined);
+      setLabel('');
+      await qc.invalidateQueries({ queryKey: ['cloud-snapshots', appId] });
+      toast('已创建当前云表业务数据快照。');
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!restoreTarget) return;
+    setRestoring(true);
+    setErr('');
+    setRestoreAbortedReason('');
+    try {
+      const res = await api.restoreConsoleSnapshot(appId, restoreTarget.id);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['cloud-snapshots', appId] }),
+        qc.invalidateQueries({ queryKey: consoleKey(appId) }),
+        qc.invalidateQueries({ queryKey: ['cloud-rows', appId] }),
+      ]);
+      toast(`已从「${res.snapshotLabel}」恢复 ${res.restoredTotal} 条业务记录（代码版本与权限规则未改动）。`);
+      setRestoreTarget(null);
+    } catch (e) {
+      const msg = errorMessage(e);
+      setRestoreAbortedReason(msg);
+      toast(`没有执行恢复：${msg}`, 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  return (
+    <div className="cc-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div
+        style={{
+          padding: '10px 12px',
+          borderRadius: 9,
+          border: '1px solid #cbd5e1',
+          background: '#f8fafc',
+          fontSize: 12,
+          color: '#334155',
+          lineHeight: 1.55,
+        }}
+      >
+        <b>操作类型：恢复业务数据（与「恢复到编辑区」「将线上切回旧版」严格分离）</b>
+        <div>
+          此处仅备份和回退云数据库中的业务记录，<b>不会改动草稿或线上代码版本、字段声明与权限规则</b>。每次正式发布上线、将线上切回旧版以及执行数据恢复前，系统都会先自动备份一份当前数据。
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input
+          aria-label="数据快照备注"
+          placeholder="快照备注（选填，例如：升级 V4 前基线数据）"
+          value={label}
+          disabled={creating}
+          onChange={(e) => setLabel(e.target.value)}
+          style={{
+            flex: '1 1 240px',
+            border: '1px solid var(--st-line)',
+            borderRadius: 7,
+            padding: '6px 10px',
+            fontSize: 12,
+            background: 'var(--st-bg)',
+            color: 'var(--st-ink)',
+          }}
+        />
+        <button type="button" className="primary-button" disabled={creating} onClick={() => void createSnapshot()}>
+          <Icon name="plus" /> {creating ? '正在备份…' : `创建业务数据快照（当前共 ${currentTotal} 条）`}
+        </button>
+      </div>
+
+      {restoreAbortedReason ? (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 9,
+            border: '1px solid #f59e0b',
+            background: '#fffbeb',
+            color: '#92400e',
+            fontSize: 12,
+            lineHeight: 1.55,
+          }}
+        >
+          <b>没有执行恢复（原表业务数据已完全保留）：</b>
+          <div>{restoreAbortedReason}</div>
+        </div>
+      ) : null}
+
+      {err ? (
+        <p className="inline-error" role="alert" style={{ margin: 0 }}>
+          {err}
+        </p>
+      ) : null}
+
+      {q.isLoading ? (
+        <LoadingState label="正在读取业务数据快照…" />
+      ) : q.error ? (
+        <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />
+      ) : items.length === 0 ? (
+        <EmptyState
+          icon="database"
+          title="还没有业务数据快照"
+          desc="点击上方按钮立即备份当前记录；在升级上线或切回旧版时，系统也会自动创建安全快照。"
+        />
+      ) : (
+        <div style={{ border: '1px solid var(--st-line)', borderRadius: 9, overflow: 'hidden', background: 'var(--st-bg)' }}>
+          <table className="cc-grid" aria-label="业务数据快照列表">
+            <thead>
+              <tr>
+                <th>快照说明</th>
+                <th>来源</th>
+                <th>记录数</th>
+                <th>创建时间</th>
+                <th style={{ textAlign: 'right' }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((sn) => {
+                const tableSummary = Object.entries(sn.tableCounts ?? {})
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(' · ');
+                return (
+                  <tr key={sn.id}>
+                    <td>
+                      <div style={{ fontWeight: 500, color: 'var(--st-ink)' }}>{sn.label}</div>
+                      {tableSummary ? <small style={{ color: 'var(--st-muted)' }}>{tableSummary}</small> : null}
+                    </td>
+                    <td>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          background: sn.triggerKind === 'manual' ? '#eef2ff' : '#f1f5f9',
+                          color: sn.triggerKind === 'manual' ? '#3730a3' : '#475569',
+                        }}
+                      >
+                        {SNAP_KIND_LABEL[sn.triggerKind] ?? sn.triggerKind}
+                        {sn.versionNumber ? ` · V${sn.versionNumber}` : ''}
+                      </span>
+                    </td>
+                    <td>
+                      <b>{sn.totalRows}</b> 条
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', color: 'var(--st-muted)' }}>
+                      {fmtDate(sn.createdAt)} {fmtTime(sn.createdAt)}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="subtle-button"
+                        style={{ fontSize: 11.5, padding: '4px 9px', color: '#b45309' }}
+                        onClick={() => {
+                          setErr('');
+                          setRestoreAbortedReason('');
+                          setRestoreTarget(sn);
+                        }}
+                      >
+                        <Icon name="history" /> 恢复业务数据
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {restoreTarget ? (
+        <Modal
+          title="确认恢复业务数据？"
+          onClose={() => !restoring && setRestoreTarget(null)}
+          footer={
+            <>
+              <button className="subtle-button" disabled={restoring} onClick={() => setRestoreTarget(null)}>
+                取消
+              </button>
+              <button className="danger-button" disabled={restoring} onClick={() => void confirmRestore()}>
+                {restoring ? '正在恢复业务数据…' : '确认覆盖并恢复业务数据'}
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+            <div className="notice-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div>
+                <b>操作类型：恢复业务数据（仅回退云数据库记录）</b>
+              </div>
+              <div>
+                • <b>恢复目标：</b>「{restoreTarget.label}」（{fmtDate(restoreTarget.createdAt)} {fmtTime(restoreTarget.createdAt)}，共 <b>{restoreTarget.totalRows}</b> 条记录）
+              </div>
+              <div>
+                • <b>已有业务记录处理：</b>当前云表中的 <b>{currentTotal}</b> 条记录将被替换为该快照时间点的数据（恢复前系统会先自动备份一份当前数据；若备份失败或超过上限，系统将立即中止且<b>不会执行恢复</b>，原表数据完全保留）。
+              </div>
+              <div>
+                • <b>代码版本与权限：</b>草稿版本、线上已发布版本及访问权限规则<b>完全保持不变</b>。
+              </div>
+            </div>
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: 8, padding: 10, background: '#f8fafc' }}>
+              <b style={{ display: 'block', marginBottom: 6, color: '#334155' }}>各表记录数变化对比</b>
+              {Object.entries(restoreTarget.tableCounts ?? {}).map(([tbl, snapCnt]) => (
+                <div key={tbl} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#475569' }}>
+                  <code>{tbl}</code>
+                  <span>
+                    当前 <b>{currentCounts[tbl] ?? 0}</b> 条 → 恢复为 <b>{snapCnt}</b> 条
+                  </span>
+                </div>
+              ))}
+            </div>
+            {restoreAbortedReason ? (
+              <div
+                role="alert"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #ef4444',
+                  background: '#fef2f2',
+                  color: '#991b1b',
+                  fontSize: 12,
+                  lineHeight: 1.55,
+                }}
+              >
+                <b>没有执行恢复（原表业务数据已完全保留）</b>
+                <div style={{ marginTop: 4 }}>{restoreAbortedReason}</div>
+              </div>
+            ) : null}
+            {err ? (
+              <p className="inline-error" role="alert">
+                {err}
+              </p>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

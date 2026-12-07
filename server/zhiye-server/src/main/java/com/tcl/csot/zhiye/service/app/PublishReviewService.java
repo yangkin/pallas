@@ -20,6 +20,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
@@ -51,6 +52,8 @@ public class PublishReviewService {
     private com.tcl.csot.zhiye.config.AuthProperties authProps;
     @Autowired(required = false)
     private com.tcl.csot.zhiye.service.admin.AdminAuthService adminAuth;
+    @Autowired(required = false)
+    private ReleaseSnapshotService releaseSnapshots;
 
     public PublishReviewService(JdbcClient jdbc,
                                 AppRepository apps,
@@ -130,10 +133,15 @@ public class PublishReviewService {
         out.put("latestRequest", latest);
         out.put("history", history);
         out.put("defaults", defaults);
+        if (releaseSnapshots != null && app.currentVersionId() != null) {
+            versions.find(app.currentVersionId()).ifPresent(v ->
+                    out.put("releasePreview", releaseSnapshots.buildReleaseManifest(app, v, accessService.get(app.id()))));
+        }
         return out;
     }
 
     /** 提交《Vibe Coding 应用登记表》发起发布审核申请。 */
+    @Transactional
     public Map<String, Object> submit(String ws, String appId, JsonNode body, SsoUser user) {
         AppRow app = apps.find(ws, appId).orElseThrow(() -> ApiException.notFound("应用"));
         if (app.isSkill()) throw AppService.skillNotPublishable();
@@ -166,7 +174,8 @@ public class PublishReviewService {
             }
         }
 
-        // 防止同应用并发提交多条 pending 申请
+        // 防止同应用并发提交多条 pending 申请（加应用行锁 + 数据库部分唯一索引 uq_publish_request_app_pending 双重保障）
+        apps.lock(app.id());
         long existingPending = jdbc.sql("select count(*) from publish_request where app_id = ? and status = 'pending'")
                 .param(app.id()).query(Long.class).single();
         if (existingPending > 0) {
@@ -202,6 +211,11 @@ public class PublishReviewService {
         formMap.put("accessMembers", acc.members());
         formMap.put("accessAdmins", acc.admins());
 
+        Map<String, Object> submittedManifest = releaseSnapshots == null ? null
+                : releaseSnapshots.buildReleaseManifest(app, ver, acc);
+        String submittedSnapshotJson = submittedManifest == null ? null : Json.write(submittedManifest);
+        String configFingerprint = submittedManifest == null ? null : Objects.toString(submittedManifest.get("configFingerprint"), null);
+
         String id = Ids.newId("preq");
         String submitterId = user != null ? user.id() : null;
         String submitterName = resolveSubmitterName(user, ws, contacts);
@@ -211,12 +225,14 @@ public class PublishReviewService {
                     id, app_id, workspace_id, version_id, version_number, access_level, status,
                     app_name, department, business_bg, pain_points, solution, expected_benefit,
                     target_users, deploy_mode, contacts, expected_until, tech_and_data, form_json,
+                    submitted_snapshot, config_fingerprint,
                     submitter_id, submitter_name
-                ) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?)
+                ) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,?)
                 """).params(
                 id, app.id(), ws, ver.id(), ver.number(), accessLevel, "pending",
                 appName, department, businessBg, painPoints, solution, expectedBenefit,
                 targetUsers, deployMode, contacts, expectedUntil, techAndData, Json.write(formMap),
+                submittedSnapshotJson, configFingerprint,
                 submitterId, submitterName
         ).update();
 
@@ -333,37 +349,148 @@ public class PublishReviewService {
         return out;
     }
 
-    /** 管理员审核通过并立即正式发布上线。 */
+    /** 查询单条发布审核单最新详情（含实时 configDrift，供管理员抽屉刷新与并发冲突恢复） */
+    public Map<String, Object> adminGet(String reqId) {
+        return getById(reqId);
+    }
+
+    /** 管理员审核通过并立即正式发布上线（兼容旧调用）。 */
+    @Transactional
     public Map<String, Object> adminApprove(String reqId, String comment, String actor) {
-        Map<String, Object> existing = getById(reqId);
-        if (!"pending".equals(existing.get("status"))) {
-            throw ApiException.conflict("INVALID_STATE", "该申请当前状态为「" + existing.get("status") + "」，无法重复审批");
+        return adminApprove(reqId, comment, actor, null, null);
+    }
+
+    private static String reviewStatusLabel(Object status) {
+        String s = Objects.toString(status, "");
+        return switch (s) {
+            case "approved" -> "已通过";
+            case "rejected" -> "已驳回";
+            case "cancelled" -> "已撤回";
+            case "pending" -> "待审核";
+            default -> s;
+        };
+    }
+
+    /**
+     * 管理员审核通过并立即正式发布上线：
+     * - 通过 SELECT ... FOR UPDATE 串行锁定同一张发布单，确保并发审批只有唯一最终结果；
+     * - 校验提审期间访问范围、成员/管理员名单、RBAC 或表策略是否发生漂移；
+     * - 只要传入 expectedFingerprint（包括打开抽屉时无漂移的场景），一律核验是否与当前最新指纹一致，防止打开后二次漂移；
+     * - 按审批人确认的配置（提审快照或已验指纹的最新草稿具体策略）精确发布上线，并将实际生效快照与自动备份结果写入审计记录。
+     */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> adminApprove(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
+        // 1. 行级锁锁定该发布单，防止两位管理员并发重复审批或审批与驳回交叉覆盖
+        Map<String, Object> locked = jdbc.sql("select * from publish_request where id = ? for update").param(reqId)
+                .query((rs, i) -> mapRequest(rs)).optional()
+                .orElseThrow(() -> ApiException.notFound("发布审核申请"));
+        if (!"pending".equals(locked.get("status"))) {
+            String by = Objects.toString(locked.get("reviewerActor"), "").trim();
+            throw ApiException.conflict("ALREADY_REVIEWED",
+                    "该发布申请已" + (by.isEmpty() ? "" : "由「" + by + "」") + "处理完成（当前状态："
+                            + reviewStatusLabel(locked.get("status")) + "），请刷新查看最终结果。");
         }
+        enrichAccessMembers(List.of(locked));
+        Map<String, Object> existing = locked;
+
         String ws = String.valueOf(existing.get("workspaceId"));
         String appId = String.valueOf(existing.get("appId"));
         String versionId = String.valueOf(existing.get("versionId"));
 
-        // 审批通过前固化当前实时访问权限快照，确保历史审批记录与实际生效权限一致
-        AccessService.Access liveAcc = accessService.get(appId);
-        // 真正执行发布上线（支持静态/云应用与单体全栈服务）
-        Map<String, Object> pubRes = appService.publishApproved(ws, appId, versionId);
-        String siteUrl = Objects.toString(pubRes.get("siteUrl"), "");
+        Map<String, Object> drift = existing.get("configDrift") instanceof Map<?, ?> dm ? (Map<String, Object>) dm : null;
+        boolean hasDrift = drift != null && Boolean.TRUE.equals(drift.get("hasDrift"));
+        String currentFp = drift == null ? null : Objects.toString(drift.get("currentFingerprint"), null);
+        String mode = applyMode == null ? "" : applyMode.trim().toLowerCase(Locale.ROOT);
+        String expFp = expectedFingerprint == null ? "" : expectedFingerprint.trim();
+
+        // 若前端携带了打开抽屉时的指纹，而配置在审批点击前发生了二次变化（哪怕非 submitted 模式），立即拦截要求刷新差异后重新确认
+        if (!"submitted".equals(mode) && !expFp.isEmpty() && currentFp != null && !currentFp.isBlank()
+                && !currentFp.equals(expFp)) {
+            throw new ApiException(HttpStatus.CONFLICT, "REVIEW_CONFIG_DRIFT",
+                    "配置在你打开审核抽屉后再次发生了变化，请刷新差异列表重新核对后再确认发布。");
+        }
+
+        if (hasDrift) {
+            if (!"submitted".equals(mode) && !"current".equals(mode)) {
+                List<String> changeLabels = new ArrayList<>();
+                if (drift.get("changes") instanceof List<?> cl) {
+                    for (Object o : cl) {
+                        if (o instanceof Map<?, ?> cm && cm.get("label") != null) changeLabels.add(String.valueOf(cm.get("label")));
+                    }
+                }
+                throw new ApiException(HttpStatus.CONFLICT, "REVIEW_CONFIG_DRIFT",
+                        "审批期间该应用的访问范围或权限配置已发生变化"
+                                + (changeLabels.isEmpty() ? "" : "（" + String.join("、", changeLabels) + "）")
+                                + "。请核对差异并明确选择「按提审时快照发布」或「确认按最新配置发布」。");
+            }
+            if ("current".equals(mode) && currentFp != null && !currentFp.isBlank()
+                    && (expFp.isEmpty() || !currentFp.equals(expFp))) {
+                throw new ApiException(HttpStatus.CONFLICT, "REVIEW_CONFIG_DRIFT",
+                        "配置在你打开审核抽屉后再次发生了变化，请刷新差异列表重新核对后再确认发布。");
+            }
+        }
+
+        JsonNode submittedSnapNode = existing.get("submittedSnapshot") instanceof JsonNode sn ? sn : null;
+        boolean useSubmitted = "submitted".equals(mode) || (!hasDrift && submittedSnapNode != null);
+
+        AccessService.Access effectiveAccess;
+        Map<String, JsonNode> effectivePolicies = null;
+        Map<String, Object> effectiveManifest;
+        AppRow app = apps.findById(appId).orElseThrow(() -> ApiException.notFound("应用"));
+        VersionRow ver = versions.find(versionId).orElseThrow(() -> ApiException.notFound("版本"));
+
+        if (useSubmitted && releaseSnapshots != null && submittedSnapNode != null) {
+            AccessService.Access parsed = releaseSnapshots.parseAccessFromSnapshot(submittedSnapNode);
+            effectiveAccess = parsed != null ? parsed : accessService.get(appId);
+            Map<String, JsonNode> parsedPols = releaseSnapshots.parseTablePoliciesFromSnapshot(submittedSnapNode);
+            if (!parsedPols.isEmpty()) effectivePolicies = parsedPols;
+            effectiveManifest = Json.M.convertValue(submittedSnapNode, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } else {
+            effectiveAccess = accessService.get(appId);
+            effectiveManifest = releaseSnapshots != null ? releaseSnapshots.buildReleaseManifest(app, ver, effectiveAccess) : Map.of();
+            // 显式锁定与已校验指纹一致的具体表策略，避免 publishApproved 再次回读变化中的草稿表策略
+            if (releaseSnapshots != null && !effectiveManifest.isEmpty()) {
+                JsonNode effNode = Json.M.valueToTree(effectiveManifest);
+                String lockedFp = Objects.toString(effectiveManifest.get("configFingerprint"), "");
+                if (!expFp.isEmpty() && !lockedFp.isEmpty() && !lockedFp.equals(expFp)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "REVIEW_CONFIG_DRIFT",
+                            "配置在审批提交瞬间再次发生变化，请刷新审核单重新确认最新差异。");
+                }
+                Map<String, JsonNode> lockedPols = releaseSnapshots.parseTablePoliciesFromSnapshot(effNode);
+                if (!lockedPols.isEmpty()) effectivePolicies = lockedPols;
+            }
+        }
+
         String cleanComment = comment == null ? "" : comment.trim();
         if (cleanComment.length() > 1000) cleanComment = cleanComment.substring(0, 1000);
+        String releaseNote = "审批通过上线" + (hasDrift ? ("submitted".equals(mode) ? "（按提审快照生效）" : "（已确认按最新配置生效）") : "");
+
+        // 真正执行发布上线（支持静态/云应用与单体全栈服务，严格按确认后的访问与策略快照生效）
+        Map<String, Object> pubRes = appService.publishApproved(
+                ws, appId, versionId, effectiveAccess, effectivePolicies, "approve", actor, releaseNote);
+        String siteUrl = Objects.toString(pubRes.get("siteUrl"), "");
+        Object autoBackup = pubRes.get("autoBackup");
+        Object releaseSnapshotId = pubRes.get("releaseSnapshotId");
 
         String accessPatchJson = Json.write(Map.of(
-                "accessLevel", liveAcc.level(),
-                "accessMembers", liveAcc.members(),
-                "accessAdmins", liveAcc.admins()));
+                "accessLevel", effectiveAccess.level(),
+                "accessMembers", effectiveAccess.members(),
+                "accessAdmins", effectiveAccess.admins()));
+        String effectiveSnapJson = effectiveManifest == null || effectiveManifest.isEmpty() ? null : Json.write(effectiveManifest);
 
-        jdbc.sql("""
+        int updated = jdbc.sql("""
                 update publish_request
                 set status = 'approved', reviewer_actor = ?, review_comment = ?, reviewed_at = now(),
                     published_site_url = ?, access_level = ?,
                     form_json = coalesce(form_json, '{}'::jsonb) || ?::jsonb,
+                    effective_snapshot = coalesce(?::jsonb, submitted_snapshot),
                     updated_at = now()
-                where id = ?
-                """).params(actor, cleanComment, siteUrl, liveAcc.level(), accessPatchJson, reqId).update();
+                where id = ? and status = 'pending'
+                """).params(actor, cleanComment, siteUrl, effectiveAccess.level(), accessPatchJson, effectiveSnapJson, reqId).update();
+        if (updated != 1) {
+            throw ApiException.conflict("ALREADY_REVIEWED", "该发布申请已被其他管理员处理，请刷新列表查看最终结果。");
+        }
 
         Map<String, Object> auditDetail = new LinkedHashMap<>();
         auditDetail.put("appId", appId);
@@ -371,15 +498,27 @@ public class PublishReviewService {
         auditDetail.put("department", Objects.toString(existing.get("department"), ""));
         auditDetail.put("versionId", versionId);
         auditDetail.put("siteUrl", siteUrl);
-        auditDetail.put("accessLevel", liveAcc.level());
-        auditDetail.put("accessMembers", liveAcc.members());
+        auditDetail.put("accessLevel", effectiveAccess.level());
+        auditDetail.put("accessMembers", effectiveAccess.members());
+        auditDetail.put("driftDetected", hasDrift);
+        auditDetail.put("applyMode", useSubmitted ? "submitted" : "current");
+        if (releaseSnapshotId != null) auditDetail.put("releaseSnapshotId", releaseSnapshotId);
+        if (autoBackup != null) auditDetail.put("autoBackup", autoBackup);
         auditDetail.put("comment", cleanComment);
         audit(actor, "PUBLISH_APPROVE", "publish_request", reqId, auditDetail);
 
         if (platformLogs != null) {
+            Map<String, Object> logMeta = new LinkedHashMap<>();
+            logMeta.put("requestId", reqId);
+            logMeta.put("actor", actor);
+            logMeta.put("siteUrl", siteUrl);
+            logMeta.put("versionId", versionId);
+            logMeta.put("driftDetected", hasDrift);
+            logMeta.put("applyMode", useSubmitted ? "submitted" : "current");
+            if (autoBackup != null) logMeta.put("autoBackup", autoBackup);
             platformLogs.info("lifecycle", "APP_PUBLISH", ws, null, appId, null,
                     "管理员审核通过并正式发布（" + existing.get("appName") + " V" + existing.get("versionNumber") + " → " + siteUrl + "）",
-                    null, Map.of("requestId", reqId, "actor", actor, "siteUrl", siteUrl, "versionId", versionId));
+                    null, logMeta);
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -387,26 +526,39 @@ public class PublishReviewService {
         out.put("request", getById(reqId));
         out.put("siteUrl", siteUrl);
         out.put("versionId", versionId);
+        out.put("releaseSnapshotId", releaseSnapshotId);
+        out.put("autoBackup", autoBackup);
+        out.put("applyMode", useSubmitted ? "submitted" : "current");
         return out;
     }
 
-    /** 管理员驳回发布申请（必须说明原因，不影响原有线上状态）。 */
+    /** 管理员驳回发布申请（行锁防并发覆盖；必须说明原因，不影响原有线上状态）。 */
+    @Transactional
     public Map<String, Object> adminReject(String reqId, String comment, String actor) {
-        Map<String, Object> existing = getById(reqId);
-        if (!"pending".equals(existing.get("status"))) {
-            throw ApiException.conflict("INVALID_STATE", "该申请当前状态为「" + existing.get("status") + "」，无法驳回");
-        }
         String cleanComment = comment == null ? "" : comment.trim();
         if (cleanComment.isEmpty()) {
             throw ApiException.validation("请填写驳回原因，便于申请人按意见修改后重新提交");
         }
         if (cleanComment.length() > 1000) cleanComment = cleanComment.substring(0, 1000);
 
-        jdbc.sql("""
+        Map<String, Object> existing = jdbc.sql("select * from publish_request where id = ? for update").param(reqId)
+                .query((rs, i) -> mapRequest(rs)).optional()
+                .orElseThrow(() -> ApiException.notFound("发布审核申请"));
+        if (!"pending".equals(existing.get("status"))) {
+            String by = Objects.toString(existing.get("reviewerActor"), "").trim();
+            throw ApiException.conflict("ALREADY_REVIEWED",
+                    "该发布申请已" + (by.isEmpty() ? "" : "由「" + by + "」") + "处理完成（当前状态："
+                            + reviewStatusLabel(existing.get("status")) + "），无法再驳回。");
+        }
+
+        int updated = jdbc.sql("""
                 update publish_request
                 set status = 'rejected', reviewer_actor = ?, review_comment = ?, reviewed_at = now(), updated_at = now()
-                where id = ?
+                where id = ? and status = 'pending'
                 """).params(actor, cleanComment, reqId).update();
+        if (updated != 1) {
+            throw ApiException.conflict("ALREADY_REVIEWED", "该发布申请已被其他管理员处理，请刷新列表查看最终结果。");
+        }
 
         String ws = String.valueOf(existing.get("workspaceId"));
         String appId = String.valueOf(existing.get("appId"));
@@ -438,11 +590,12 @@ public class PublishReviewService {
     }
 
     /**
-     * 为发布审核单补充「指定人员 / 管理员」完整名单与身份摘要：
-     * - 待审核单（pending）实时对齐 app_site_access，避免作者审批前增减人员导致审核页看到的不是最终生效名单；
-     * - 历史已处理单（approved / rejected / cancelled）优先保留 form_json 中的审批时快照，老数据缺失时兜底读实时配置；
+     * 为发布审核单补充「指定人员 / 管理员 / RBAC / 差异与漂移」完整信息：
+     * - 严格保留提审时的快照（submittedSnapshot / form_json），绝不再悄悄覆盖为最新草稿；
+     * - 对 pending 审核单单独计算 configDrift，明示提审后发生的所有访问范围/权限/版本变化，供审批人二次确认；
      * - 批量反查 app_user 与 platform_login_allowlist，无 N+1 查询，并标记非平台白名单的「仅应用访客」员工。
      */
+    @SuppressWarnings("unchecked")
     private void enrichAccessMembers(List<Map<String, Object>> items) {
         if (items == null || items.isEmpty()) return;
         Set<String> needLiveAppIds = new LinkedHashSet<>();
@@ -451,9 +604,8 @@ public class PublishReviewService {
             String appId = Objects.toString(it.get("appId"), "");
             if (!appId.isBlank()) {
                 allAppIds.add(appId);
-                boolean pending = "pending".equals(it.get("status"));
-                boolean hasSnap = Boolean.TRUE.equals(it.get("_hasAccessSnapshot"));
-                if (pending || !hasSnap) needLiveAppIds.add(appId);
+                boolean hasSnap = Boolean.TRUE.equals(it.get("_hasAccessSnapshot")) || it.get("submittedSnapshot") != null;
+                if (!hasSnap) needLiveAppIds.add(appId);
             }
         }
         Map<String, AccessService.Access> liveAccessByApp = new HashMap<>();
@@ -491,22 +643,49 @@ public class PublishReviewService {
             String appId = Objects.toString(it.get("appId"), "");
             boolean pending = "pending".equals(it.get("status"));
             boolean hasSnap = Boolean.TRUE.equals(it.get("_hasAccessSnapshot"));
+            JsonNode subSnap = it.get("submittedSnapshot") instanceof JsonNode sn ? sn : null;
+            JsonNode effSnap = it.get("effectiveSnapshot") instanceof JsonNode en ? en : null;
+            JsonNode displaySnap = (!pending && effSnap != null) ? effSnap : subSnap;
+
             List<String> members;
             List<String> admins;
-            if (pending || !hasSnap) {
+            if (displaySnap != null && displaySnap.has("access")) {
+                JsonNode accN = displaySnap.get("access");
+                members = jsonStringList(accN.get("members"));
+                admins = jsonStringList(accN.get("admins"));
+                if (accN.has("rbac")) it.put("accessRbac", accN.get("rbac"));
+                if (displaySnap.has("declaredMenus")) it.put("accessDeclaredMenus", displaySnap.get("declaredMenus"));
+                if (displaySnap.has("diffVsLive")) it.put("diffVsLive", displaySnap.get("diffVsLive"));
+                if (displaySnap.has("verifySummary")) it.put("verifySummary", displaySnap.get("verifySummary"));
+            } else if (hasSnap) {
+                members = stringList(it.get("_snapshotMembers"));
+                admins = stringList(it.get("_snapshotAdmins"));
+            } else {
                 AccessService.Access live = liveAccessByApp.get(appId);
                 if (live != null) {
-                    if (pending) it.put("accessLevel", live.level());
                     members = live.members();
                     admins = live.admins();
                 } else {
                     members = stringList(it.get("_snapshotMembers"));
                     admins = stringList(it.get("_snapshotAdmins"));
                 }
-            } else {
-                members = stringList(it.get("_snapshotMembers"));
-                admins = stringList(it.get("_snapshotAdmins"));
             }
+
+            // 对待审核单计算提审后是否发生配置漂移（绝不静默覆盖提审快照）
+            if (pending && releaseSnapshots != null && !appId.isBlank()) {
+                apps.findById(appId).ifPresent(appRow -> {
+                    String verId = Objects.toString(it.get("versionId"), "");
+                    int verNum = it.get("versionNumber") instanceof Number n ? n.intValue() : 0;
+                    String fp = Objects.toString(it.get("configFingerprint"), "");
+                    Map<String, Object> drift = releaseSnapshots.computeDrift(appRow, verId, verNum, subSnap, fp);
+                    it.put("configDrift", drift);
+                    if (drift.get("currentDraftAccess") instanceof Map<?, ?> cda) {
+                        for (String l : stringList(cda.get("members"))) allLowerLogins.add(l.toLowerCase(Locale.ROOT));
+                        for (String l : stringList(cda.get("admins"))) allLowerLogins.add(l.toLowerCase(Locale.ROOT));
+                    }
+                });
+            }
+
             it.put("accessMembers", members);
             it.put("accessAdmins", admins);
             it.put("accessAuthor", authorByApp.get(appId));
@@ -542,6 +721,11 @@ public class PublishReviewService {
         for (Map<String, Object> it : items) {
             it.put("accessMemberDetails", buildMemberDetails(stringList(it.get("accessMembers")), realNameByLower, allowlistActive, allowlistedLowers, adminUserLowers));
             it.put("accessAdminDetails", buildMemberDetails(stringList(it.get("accessAdmins")), realNameByLower, allowlistActive, allowlistedLowers, adminUserLowers));
+            if (it.get("configDrift") instanceof Map<?, ?> rawDrift && rawDrift.get("currentDraftAccess") instanceof Map<?, ?> cda) {
+                Map<String, Object> driftMap = (Map<String, Object>) rawDrift;
+                driftMap.put("currentDraftMemberDetails", buildMemberDetails(stringList(cda.get("members")), realNameByLower, allowlistActive, allowlistedLowers, adminUserLowers));
+                driftMap.put("currentDraftAdminDetails", buildMemberDetails(stringList(cda.get("admins")), realNameByLower, allowlistActive, allowlistedLowers, adminUserLowers));
+            }
         }
     }
 
@@ -688,6 +872,14 @@ public class PublishReviewService {
                 }
             } catch (Exception ignored) { }
         }
+        try {
+            String subSnap = rs.getString("submitted_snapshot");
+            if (subSnap != null && !subSnap.isBlank()) m.put("submittedSnapshot", Json.M.readTree(subSnap));
+            String effSnap = rs.getString("effective_snapshot");
+            if (effSnap != null && !effSnap.isBlank()) m.put("effectiveSnapshot", Json.M.readTree(effSnap));
+            String fp = rs.getString("config_fingerprint");
+            if (fp != null && !fp.isBlank()) m.put("configFingerprint", fp);
+        } catch (Exception ignored) { }
         return m;
     }
 

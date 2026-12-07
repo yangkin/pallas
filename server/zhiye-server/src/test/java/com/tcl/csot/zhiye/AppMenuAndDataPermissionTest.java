@@ -187,6 +187,10 @@ class AppMenuAndDataPermissionTest extends IntegrationTest {
         )));
         assertThat(keptAccess.path("rbac").path("memberGrants").path("zhangsan").path("menus")).hasSize(2);
 
+        // 预先确保 zhangsan / lisi 已在 app_user 中建档，使预览态 member:<login> 与线上 SSO 映射到同一真实 app_user.id
+        Client zhangsan = login("zhangsan");
+        Client lisi = login("lisi");
+
         // ============================================================
         // 1. 预览成员切换（__as=member:zhangsan / __as=member:lisi）
         // ============================================================
@@ -275,8 +279,6 @@ class AppMenuAndDataPermissionTest extends IntegrationTest {
         Client wangwu = login("wangwu");
         assertThat(enterSite(wangwu, host, "/").status()).isEqualTo(403);
 
-        Client zhangsan = login("zhangsan");
-        Client lisi = login("lisi");
         var zsPage = enterSite(zhangsan, host, "/");
         assertThat(zsPage.status()).isEqualTo(200);
         assertThat(zsPage.body()).contains("\"loginName\":\"zhangsan\"").contains("\"menu1\"").contains("\"menu3\"");
@@ -296,11 +298,17 @@ class AppMenuAndDataPermissionTest extends IntegrationTest {
         lisi.ok(lisi.send("POST", "/__zhiye/db/m2_items", Map.of("title", "线上菜单2-李四"), siteHeaders));
         assertThat(zhangsan.send("GET", "/__zhiye/db/m2_items", null, Map.of("Host", host)).code()).isEqualTo("MENU_FORBIDDEN");
 
-        // 线上站点：菜单3 各自写一条，各自只能看到自己的 1 条
+        // 线上站点：菜单3 各自再写一条；由于预览态已解析真实 app_user.id，各自仅能看到自己的 2 条（预览+线上），仍看不到对方记录
         JsonNode sZsM3 = zhangsan.ok(zhangsan.send("POST", "/__zhiye/db/m3_records", Map.of("title", "线上-张三私密记录", "amount", 100), siteHeaders));
         JsonNode sLsM3 = lisi.ok(lisi.send("POST", "/__zhiye/db/m3_records", Map.of("title", "线上-李四私密记录", "amount", 200), siteHeaders));
-        assertThat(zhangsan.ok(zhangsan.send("GET", "/__zhiye/db/m3_records", null, Map.of("Host", host))).path("total").asInt()).isEqualTo(1);
-        assertThat(lisi.ok(lisi.send("GET", "/__zhiye/db/m3_records", null, Map.of("Host", host))).path("total").asInt()).isEqualTo(1);
+        JsonNode sZsList = zhangsan.ok(zhangsan.send("GET", "/__zhiye/db/m3_records", null, Map.of("Host", host)));
+        assertThat(sZsList.path("total").asInt()).isEqualTo(2);
+        assertThat(sZsList.path("rows")).extracting(r -> r.path("title").asText())
+                .containsExactlyInAnyOrder("预览-张三自己的记录", "线上-张三私密记录");
+        JsonNode sLsList = lisi.ok(lisi.send("GET", "/__zhiye/db/m3_records", null, Map.of("Host", host)));
+        assertThat(sLsList.path("total").asInt()).isEqualTo(2);
+        assertThat(sLsList.path("rows")).extracting(r -> r.path("title").asText())
+                .containsExactlyInAnyOrder("预览-李四自己的记录", "线上-李四私密记录");
         assertThat(zhangsan.send("GET", "/__zhiye/db/m3_records/" + sLsM3.path("id").asLong(), null, Map.of("Host", host)).status()).isEqualTo(404);
         assertThat(zhangsan.send("PATCH", "/__zhiye/db/m3_records/" + sLsM3.path("id").asLong(), Map.of("amount", 999), siteHeaders).status()).isEqualTo(403);
         assertThat(lisi.send("DELETE", "/__zhiye/db/m3_records/" + sZsM3.path("id").asLong(), null, siteHeaders).status()).isEqualTo(403);
@@ -312,7 +320,8 @@ class AppMenuAndDataPermissionTest extends IntegrationTest {
         assertThat(siteLsM1Fn.status()).isEqualTo(403);
         assertThat(siteLsM1Fn.code()).isEqualTo("MENU_FORBIDDEN");
         JsonNode siteZsM3Fn = zhangsan.ok(zhangsan.send("POST", "/__zhiye/fn/m3_mine", Map.of(), siteHeaders)).path("result");
-        assertThat(siteZsM3Fn.path("titles")).extracting(JsonNode::asText).containsExactly("线上-张三私密记录");
+        assertThat(siteZsM3Fn.path("titles")).extracting(JsonNode::asText)
+                .containsExactlyInAnyOrder("预览-张三自己的记录", "线上-张三私密记录");
 
         // ============================================================
         // 3. 数据控制台（consoleAdmin）可查看 own 表全部成员记录（共 4 条：预览 2 + 线上 2）

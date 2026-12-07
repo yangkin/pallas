@@ -136,13 +136,17 @@ public class FunctionService {
     }
 
     public Result call(String appId, String versionId, String name, JsonNode args, CloudPolicy.Who caller) {
+        return call(appId, versionId, name, args, caller, false);
+    }
+
+    public Result call(String appId, String versionId, String name, JsonNode args, CloudPolicy.Who caller, boolean published) {
         String code = source(appId, versionId, name).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "FN_NOT_FOUND", "没有这个云函数：" + name));
         checkAccess(appId, versionId, name, caller);
         String uid = caller == null ? null : caller.userId();
         usage.before(appId, uid, "fn");
         long t0 = System.currentTimeMillis();
         try {
-            Result r = run(appId, name, code, args, caller, false);
+            Result r = run(appId, name, code, args, caller, false, published);
             record(appId, name, versionId, true, (int) (System.currentTimeMillis() - t0), null, r.logs(), caller);
             usage.after(appId, uid, "fn", 1);
             return r;
@@ -159,7 +163,7 @@ public class FunctionService {
     public String check(String name, String code) {
         if (!available()) return null;
         try {
-            run("check", name, code, null, null, true);
+            run("check", name, code, null, null, true, false);
             return null;
         } catch (FnError e) {
             return e.getMessage();
@@ -179,7 +183,7 @@ public class FunctionService {
         }
     }
 
-    private Result run(String appId, String name, String code, JsonNode args, CloudPolicy.Who caller, boolean checkOnly) {
+    private Result run(String appId, String name, String code, JsonNode args, CloudPolicy.Who caller, boolean checkOnly, boolean published) {
         String bin = deno();
         if (bin == null) throw new FnError(HttpStatus.SERVICE_UNAVAILABLE, "FN_RUNTIME_UNAVAILABLE", "当前环境没有安装云函数运行服务（Deno）", null, null);
         Path host = props.rootPath().resolve("packages/fn-runtime/host.ts");
@@ -191,7 +195,7 @@ public class FunctionService {
         in.set("user", caller == null || caller.anonymous() ? null : Json.M.valueToTree(caller.view()));
         int timeoutSec = timeoutSecondsFor(code, checkOnly);
         in.put("api", "http://127.0.0.1:" + port.port() + "/fnapi");
-        in.put("token", checkOnly ? "" : mint(appId, name, caller, Math.max(TOKEN_TTL, timeoutSec + 30)));
+        in.put("token", checkOnly ? "" : mint(appId, name, caller, Math.max(TOKEN_TTL, timeoutSec + 30), published));
         in.put("checkOnly", checkOnly);
         ProcessBuilder pb = new ProcessBuilder(bin, "run", "--quiet", "--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote",
                 "--allow-net=127.0.0.1:" + port.port(), "--v8-flags=--max-old-space-size=128", host.toString());
@@ -248,7 +252,11 @@ public class FunctionService {
 
     // ---------- 临时令牌：只在本次调用里有效，代表「某应用的某个函数，替某个调用者」 ----------
 
-    public record FnToken(String appId, String fn, CloudPolicy.Who who) {
+    public record FnToken(String appId, String fn, CloudPolicy.Who who, boolean published) {
+        public FnToken(String appId, String fn, CloudPolicy.Who who) {
+            this(appId, fn, who, false);
+        }
+
         /** 剥离 viaFunction 标记，用于 ctx.userDb 严格按调用者真实行级与菜单权限查询 */
         public CloudPolicy.Who callerWho() {
             return who == null ? CloudPolicy.Who.ANON : who.withoutFunction();
@@ -256,14 +264,19 @@ public class FunctionService {
     }
 
     String mint(String appId, String fn, CloudPolicy.Who caller) {
-        return mint(appId, fn, caller, TOKEN_TTL);
+        return mint(appId, fn, caller, TOKEN_TTL, false);
     }
 
     String mint(String appId, String fn, CloudPolicy.Who caller, int ttlSeconds) {
+        return mint(appId, fn, caller, ttlSeconds, false);
+    }
+
+    String mint(String appId, String fn, CloudPolicy.Who caller, int ttlSeconds, boolean published) {
         ObjectNode t = Json.obj();
         t.put("a", appId);
         t.put("f", fn);
         t.put("e", System.currentTimeMillis() / 1000 + Math.max(TOKEN_TTL, ttlSeconds));
+        if (published) t.put("pub", true);
         if (caller != null && !caller.anonymous()) {
             t.put("u", caller.userId());
             t.put("l", caller.loginName());
@@ -302,7 +315,7 @@ public class FunctionService {
         } else {
             who = CloudPolicy.Who.ANON;
         }
-        return new FnToken(t.path("a").asText(), t.path("f").asText(), who.viaFunction(t.path("f").asText()));
+        return new FnToken(t.path("a").asText(), t.path("f").asText(), who.viaFunction(t.path("f").asText()), t.path("pub").asBoolean(false));
     }
 
     // ---------- 记录 ----------

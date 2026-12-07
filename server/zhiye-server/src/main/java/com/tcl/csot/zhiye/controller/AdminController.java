@@ -103,6 +103,15 @@ public class AdminController {
         return admin.updateSiteAccess(id, body == null ? Json.obj() : body, actor);
     }
 
+    @GetMapping("/apps/{id}/handover-preview")
+    public Map<String, Object> handoverPreview(@PathVariable String id,
+                                               @RequestParam(required = false) String target,
+                                               @RequestParam(defaultValue = "true") boolean includeDataSources,
+                                               HttpServletRequest req) {
+        admin.requireActor(req, principal.workspaceId());
+        return admin.handoverPreview(id, target, includeDataSources);
+    }
+
     @PostMapping("/apps/{id}/transfer")
     public Map<String, Object> transferApp(@PathVariable String id,
                                            @RequestBody(required = false) JsonNode body,
@@ -295,13 +304,21 @@ public class AdminController {
                 : publishReviews.adminList(status, q);
     }
 
+    @GetMapping("/publish-requests/{reqId}")
+    public Map<String, Object> getPublishRequest(@PathVariable String reqId, HttpServletRequest req) {
+        admin.requireActor(req, principal.workspaceId());
+        return publishReviews.adminGet(reqId);
+    }
+
     @PostMapping("/publish-requests/{reqId}/approve")
     public Map<String, Object> approvePublishRequest(@PathVariable String reqId,
                                                      @RequestBody(required = false) JsonNode body,
                                                      HttpServletRequest req) {
         String actor = admin.requireActor(req, principal.workspaceId());
         String comment = body == null ? "" : body.path("comment").asText("");
-        return publishReviews.adminApprove(reqId, comment, actor);
+        String applyMode = body == null ? null : body.path("applyMode").asText(null);
+        String expectedFingerprint = body == null ? null : body.path("expectedFingerprint").asText(null);
+        return publishReviews.adminApprove(reqId, comment, actor, applyMode, expectedFingerprint);
     }
 
     @PostMapping("/publish-requests/{reqId}/reject")

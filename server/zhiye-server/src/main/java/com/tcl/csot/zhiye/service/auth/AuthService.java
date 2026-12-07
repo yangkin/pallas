@@ -187,7 +187,7 @@ public class AuthService {
         var app = apps.findById(target.appId())
                 .filter(x -> x.publishedVersionId() != null)
                 .orElseThrow(() -> ApiException.notFound("站点"));
-        AccessService.Access acc = access.get(app.id());
+        AccessService.Access acc = access.getPublished(app.id());
         if (!acc.needsLogin()) {
             String url = views.siteUrl(app.slug()) + target.nextPath().replaceFirst("^/+", "");
             Map<String, Object> out = new LinkedHashMap<>();

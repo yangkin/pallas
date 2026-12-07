@@ -7,18 +7,141 @@
 import type { AssistantPart } from './protocol';
 import type { DoneMeta, ProvenancePayload } from './sseClient';
 
+export interface StoredStep {
+  label: string;
+  detail: string;
+  ok?: boolean;
+}
+
+export interface VerifiedMetricGroup {
+  key: string;
+  value: number;
+}
+
+export interface VerifiedMetric {
+  label: string;
+  value: number;
+  unit?: string;
+  matchedRows: number;
+  grandTotal?: number;
+  totalRows?: number;
+  countMode?: 'row_count' | 'non_blank_field_count' | string;
+  nonBlankField?: string;
+  nonBlankCount?: number;
+  groupBy?: string[];
+  groups?: VerifiedMetricGroup[];
+  groupSum?: number;
+  groupSumMatchesTotal?: boolean;
+  filterSummary?: string;
+  dateScope?: string;
+  sourceTool?: string;
+  table?: string;
+}
+
 export interface StoredMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
-  steps?: { label: string; detail: string }[];
+  steps?: StoredStep[];
+  verifiedMetrics?: VerifiedMetric[];
   provenance?: ProvenancePayload;
   error?: string;
   incomplete?: boolean;
   incompleteReason?: string;
   completedSteps?: string[];
+  failedSteps?: string[];
   uncompletedStep?: string;
   retryPrompt?: string;
+}
+
+function parseVerifiedMetric(raw: unknown): VerifiedMetric | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const val = typeof o.value === 'number' ? o.value : Number(o.value);
+  const matchedRows = typeof o.matchedRows === 'number' ? o.matchedRows : Number(o.matchedRows);
+  if (!Number.isFinite(val) || !Number.isFinite(matchedRows)) return null;
+  const groups: VerifiedMetricGroup[] | undefined = Array.isArray(o.groups)
+    ? o.groups
+        .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+        .map((g) => ({
+          key: String(g.key ?? ''),
+          value: typeof g.value === 'number' ? g.value : Number(g.value ?? 0),
+        }))
+        .filter((g) => Number.isFinite(g.value))
+    : undefined;
+  const groupBy = Array.isArray(o.groupBy) ? o.groupBy.map((x) => String(x ?? '').trim()).filter(Boolean) : undefined;
+  return {
+    label: String(o.label ?? '匹配记录数').trim() || '匹配记录数',
+    value: val,
+    ...(typeof o.unit === 'string' ? { unit: o.unit } : {}),
+    matchedRows,
+    ...(typeof o.grandTotal === 'number' ? { grandTotal: o.grandTotal } : {}),
+    ...(typeof o.totalRows === 'number' ? { totalRows: o.totalRows } : {}),
+    ...(typeof o.countMode === 'string' && o.countMode ? { countMode: o.countMode } : {}),
+    ...(typeof o.nonBlankField === 'string' && o.nonBlankField ? { nonBlankField: o.nonBlankField } : {}),
+    ...(typeof o.nonBlankCount === 'number' ? { nonBlankCount: o.nonBlankCount } : {}),
+    ...(groupBy && groupBy.length ? { groupBy } : {}),
+    ...(groups && groups.length ? { groups } : {}),
+    ...(typeof o.groupSum === 'number' ? { groupSum: o.groupSum } : {}),
+    ...(typeof o.groupSumMatchesTotal === 'boolean' ? { groupSumMatchesTotal: o.groupSumMatchesTotal } : {}),
+    ...(typeof o.filterSummary === 'string' && o.filterSummary ? { filterSummary: o.filterSummary } : {}),
+    ...(typeof o.dateScope === 'string' && o.dateScope ? { dateScope: o.dateScope } : {}),
+    ...(typeof o.sourceTool === 'string' && o.sourceTool ? { sourceTool: o.sourceTool } : {}),
+    ...(typeof o.table === 'string' && o.table ? { table: o.table } : {}),
+  };
+}
+
+function parseVerifiedMetricsList(raw: unknown): VerifiedMetric[] {
+  if (!Array.isArray(raw)) return [];
+  const out: VerifiedMetric[] = [];
+  for (const item of raw) {
+    const parsed = parseVerifiedMetric(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+/** 记录单条系统核验指标（去重保留顺序，支持本地历史持久化）。 */
+export function recordVerifiedMetric(m: StoredMessage, rawMetric: unknown): void {
+  const metric = parseVerifiedMetric(rawMetric);
+  if (!metric) return;
+  const cur = m.verifiedMetrics ?? [];
+  const sig = JSON.stringify([metric.sourceTool, metric.table, metric.label, metric.value, metric.matchedRows, metric.filterSummary, metric.groups]);
+  const exists = cur.some(
+    (x) => JSON.stringify([x.sourceTool, x.table, x.label, x.value, x.matchedRows, x.filterSummary, x.groups]) === sig,
+  );
+  if (!exists) {
+    m.verifiedMetrics = [...cur, metric];
+  }
+}
+
+/** 应用 provenance 事件，同时同步服务端附带的 verifiedMetrics 与 step ok 状态（兼容未透传 step.ok 的 SSE 客户端）。 */
+export function applyProvenanceExtras(m: StoredMessage, prov: ProvenancePayload): void {
+  m.provenance = prov;
+  const raw = prov as unknown as Record<string, unknown>;
+  const vms = parseVerifiedMetricsList(raw?.verifiedMetrics);
+  if (vms.length > 0) {
+    for (const vm of vms) recordVerifiedMetric(m, vm);
+  }
+  if (Array.isArray(raw?.steps) && raw.steps.length > 0) {
+    const serverSteps: StoredStep[] = raw.steps
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .map((s) => ({
+        label: String(s.label ?? ''),
+        detail: String(s.detail ?? ''),
+        ...(typeof s.ok === 'boolean' ? { ok: s.ok } : {}),
+      }));
+    if (serverSteps.length > 0) {
+      if (!m.steps || m.steps.length !== serverSteps.length) {
+        m.steps = serverSteps;
+      } else {
+        m.steps = m.steps.map((cur, i) => ({
+          ...cur,
+          ...(typeof serverSteps[i]?.ok === 'boolean' ? { ok: serverSteps[i].ok } : {}),
+        }));
+      }
+    }
+  }
 }
 
 export interface RetryPlan {
@@ -81,11 +204,13 @@ export function prepareRetryInPlace(messages: StoredMessage[], assistantMsgId: s
 
   target.content = '';
   target.steps = [];
+  delete target.verifiedMetrics;
   delete target.provenance;
   delete target.error;
   delete target.incomplete;
   delete target.incompleteReason;
   delete target.completedSteps;
+  delete target.failedSteps;
   delete target.uncompletedStep;
   target.retryPrompt = prompt;
 
@@ -102,8 +227,19 @@ export interface FinalizeInput {
 
 /** 统一收敛单次流式请求的终态，保证绝不把半截内容当成功，也绝不留下静默空白气泡。 */
 export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput): void {
-  const stepDisplays = (m.steps ?? []).map((s) => (s.detail ? `${s.label}（${s.detail}）` : s.label));
-  const hasSteps = stepDisplays.length > 0;
+  const doneRaw = input.doneMeta as unknown as Record<string, unknown> | undefined;
+  const doneMetrics = parseVerifiedMetricsList(doneRaw?.verifiedMetrics);
+  for (const vm of doneMetrics) recordVerifiedMetric(m, vm);
+
+  const fmtStep = (s: StoredStep) => (s.detail ? `${s.label}（${s.detail}）` : s.label);
+  const steps = m.steps ?? [];
+  const okStepDisplays = steps.filter((s) => s.ok !== false).map(fmtStep);
+  const failedStepDisplays = steps.filter((s) => s.ok === false).map(fmtStep);
+  const hasSteps = steps.length > 0;
+  const hasOkSteps = okStepDisplays.length > 0;
+  if (failedStepDisplays.length > 0) {
+    m.failedSteps = failedStepDisplays;
+  }
   const hasIncompleteBlock = input.parts.some((p) => p.kind === 'incomplete_block');
   const hasBody = hasRenderableBody(input.parts);
 
@@ -112,7 +248,7 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
     m.incompleteReason = m.content.trim()
       ? '已手动停止，当前内容仅生成了一部分（未完成）。'
       : '已手动停止，尚未生成最终正文。';
-    if (hasSteps) m.completedSteps = stepDisplays;
+    if (hasOkSteps) m.completedSteps = okStepDisplays;
     m.uncompletedStep = m.content.trim() ? '生成剩余回复正文' : '生成最终回复正文';
     return;
   }
@@ -124,7 +260,7 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
       m.incomplete = true;
       m.incompleteReason = input.errMessage;
     }
-    const cs = input.errMeta?.completedSteps?.length ? input.errMeta.completedSteps : (hasSteps ? stepDisplays : undefined);
+    const cs = input.errMeta?.completedSteps?.length ? input.errMeta.completedSteps : (hasOkSteps ? okStepDisplays : undefined);
     if (cs && cs.length) m.completedSteps = cs;
     if (input.errMeta?.uncompletedStep) m.uncompletedStep = input.errMeta.uncompletedStep;
     return;
@@ -133,7 +269,7 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
   if (input.doneMeta?.incomplete) {
     m.incomplete = true;
     m.incompleteReason = input.doneMeta.message || '响应未完整结束，当前内容未完成，请重试。';
-    const cs = input.doneMeta.completedSteps?.length ? input.doneMeta.completedSteps : (hasSteps ? stepDisplays : undefined);
+    const cs = input.doneMeta.completedSteps?.length ? input.doneMeta.completedSteps : (hasOkSteps ? okStepDisplays : undefined);
     if (cs && cs.length) m.completedSteps = cs;
     if (input.doneMeta.uncompletedStep) m.uncompletedStep = input.doneMeta.uncompletedStep;
     return;
@@ -142,7 +278,7 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
   if (hasIncompleteBlock) {
     m.incomplete = true;
     m.incompleteReason = '部分报告或组件结构未闭合或格式异常，当前内容未完成，请点击「重试」。';
-    if (hasSteps) m.completedSteps = stepDisplays;
+    if (hasOkSteps) m.completedSteps = okStepDisplays;
     m.uncompletedStep = '生成完整可解析的报告/组件';
     return;
   }
@@ -152,7 +288,7 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
     m.incompleteReason = hasSteps
       ? '已完成数据查询，但未收到可显示的最终正文，请点击「重试」。'
       : '本次未收到可显示的正文内容，请点击「重试」。';
-    if (hasSteps) m.completedSteps = stepDisplays;
+    if (hasOkSteps) m.completedSteps = okStepDisplays;
     m.uncompletedStep = hasSteps ? '基于已获取的数据生成最终结论' : '生成回复正文';
   }
 }

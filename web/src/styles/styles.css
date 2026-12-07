@@ -44,3 +44,37 @@
 .overline,.hero-caption,.page-footer,.sheet-note{color:#627288}
 /* 应用页筛选标签：类型多了以后窄屏放不下，改成本行内左右滑动，不撑出整页横向滚动 */
 @media(max-width:760px){.collection-toolbar>.filter-tabs{width:100%;max-width:100%;min-width:0;overflow-x:auto;justify-content:start;flex-wrap:nowrap;scrollbar-width:none;-webkit-overflow-scrolling:touch}.collection-toolbar>.filter-tabs::-webkit-scrollbar{display:none}.collection-toolbar>.filter-tabs button{flex:none}}
+
+
+/* Phase 1: Dual live + draft status pills on desktop app cards and workbench header */
+.app-card-dual-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px}
+.app-card-dual-status .status-badge{gap:4px;font-size:11px;padding:2px 8px;border-radius:999px;font-weight:500;border:1px solid transparent;line-height:1.5}
+.app-card-dual-status .status-badge.is-clickable:hover{filter:brightness(.96);transform:translateY(-.5px)}
+.app-card-dual-status .status-badge .icon{width:10px;height:10px}
+.status-badge.dual-published{background:#f0f9ff;color:#0369a1;border-color:#bae6fd}
+.status-badge.dual-published .dual-dot{width:6px;height:6px;border-radius:50%;background:#0ea5e9;display:inline-block}
+.status-badge.dual-live{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+.status-badge.dual-live .dual-dot{width:6px;height:6px;border-radius:50%;background:#10b981;display:inline-block}
+.status-badge.dual-sleeping{background:#fffbeb;color:#b45309;border-color:#fde68a}
+.status-badge.dual-sleeping .dual-dot{width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block}
+.status-badge.dual-unhealthy{background:#fef2f2;color:#b91c1c;border-color:#fecaca}
+.status-badge.dual-unhealthy .dual-dot{width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block}
+.status-badge.dual-draft{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe}
+.status-badge.dual-pending{background:#fffbeb;color:#b45309;border-color:#fde68a}
+.status-badge.dual-running{background:#eef2ff;color:#4338ca;border-color:#c7d2fe}
+.status-badge.dual-failed{background:#fef2f2;color:#b91c1c;border-color:#fecaca}
+.status-badge.dual-stopped{background:#f8fafc;color:#475569;border-color:#cbd5e1}
+.status-badge.dual-muted{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+.studio-live-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:500;background:#f0f9ff;color:#0369a1;border:1px solid #bae6fd;white-space:nowrap}
+.studio-live-pill:hover{background:#e0f2fe}
+.studio-live-pill i{width:6px;height:6px;border-radius:50%;background:#0ea5e9;display:inline-block}
+.studio-health-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap;border:1px solid transparent}
+.studio-health-pill i{width:6px;height:6px;border-radius:50%;display:inline-block}
+.studio-health-pill.is-healthy{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+.studio-health-pill.is-healthy i{background:#10b981}
+.studio-health-pill.is-sleeping{background:#fffbeb;color:#b45309;border-color:#fde68a}
+.studio-health-pill.is-sleeping i{background:#f59e0b}
+.studio-health-pill.is-unhealthy{background:#fef2f2;color:#b91c1c;border-color:#fecaca}
+.studio-health-pill.is-unhealthy i{background:#ef4444}
+.studio-pending-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:500;background:#fffbeb;color:#b45309;border:1px solid #fde68a;white-space:nowrap}
+.studio-pending-pill:hover{background:#fef3c7}

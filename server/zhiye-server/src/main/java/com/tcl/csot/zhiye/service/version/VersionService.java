@@ -34,6 +34,14 @@ public class VersionService {
     private final com.tcl.csot.zhiye.repository.MessageRepository messages;
     @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
     private com.tcl.csot.zhiye.service.runtime.MonolithServiceManager monolithService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.cloud.CloudService cloudService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.cloud.AccessService accessService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.app.ReleaseSnapshotService releaseSnapshots;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.cloud.CloudDataSnapshotService dataSnapshots;
 
     public VersionService(VersionRepository versions, AppRepository apps, DraftRepository drafts, TaskRepository tasks,
                           GitService git, ObjectStore store, Views views, JdbcClient jdbc,
@@ -96,14 +104,66 @@ public class VersionService {
                 app.currentVersionId(), null, null, buildId, "main");
     }
 
+    public record PublishOutcome(
+            String releaseSnapshotId,
+            com.tcl.csot.zhiye.service.cloud.CloudDataSnapshotService.AutoBackupOutcome autoBackup
+    ) {}
+
     @Transactional
-    public void publishInternal(String appId, String versionId) {
+    public PublishOutcome publishInternal(String appId, String versionId) {
+        return publishInternal(appId, versionId, null, null, "publish", null, null, false);
+    }
+
+    @Transactional
+    public PublishOutcome publishInternal(String appId, String versionId,
+                                          com.tcl.csot.zhiye.service.cloud.AccessService.Access accessOverride,
+                                          Map<String, com.fasterxml.jackson.databind.JsonNode> policyOverrides,
+                                          String source, String actor, String note) {
+        return publishInternal(appId, versionId, accessOverride, policyOverrides, source, actor, note, false);
+    }
+
+    @Transactional
+    public PublishOutcome publishInternal(String appId, String versionId,
+                                          com.tcl.csot.zhiye.service.cloud.AccessService.Access accessOverride,
+                                          Map<String, com.fasterxml.jackson.databind.JsonNode> policyOverrides,
+                                          String source, String actor, String note, boolean explicitEmptySchema) {
         AppRow app = apps.findById(appId).orElseThrow();
         VersionRow v = versions.find(versionId).orElseThrow();
+        boolean hadLive = app.publishedVersionId() != null && !app.publishedVersionId().isBlank();
+        com.tcl.csot.zhiye.service.cloud.CloudDataSnapshotService.AutoBackupOutcome backupOutcome =
+                com.tcl.csot.zhiye.service.cloud.CloudDataSnapshotService.AutoBackupOutcome.notApplicable(
+                        hadLive ? "自动备份服务未启用" : "首次上线，暂无历史线上版本");
+        if (hadLive && dataSnapshots != null) {
+            String kind = "rollback".equals(source) ? "pre_rollback" : "pre_publish";
+            String snapLabel = "rollback".equals(source)
+                    ? "线上切回 V" + v.number() + " 前自动备份"
+                    : "发布 V" + v.number() + " 上线前自动备份";
+            // 独立 REQUIRES_NEW 事务中执行，失败或超限绝不污染发布/回退主事务，并返回明确状态
+            backupOutcome = dataSnapshots.captureAutoWithOutcome(appId, kind, snapLabel, actor);
+        }
+        com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot schemaSnap =
+                com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot.EMPTY;
+        if (cloudService != null) {
+            if (!explicitEmptySchema && cloudService.isOn(appId)) {
+                schemaSnap = cloudService.promotePublishedSchema(appId, versionId, policyOverrides, false);
+            } else {
+                // 显式记录「线上快照已初始化，表清单为空」：后续草稿首次启用云服务建表绝不能回读泄漏到当前线上版本
+                cloudService.markPublishedSchemaEmpty(appId);
+            }
+        }
+        com.tcl.csot.zhiye.service.cloud.AccessService.Access effectiveAccess = null;
+        if (accessService != null) {
+            effectiveAccess = accessService.promotePublished(appId, accessOverride != null ? accessOverride : accessService.get(appId));
+        }
         jdbc.sql("update app set published_version_id = ?, updated_at = now() where id = ?").params(versionId, appId).update();
         jdbc.sql("update deployment set status = 'inactive' where app_id = ? and status = 'active'").param(appId).update();
         jdbc.sql("insert into deployment (id, app_id, version_id, build_id, status, url) values (?,?,?,?,?,?)")
                 .params(Ids.newId("dep"), appId, versionId, v.buildId(), "active", views.siteUrl(app.slug())).update();
+        String relId = null;
+        if (releaseSnapshots != null) {
+            relId = releaseSnapshots.record(appId, v, effectiveAccess, schemaSnap, source, actor, note, backupOutcome);
+        }
+        return new PublishOutcome(relId, backupOutcome);
     }
 
     public AppRow app(String ws, String appId) {
@@ -116,7 +176,7 @@ public class VersionService {
 
     public List<Map<String, Object>> list(String ws, String appId) {
         AppRow app = app(ws, appId);
-        return versions.listByApp(app.id()).stream().map(v -> views.version(v, app)).toList();
+        return views.versions(app, versions.listByApp(app.id()));
     }
 
     public List<Map<String, Object>> history(String ws, String q, String appId, String filter) {
@@ -190,7 +250,7 @@ public class VersionService {
         return views.version(versions.find(v.id()).orElseThrow(), apps.findById(v.appId()).orElseThrow());
     }
 
-    /** 恢复旧版本：用旧文件树新建提交和版本（source=restore），复用旧构建，不改线上版本 */
+    /** 恢复到编辑区：用旧文件树新建草稿提交和版本（source=restore），复用旧构建，同步草稿云表策略但不改线上版本与业务记录 */
     @Transactional
     public Map<String, Object> restore(String ws, String id) throws Exception {
         VersionRow target = version(ws, id);
@@ -204,11 +264,17 @@ public class VersionService {
         VersionRow v = versions.insert(app.id(), title, "restore", c.commit(), c.tree(), app.currentVersionId(), target.id(), null,
                 target.buildId());
         jdbc.sql("update app set current_version_id = ?, phase = 'ready', updated_at = now() where id = ?").params(v.id(), app.id()).update();
+        if (cloudService != null && cloudService.isOn(app.id())) {
+            try {
+                // 仅同步草稿态 schema / policy，绝不覆盖线上已发布快照与业务数据
+                cloudService.applySchema(app.id());
+            } catch (Exception ignored) { }
+        }
         if (app.isService() && monolithService != null) {
             monolithService.deployPreview(apps.findById(app.id()).orElse(app), v);
         }
         // 对话里留一行记录，方便回看「什么时候回到了哪个版本」
-        messages.insert(app.id(), "system", "已回到 V" + target.number() + "，内容已保存为 V" + v.number(), null, null, "ok");
+        messages.insert(app.id(), "system", "已将 V" + target.number() + " 恢复到编辑区（保存为草稿 V" + v.number() + "），线上版本与已有业务记录保持不变。", null, null, "ok");
         return views.version(v, apps.findById(app.id()).orElseThrow());
     }
 

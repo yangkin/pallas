@@ -70,7 +70,14 @@ public class ConversationService {
     /** type：创造页选的应用类型（只作参考，形态仍由模型判断） */
     public record Prepared(String workspaceId, String conversationId, String content,
                            List<String> skillAppIds, List<JsonNode> history, String type,
-                           List<AskAttachments.Attached> assets, String sourceContext) {}
+                           List<AskAttachments.Attached> assets, String sourceContext,
+                           String buildWaitState) {
+        public Prepared(String workspaceId, String conversationId, String content,
+                        List<String> skillAppIds, List<JsonNode> history, String type,
+                        List<AskAttachments.Attached> assets, String sourceContext) {
+            this(workspaceId, conversationId, content, skillAppIds, history, type, assets, sourceContext, ConversationRepository.WAIT_IDLE);
+        }
+    }
 
     public List<Map<String, Object>> files(String ws, String id) {
         require(ws, id);
@@ -108,6 +115,14 @@ public class ConversationService {
         m.put("title", c.title());
         m.put("createdAt", Db.iso(c.createdAt()));
         m.put("updatedAt", Db.iso(c.updatedAt()));
+        m.put("buildWaitState", c.buildWaitState() == null || c.buildWaitState().isBlank()
+                ? ConversationRepository.WAIT_IDLE : c.buildWaitState());
+        if (c.buildWaitReason() != null && !c.buildWaitReason().isBlank()) {
+            m.put("buildWaitReason", c.buildWaitReason());
+        }
+        if (c.buildWaitUpdatedAt() != null) {
+            m.put("buildWaitUpdatedAt", Db.iso(c.buildWaitUpdatedAt()));
+        }
         return m;
     }
 
@@ -229,6 +244,34 @@ public class ConversationService {
         return content == null ? "" : content.replaceFirst("^(\\s*\\[\\[build(?::[^\\]]*)?\\]\\]\\s*)+", "");
     }
 
+    private static final java.util.regex.Pattern ANY_BUILD_MARKER =
+            java.util.regex.Pattern.compile("\\[\\[build(?::[^\\]]*)?\\]\\][ \\t]*\\r?\\n?");
+
+    /** 去掉回答中任意位置的 [[build:...]] 标记（用于等待补充材料状态下的严格拦截，保留正常正文换行）。 */
+    public static String stripAllBuildMarkersInline(String content) {
+        if (content == null || content.isEmpty()) return "";
+        return ANY_BUILD_MARKER.matcher(content).replaceAll("");
+    }
+
+    /** 去掉回答中任意位置的 [[build:...]] 标记并去除首尾空白。 */
+    public static String stripAllBuildMarkers(String content) {
+        return stripAllBuildMarkersInline(content).trim();
+    }
+
+    /** 判断本轮消息后会话的 build_wait_state 应迁移到哪个状态。 */
+    public static String resolveNextBuildWaitState(String currentState, String userContent) {
+        String cur = (currentState == null || currentState.isBlank()) ? ConversationRepository.WAIT_IDLE : currentState;
+        if (AskService.isDeferredBuildRequest(userContent)) {
+            return ConversationRepository.WAIT_MATERIALS;
+        }
+        if (ConversationRepository.WAIT_MATERIALS.equals(cur)) {
+            return AskService.shouldForceStartBuild(userContent)
+                    ? ConversationRepository.WAIT_READY
+                    : ConversationRepository.WAIT_MATERIALS;
+        }
+        return cur;
+    }
+
     private static final java.util.regex.Pattern ECO_BLOCK = java.util.regex.Pattern.compile("\\n*【已选企业生态能力[^】]*】[\\s\\S]*$");
 
     /** 剥离前端自动附加的【已选企业生态能力】指令块，避免污染会话标题、应用简介与版本标题。 */
@@ -278,12 +321,22 @@ public class ConversationService {
         boolean firstUser = repo.userMessageCount(id) == 0;
         repo.insert(id, "user", content, null, assetIds, skillAppIds);
         if (firstUser) repo.titleFromFirstUser(id, title(content));
-        repo.touch(id);
+        String prevWaitState = conversation.buildWaitState() == null ? ConversationRepository.WAIT_IDLE : conversation.buildWaitState();
+        String nextWaitState = resolveNextBuildWaitState(prevWaitState, content);
+        if (ConversationRepository.WAIT_MATERIALS.equals(nextWaitState) && AskService.isDeferredBuildRequest(content)) {
+            String reason = cap(stripEcosystemBlock(content).replaceAll("\\s+", " ").trim(), 120);
+            repo.updateBuildWaitState(id, ConversationRepository.WAIT_MATERIALS, reason);
+        } else if (!nextWaitState.equals(prevWaitState)) {
+            repo.updateBuildWaitState(id, nextWaitState,
+                    ConversationRepository.WAIT_MATERIALS.equals(nextWaitState) ? conversation.buildWaitReason() : null);
+        } else {
+            repo.touch(id);
+        }
         String type = body == null ? "" : body.path("type").asText("");
         String sourceSummary = dataSources.conversationSummary(ws, sourceIds(conversation.sourceIds()));
         String combinedContext = (sourceSummary == null ? "" : sourceSummary) + historicalAssetsCtx;
         return new Prepared(ws, id, content, skillAppIds, history, Catalog.TYPES.contains(type) ? type : null, attached,
-                combinedContext);
+                combinedContext, nextWaitState);
     }
 
     /** 只有回答完整产生后才保存 assistant；会话已被删除时不写回。 */
@@ -394,7 +447,30 @@ public class ConversationService {
         AppService.CreateRequest create = new AppService.CreateRequest(directive.type(), prompt, req.mode(), req.model(),
                 List.copyOf(assetIds), null, List.copyOf(skillIds), List.copyOf(selectedSources), req.billingType(),
                 directive.skipPlan(), directive.preferredShape(), req.assistantEnabled(), req.assistantPresetId());
-        Map<String, Object> app = apps.create(ws, create, idemKey);
+        String prevWaitState = conversation.buildWaitState() == null ? ConversationRepository.WAIT_IDLE : conversation.buildWaitState();
+        String prevWaitReason = conversation.buildWaitReason();
+        if (!repo.claimBuilding(ws, id)) {
+            if (idemKey != null && !idemKey.isBlank()) {
+                boolean sameIdem = jdbc.sql("""
+                        select 1 from app_conversation ac
+                          join app a on a.id = ac.app_id
+                          join task t on t.app_id = a.id
+                         where ac.conversation_id = ? and a.workspace_id = ? and a.deleted_at is null and t.idempotency_key = ?
+                         limit 1
+                        """).params(id, ws, idemKey).query(Integer.class).optional().isPresent();
+                if (sameIdem) {
+                    return apps.create(ws, create, idemKey);
+                }
+            }
+            throw ApiException.conflict("BUILD_ALREADY_STARTED", "该会话已启动应用创建，请勿重复生成");
+        }
+        Map<String, Object> app;
+        try {
+            app = apps.create(ws, create, idemKey);
+        } catch (Exception e) {
+            repo.updateBuildWaitState(id, prevWaitState, prevWaitReason);
+            throw e;
+        }
         Object appId = app.get("id");
         if (appId != null) {
             // 记下来源会话：工作台据此把对话和应用显示在一起，并把建前对话 token 归属回填给新应用
@@ -607,7 +683,7 @@ public class ConversationService {
     private static String inferTypeText(String raw) {
         String text = raw.toLowerCase(Locale.ROOT);
         if (Catalog.isPureHtmlOrNoBackendIntent(raw)) {
-            if (containsAny(text, "工作台", "管理系统", "看板", "小工具", "计算器", "点检", "巡检", "效率工具")) return "日常开发";
+            if (containsAny(text, "工作台", "管理系统", "看板", "小工具", "计算器", "计数器", "点检", "巡检", "效率工具")) return "日常开发";
             return "开发网站";
         }
         if (Catalog.shouldForceFullstack(raw)
@@ -616,7 +692,7 @@ public class ConversationService {
         if (containsAny(text, "开发skill", "skill.md", "技能包", "技能应用", "做一个 skill", "生成 skill")) return Catalog.SKILL_TYPE;
         if (containsAny(text, "技术文档", "文档站", "文档网站", "开发文档", "使用文档", "api 文档", "api文档", "markdown 文档", "知识库"))
             return "技术文档";
-        if (containsAny(text, "日常开发", "工作台", "管理系统", "后台", "小工具", "计算器", "看板", "点检", "巡检", "命令行", "数据清洗", "表格清洗", "脚本", "效率工具"))
+        if (containsAny(text, "日常开发", "工作台", "管理系统", "后台", "小工具", "计算器", "计数器", "看板", "点检", "巡检", "命令行", "数据清洗", "表格清洗", "脚本", "效率工具"))
             return "日常开发";
         if (containsAny(text, "开发网站", "官网", "官方网站", "活动页", "落地页", "门户", "宣传页", "展示网站", "公司网站", "首页", "html 页面", "html页面", "html 网页", "静态页面", "静态网页"))
             return "开发网站";

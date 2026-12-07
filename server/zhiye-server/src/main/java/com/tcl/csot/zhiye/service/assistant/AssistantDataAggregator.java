@@ -10,6 +10,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.temporal.IsoFields;
 import java.util.*;
@@ -30,6 +31,14 @@ public class AssistantDataAggregator {
     private static final MathContext MC = new MathContext(16, RoundingMode.HALF_UP);
 
     private static final Pattern YMD_RE = Pattern.compile("^(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?(?:([T\\s].*))?$");
+    private static final Pattern DATE_ONLY_RE = Pattern.compile("^(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?$");
+    private static final Pattern ISO_TZ_RE = Pattern.compile(
+            "^\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:[Zz]|[+-]\\d{2}(?::?\\d{2})?)$");
+    private static final Set<String> SUPPORTED_FILTER_OPS = Set.of(
+            "eq", "=", "ne", "!=", "<>", "gt", ">", "gte", ">=", "lt", "<", "lte", "<=",
+            "contains", "not_contains", "in", "not_in", "not_empty", "is_empty");
+    private static final Set<String> SUPPORTED_METRIC_OPS = Set.of(
+            "count", "distinct_count", "sum", "avg", "min", "max");
     private static final Pattern YM_RE = Pattern.compile("^(\\d{4})[-/.年](\\d{1,2})月?$");
     private static final Pattern MONTH_ONLY_RE = Pattern.compile("^0?(\\d{1,2})月$");
     private static final Pattern YQ_RE = Pattern.compile("^(\\d{4})(?:[-/.\\s年]?(?:[Qq]|第))([1-4])(?:季度?)?$");
@@ -102,7 +111,9 @@ public class AssistantDataAggregator {
             return Json.obj().put("error", "未找到数据集 " + datasetId + "，请先调用查数工具获取数据。");
         }
         JsonNode s = spec == null || !spec.isObject() ? Json.obj() : spec;
-        List<Map<String, Object>> filtered = applyFilters(ds.rows(), s.get("filters"));
+        Set<String> knownColumns = collectKnownColumns(ds.rows());
+        ObjectNode filterErr = validateFilters(s.get("filters"), knownColumns, !ds.rows().isEmpty());
+        if (filterErr != null) return filterErr;
 
         List<String> groupBy = new ArrayList<>(readStrings(s.get("groupBy")));
         String dateGrain = normalizeGrain(s.path("dateGrain").asText(""));
@@ -116,11 +127,25 @@ public class AssistantDataAggregator {
                 grainCol = groupBy.get(0);
             }
         }
+        if (!ds.rows().isEmpty()) {
+            if (!dateField.isEmpty() && !knownColumns.contains(dateField)) {
+                return unknownColumnError("日期字段", dateField, knownColumns);
+            }
+            for (String g : groupBy) {
+                if (!knownColumns.contains(g)) {
+                    return unknownColumnError("分组字段", g, knownColumns);
+                }
+            }
+        }
 
         List<MetricSpec> metrics = parseMetrics(s.get("metrics"));
         if (metrics.isEmpty()) {
             metrics = List.of(new MetricSpec("count", null, "count"));
         }
+        ObjectNode metricErr = validateMetrics(metrics, knownColumns, !ds.rows().isEmpty());
+        if (metricErr != null) return metricErr;
+
+        List<Map<String, Object>> filtered = applyFilters(ds.rows(), s.get("filters"));
 
         // 按分组键聚合（保持插入顺序）
         Map<List<String>, List<Map<String, Object>>> groups = new LinkedHashMap<>();
@@ -225,13 +250,63 @@ public class AssistantDataAggregator {
         boolean sliced = outRows.size() > limit;
         List<Map<String, Object>> finalRows = sliced ? outRows.subList(0, limit) : outRows;
 
+        int groupCountSum = 0;
+        for (List<Map<String, Object>> bucket : groups.values()) {
+            groupCountSum += bucket.size();
+        }
+
         ObjectNode res = Json.obj();
         res.put("datasetId", ds.id());
         res.put("sourceLabel", ds.label());
         res.put("totalRows", ds.rows().size());
         res.put("sourceTotal", ds.rawCount());
         res.put("matchedRows", filtered.size());
+        res.put("matchedRowCount", filtered.size());
+        res.put("grandTotal", filtered.size());
         res.put("groupCount", outRows.size());
+        if (!groupBy.isEmpty()) {
+            res.put("groupCountSum", groupCountSum);
+            res.put("groupSumMatchesTotal", groupCountSum == filtered.size());
+        }
+        boolean hasCountMetric = false;
+        boolean hasNonBlankCount = false;
+        ObjectNode metricModes = Json.obj();
+        ObjectNode metricTotals = Json.obj();
+        List<String> nonBlankWarnings = new ArrayList<>();
+        for (MetricSpec m : metrics) {
+            BigDecimal totalVal = computeMetricDecimal(filtered, m);
+            putCleanNumber(metricTotals, m.alias(), totalVal);
+            if ("count".equals(m.op())) {
+                hasCountMetric = true;
+                String modeStr = m.field() == null ? "row_count" : "non_blank_field_count";
+                ObjectNode mm = metricModes.putObject(m.alias());
+                mm.put("op", "count");
+                mm.put("countMode", modeStr);
+                if (m.field() != null) {
+                    hasNonBlankCount = true;
+                    mm.put("field", m.field());
+                    long nb = totalVal == null ? 0L : totalVal.longValue();
+                    mm.put("nonBlankTotal", nb);
+                    mm.put("matchedRowCount", filtered.size());
+                    if (nb != filtered.size()) {
+                        nonBlankWarnings.add(m.alias() + "=count(" + m.field() + ")=" + nb
+                                + " 为非空字段计数，不同于匹配总行数 matchedRows/grandTotal=" + filtered.size());
+                    }
+                }
+            } else {
+                ObjectNode mm = metricModes.putObject(m.alias());
+                mm.put("op", m.op());
+                if (m.field() != null) mm.put("field", m.field());
+            }
+        }
+        if (hasCountMetric) {
+            res.put("countMode", hasNonBlankCount ? "non_blank_field_count" : "row_count");
+        }
+        res.set("metricModes", metricModes);
+        res.set("metricTotals", metricTotals);
+        if (!nonBlankWarnings.isEmpty()) {
+            res.put("countWarning", String.join("；", nonBlankWarnings));
+        }
         res.put("truncatedSource", ds.truncated());
         res.put("truncatedGroups", sliced);
         res.set("rows", Json.M.valueToTree(finalRows));
@@ -262,15 +337,31 @@ public class AssistantDataAggregator {
         }
 
         String dateGrain = normalizeGrain(s.path("dateGrain").asText(""));
-        List<Map<String, Object>> filtered = applyFilters(ds.rows(), s.get("filters"));
+        Set<String> knownColumns = collectKnownColumns(ds.rows());
+        if (!ds.rows().isEmpty() && !knownColumns.contains(periodField)) {
+            return unknownColumnError("周期字段", periodField, knownColumns);
+        }
+        ObjectNode filterErr = validateFilters(s.get("filters"), knownColumns, !ds.rows().isEmpty());
+        if (filterErr != null) return filterErr;
 
         List<String> groupBy = new ArrayList<>(readStrings(s.get("groupBy")));
         if (groupBy.size() > 2) groupBy = new ArrayList<>(groupBy.subList(0, 2));
+        if (!ds.rows().isEmpty()) {
+            for (String g : groupBy) {
+                if (!knownColumns.contains(g)) {
+                    return unknownColumnError("分组字段", g, knownColumns);
+                }
+            }
+        }
 
         List<MetricSpec> metrics = parseMetrics(s.get("metrics"));
         if (metrics.isEmpty()) {
             metrics = List.of(new MetricSpec("count", null, "rows"));
         }
+        ObjectNode metricErr = validateMetrics(metrics, knownColumns, !ds.rows().isEmpty());
+        if (metricErr != null) return metricErr;
+
+        List<Map<String, Object>> filtered = applyFilters(ds.rows(), s.get("filters"));
         String primaryMetric = s.path("primaryMetric").asText("").trim();
         final String resolvedPrimary;
         if (!primaryMetric.isEmpty() && metrics.stream().anyMatch(m -> m.alias().equals(primaryMetric))) {
@@ -633,6 +724,64 @@ public class AssistantDataAggregator {
         return out;
     }
 
+    private static Set<String> collectKnownColumns(List<Map<String, Object>> rows) {
+        Set<String> cols = new LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            if (row != null) cols.addAll(row.keySet());
+        }
+        return cols;
+    }
+
+    private static ObjectNode unknownColumnError(String kind, String col, Set<String> knownColumns) {
+        ObjectNode err = Json.obj();
+        err.put("error", "未知" + kind + "「" + col + "」，可用字段：" + String.join(", ", knownColumns));
+        ArrayNode avail = err.putArray("availableColumns");
+        for (String c : knownColumns) avail.add(c);
+        return err;
+    }
+
+    private static ObjectNode validateFilters(JsonNode filters, Set<String> knownColumns, boolean checkColumns) {
+        if (filters == null || filters.isNull()) return null;
+        if (!filters.isArray()) {
+            return Json.obj().put("error", "filters 参数必须是数组。");
+        }
+        for (JsonNode f : filters) {
+            if (f == null || !f.isObject()) {
+                return Json.obj().put("error", "filters 中的每一项必须是 JSON 对象（{field, op, value}）。");
+            }
+            String field = f.path("field").asText("").trim();
+            if (field.isEmpty()) {
+                return Json.obj().put("error", "filter 缺少 field 字段名。");
+            }
+            if (checkColumns && !knownColumns.contains(field)) {
+                return unknownColumnError("筛选字段", field, knownColumns);
+            }
+            String rawOp = f.hasNonNull("op") ? f.path("op").asText("").trim() : "";
+            String op = rawOp.isEmpty() ? "eq" : rawOp.toLowerCase(Locale.ROOT);
+            if (!SUPPORTED_FILTER_OPS.contains(op)) {
+                return Json.obj().put("error", "不支持的筛选运算符「" + rawOp
+                        + "」，支持：eq/=/ne/!=/<>/gt/>/gte/>=/lt/</lte/<=/contains/not_contains/in/not_in/not_empty/is_empty。");
+            }
+            if (("in".equals(op) || "not_in".equals(op)) && (f.get("value") == null || !f.get("value").isArray())) {
+                return Json.obj().put("error", "筛选运算符「" + op + "」的 value 必须是数组。");
+            }
+        }
+        return null;
+    }
+
+    private static ObjectNode validateMetrics(List<MetricSpec> metrics, Set<String> knownColumns, boolean checkColumns) {
+        for (MetricSpec m : metrics) {
+            if (!SUPPORTED_METRIC_OPS.contains(m.op())) {
+                return Json.obj().put("error", "不支持的统计指标运算符「" + m.op()
+                        + "」，支持：count / distinct_count / sum / avg / min / max。");
+            }
+            if (checkColumns && m.field() != null && !knownColumns.contains(m.field())) {
+                return unknownColumnError("指标字段", m.field(), knownColumns);
+            }
+        }
+        return null;
+    }
+
     private static List<Map<String, Object>> applyFilters(List<Map<String, Object>> rows, JsonNode filters) {
         if (filters == null || !filters.isArray() || filters.isEmpty()) return rows;
         List<Map<String, Object>> out = new ArrayList<>();
@@ -650,31 +799,124 @@ public class AssistantDataAggregator {
     }
 
     private static boolean matchesFilter(Map<String, Object> row, JsonNode f) {
-        if (f == null || !f.isObject()) return true;
+        if (f == null || !f.isObject()) return false;
         String field = f.path("field").asText("").trim();
-        if (field.isEmpty()) return true;
-        String op = f.path("op").asText("eq").trim().toLowerCase(Locale.ROOT);
+        if (field.isEmpty()) return false;
+        String rawOp = f.hasNonNull("op") ? f.path("op").asText("").trim() : "";
+        String op = rawOp.isEmpty() ? "eq" : rawOp.toLowerCase(Locale.ROOT);
         Object actual = row.get(field);
         JsonNode valNode = f.get("value");
+        boolean actualBlank = actual == null || (actual instanceof String s && s.isBlank());
         return switch (op) {
-            case "not_empty" -> actual != null && !String.valueOf(actual).isBlank();
-            case "eq", "=" -> compareValues(actual, unwrap(valNode)) == 0;
-            case "ne", "!=" -> compareValues(actual, unwrap(valNode)) != 0;
-            case "gt", ">" -> compareValues(actual, unwrap(valNode)) > 0;
-            case "gte", ">=" -> compareValues(actual, unwrap(valNode)) >= 0;
-            case "lt", "<" -> compareValues(actual, unwrap(valNode)) < 0;
-            case "lte", "<=" -> compareValues(actual, unwrap(valNode)) <= 0;
-            case "contains" -> actual != null && valNode != null
+            case "not_empty" -> !actualBlank;
+            case "is_empty" -> actualBlank;
+            case "eq", "=" -> compareFilterValues(actual, unwrap(valNode)) == 0;
+            case "ne", "!=", "<>" -> compareFilterValues(actual, unwrap(valNode)) != 0;
+            case "gt", ">" -> !actualBlank && compareFilterValues(actual, unwrap(valNode)) > 0;
+            case "gte", ">=" -> !actualBlank && compareFilterValues(actual, unwrap(valNode)) >= 0;
+            case "lt", "<" -> !actualBlank && compareFilterValues(actual, unwrap(valNode)) < 0;
+            case "lte", "<=" -> !actualBlank && compareFilterValues(actual, unwrap(valNode)) <= 0;
+            case "contains" -> actual != null && valNode != null && !valNode.isNull()
                     && String.valueOf(actual).toLowerCase(Locale.ROOT).contains(valNode.asText("").toLowerCase(Locale.ROOT));
+            case "not_contains" -> valNode == null || valNode.isNull() || actual == null
+                    || !String.valueOf(actual).toLowerCase(Locale.ROOT).contains(valNode.asText("").toLowerCase(Locale.ROOT));
             case "in" -> {
                 if (valNode == null || !valNode.isArray()) yield false;
                 for (JsonNode v : valNode) {
-                    if (compareValues(actual, unwrap(v)) == 0) yield true;
+                    if (compareFilterValues(actual, unwrap(v)) == 0) yield true;
                 }
                 yield false;
             }
-            default -> true;
+            case "not_in" -> {
+                if (valNode == null || !valNode.isArray()) yield false;
+                for (JsonNode v : valNode) {
+                    if (compareFilterValues(actual, unwrap(v)) == 0) yield false;
+                }
+                yield true;
+            }
+            default -> false;
         };
+    }
+
+    /** 筛选专用值比较：支持 date-only（YYYY-MM-DD）与 ISO UTC/带时区时间戳按本地日期对齐比较。 */
+    private static int compareFilterValues(Object actual, Object expected) {
+        if (expected instanceof String es) {
+            LocalDate expDate = parseDateOnly(es);
+            if (expDate != null && actual != null) {
+                LocalDate actDate = extractLocalDate(actual, ZoneId.systemDefault());
+                if (actDate != null) return actDate.compareTo(expDate);
+            }
+        }
+        return compareValues(actual, expected);
+    }
+
+    private static LocalDate parseDateOnly(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        Matcher m = DATE_ONLY_RE.matcher(s);
+        if (!m.matches()) return null;
+        try {
+            return LocalDate.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Instant parseIsoInstant(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (!ISO_TZ_RE.matcher(s).matches()) return null;
+        String iso = s.replace(' ', 'T');
+        if (iso.endsWith("z")) iso = iso.substring(0, iso.length() - 1) + "Z";
+        // 兼容 PG 短偏移量 +00 / +08 或无冒号 +0800
+        int len = iso.length();
+        if (len >= 3 && (iso.charAt(len - 3) == '+' || iso.charAt(len - 3) == '-')) {
+            iso = iso + ":00";
+        } else if (len >= 5 && (iso.charAt(len - 5) == '+' || iso.charAt(len - 5) == '-')
+                && Character.isDigit(iso.charAt(len - 4)) && Character.isDigit(iso.charAt(len - 1))) {
+            iso = iso.substring(0, len - 2) + ":" + iso.substring(len - 2);
+        }
+        try {
+            return OffsetDateTime.parse(iso).toInstant();
+        } catch (Exception ignored) {
+            try {
+                return Instant.parse(iso);
+            } catch (Exception ignored2) {
+                return null;
+            }
+        }
+    }
+
+    static LocalDate extractLocalDate(Object value, ZoneId zone) {
+        if (value == null) return null;
+        ZoneId z = zone == null ? ZoneId.systemDefault() : zone;
+        // 1) 13 位毫秒 / 10 位秒时间戳
+        BigDecimal num = toDecimal(value);
+        if (num != null && num.scale() <= 0) {
+            try {
+                long lv = num.longValueExact();
+                if (lv >= 1_000_000_000_000L && lv <= 9_999_999_999_999L) {
+                    return Instant.ofEpochMilli(lv).atZone(z).toLocalDate();
+                } else if (lv >= 1_000_000_000L && lv <= 9_999_999_999L) {
+                    return Instant.ofEpochSecond(lv).atZone(z).toLocalDate();
+                }
+            } catch (ArithmeticException ignored) { }
+        }
+        String s = String.valueOf(value).trim();
+        if (s.isEmpty()) return null;
+        // 2) 带 Z 或时区偏移的 ISO 时间戳 → 先转本地时区再取 YYYY-MM-DD
+        Instant inst = parseIsoInstant(s);
+        if (inst != null) {
+            return inst.atZone(z).toLocalDate();
+        }
+        // 3) 无时区偏移的本地日期 / 日期时间字符串
+        Matcher mYmd = YMD_RE.matcher(s);
+        if (mYmd.matches()) {
+            try {
+                return LocalDate.of(Integer.parseInt(mYmd.group(1)), Integer.parseInt(mYmd.group(2)), Integer.parseInt(mYmd.group(3)));
+            } catch (Exception ignored) { }
+        }
+        return null;
     }
 
     private static Object computeMetric(List<Map<String, Object>> bucket, MetricSpec m) {
@@ -783,31 +1025,10 @@ public class AssistantDataAggregator {
         if (s.isEmpty()) return "（空）";
         if (grain.isEmpty()) return s;
 
-        // 1) 兼容 13 位毫秒 / 10 位秒时间戳（如飞书多维表格日期字段）
-        BigDecimal num = toDecimal(value);
-        if (num != null && num.scale() <= 0) {
-            try {
-                long lv = num.longValueExact();
-                LocalDate ld = null;
-                if (lv >= 1_000_000_000_000L && lv <= 9_999_999_999_999L) {
-                    ld = Instant.ofEpochMilli(lv).atZone(ZoneId.systemDefault()).toLocalDate();
-                } else if (lv >= 1_000_000_000L && lv <= 9_999_999_999L) {
-                    ld = Instant.ofEpochSecond(lv).atZone(ZoneId.systemDefault()).toLocalDate();
-                }
-                if (ld != null) return formatDateGrain(ld, grain);
-            } catch (ArithmeticException ignored) { }
-        }
-
-        // 2) YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD / YYYY年MM月DD日（含可选时间后缀）
-        Matcher mYmd = YMD_RE.matcher(s);
-        if (mYmd.matches()) {
-            try {
-                int y = Integer.parseInt(mYmd.group(1));
-                int m = Integer.parseInt(mYmd.group(2));
-                int d = Integer.parseInt(mYmd.group(3));
-                LocalDate ld = LocalDate.of(y, m, d);
-                return formatDateGrain(ld, grain);
-            } catch (Exception ignored) { }
+        // 1) 毫秒/秒时间戳、带 Z/时区偏移的 ISO 时间戳（先转本地时区防 00:00-07:59 CST 跨日偏移）、以及本地 YYYY-MM-DD
+        LocalDate parsedDate = extractLocalDate(value, ZoneId.systemDefault());
+        if (parsedDate != null) {
+            return formatDateGrain(parsedDate, grain);
         }
 
         // 3) YYYY-MM / YYYY/MM / YYYY年M月
@@ -953,6 +1174,11 @@ public class AssistantDataAggregator {
 
         String sa = String.valueOf(a).trim();
         String sb = String.valueOf(b).trim();
+        Instant ia = parseIsoInstant(sa);
+        Instant ib = parseIsoInstant(sb);
+        if (ia != null && ib != null) {
+            return ia.compareTo(ib);
+        }
         PeriodKey ka = parsePeriodKey(sa);
         PeriodKey kb = parsePeriodKey(sb);
         if (ka != null || kb != null) {

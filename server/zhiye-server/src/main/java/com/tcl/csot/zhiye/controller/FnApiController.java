@@ -39,7 +39,7 @@ public class FnApiController {
     public ResponseEntity<Map<String, Object>> badData(org.springframework.dao.DataAccessException e) {
         ApiException bad = CloudService.badValue(e);
         if (bad == null) throw e;
-        return ResponseEntity.badRequest().body(Map.of("code", bad.code(), "message", bad.getMessage()));
+        return ResponseEntity.status(bad.status()).body(Map.of("code", bad.code(), "message", bad.getMessage()));
     }
 
     private FunctionService.FnToken token(HttpServletRequest req) {
@@ -57,14 +57,16 @@ public class FnApiController {
     @PostMapping("/db/{op}")
     public Object db(@PathVariable String op, @RequestBody JsonNode b, HttpServletRequest req) {
         var t = token(req);
-        return executeDb(op, b, cloud.forSite(t.appId()), t.who());
+        CloudService.Cloud c = t.published() ? cloud.forPublishedSite(t.appId()) : cloud.forSite(t.appId());
+        return executeDb(op, b, c, t.who());
     }
 
     /** 以调用者真实身份（不带 viaFunction 提权）访问云数据库：严格执行菜单与行级数据隔离 */
     @PostMapping("/userdb/{op}")
     public Object userDb(@PathVariable String op, @RequestBody JsonNode b, HttpServletRequest req) {
         var t = token(req);
-        return executeDb(op, b, cloud.forSite(t.appId()), t.callerWho());
+        CloudService.Cloud c = t.published() ? cloud.forPublishedSite(t.appId()) : cloud.forSite(t.appId());
+        return executeDb(op, b, c, t.callerWho());
     }
 
     private Object executeDb(String op, JsonNode b, CloudService.Cloud c, com.tcl.csot.zhiye.service.cloud.CloudPolicy.Who who) {

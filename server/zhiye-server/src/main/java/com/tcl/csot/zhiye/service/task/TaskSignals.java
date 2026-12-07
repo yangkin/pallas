@@ -8,6 +8,19 @@ import java.util.concurrent.ConcurrentHashMap;
 /** 进程内信号：唤醒工作进程、通知正在执行的任务停止、转交确认和补充。跨实例的经 task_signal 表由 TaskWorker 心跳转交。 */
 @Component
 public class TaskSignals {
+    public static final String STEER_APPLIED_CURRENT_TURN = "applied_current_turn";
+    public static final String STEER_PENDING = "pending_steer";
+    public static final String STEER_QUEUED_NEXT_ROUND = "queued_next_round";
+
+    public static String steerDeliveryLabel(String deliveryStatus) {
+        if (deliveryStatus == null) return "等待本轮处理";
+        return switch (deliveryStatus) {
+            case STEER_APPLIED_CURRENT_TURN -> "已用于本轮";
+            case STEER_QUEUED_NEXT_ROUND -> "已安排到下一轮";
+            default -> "等待本轮处理";
+        };
+    }
+
     private final Map<String, Runnable> cancelHandlers = new ConcurrentHashMap<>();
     private final Object wake = new Object();
     private final Map<String, java.util.function.Function<String, Boolean>> steerHandlers = new ConcurrentHashMap<>();

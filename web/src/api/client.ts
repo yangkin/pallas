@@ -201,6 +201,15 @@ export interface SiteAccess {
   tablesNeedingLogin: string[];
   sourcesNeedingLogin?: string[];
   presets: CloudPreset[];
+  publishedAccess?: {
+    level: AccessLevel;
+    members: string[];
+    admins: string[];
+    rbac?: AppRbacConfig;
+    hasDrift?: boolean;
+  } | null;
+  draftOnlySave?: boolean;
+  legacyReconcileAudit?: import('./types').LegacyReconcileAudit | null;
 }
 export interface CloudTableInfo {
   name: string;
@@ -212,9 +221,172 @@ export interface CloudTableInfo {
     allowRoles?: string[];
     readMenus?: string[];
     writeMenus?: string[];
+    readRoles?: string[];
+    writeRoles?: string[];
+    readAllRoles?: string[];
+    readAllMenus?: string[];
     ownerField?: string;
+    assigneeField?: string;
     fields?: Record<string, unknown>;
   } | null;
+}
+
+export interface HandoverRecoveryAction {
+  category: string;
+  label: string;
+  affectedFeatures: string[];
+  reason: string;
+  recoveryPath: string;
+}
+
+export interface HandoverCategorySummary {
+  key: 'code' | 'liveSite' | 'cloudData' | 'dataSources' | 'feishuConnectors' | 'scheduledTasks';
+  label: string;
+  status: string;
+  preStatus?: string;
+  postStatus?: string;
+  summary: string;
+  versionCount?: number;
+  currentVersionNumber?: number | null;
+  hasUnpublishedDraft?: boolean;
+  published?: boolean;
+  siteUrl?: string | null;
+  accessLevel?: string;
+  memberCount?: number;
+  adminCount?: number;
+  enabled?: boolean;
+  schema?: string | null;
+  tableCount?: number;
+  totalRows?: number;
+  total?: number;
+  enabledCount?: number;
+  needsReauthCount?: number;
+  oauthGap?: boolean;
+  items?: Array<Record<string, unknown>>;
+}
+
+export interface HandoverVersionBrief {
+  id: string;
+  number: number;
+  title: string;
+  createdAt: string | null;
+}
+
+export interface HandoverOwnerBrief {
+  workspaceId: string | null;
+  label: string;
+  loginName?: string | null;
+  realName?: string | null;
+  ref?: string;
+  willProvisionWorkspace?: boolean;
+  sameWorkspace?: boolean;
+}
+
+export interface HandoverCategoriesMap {
+  code: HandoverCategorySummary;
+  liveSite: HandoverCategorySummary;
+  cloudData: HandoverCategorySummary;
+  dataSources: HandoverCategorySummary;
+  feishuConnectors: HandoverCategorySummary;
+  scheduledTasks: HandoverCategorySummary;
+}
+
+export interface HandoverPreview {
+  appId: string;
+  appName: string;
+  slug: string;
+  projectKind: string;
+  includeDataSources: boolean;
+  owner: HandoverOwnerBrief;
+  backupContacts: string[];
+  targetOwner: HandoverOwnerBrief | null;
+  publishedVersion: HandoverVersionBrief | null;
+  currentVersion: HandoverVersionBrief | null;
+  hasUnpublishedDraft: boolean;
+  pendingPublishRequest: {
+    id: string;
+    versionId: string;
+    versionNumber: number;
+    status: string;
+    createdAt: string | null;
+  } | null;
+  activeTaskCount: number;
+  canTransfer: boolean;
+  categories: HandoverCategoriesMap;
+  requiresReauth: boolean;
+  recoveryActions: HandoverRecoveryAction[];
+}
+
+export interface HandoverReport {
+  appId: string;
+  appName: string;
+  slug: string;
+  fromWorkspaceId: string;
+  toWorkspaceId: string;
+  fromOwner: string;
+  toOwner: string;
+  actor: string;
+  transferredAt: string;
+  note?: string;
+  backupContacts: string[];
+  publishedVersion: HandoverVersionBrief | null;
+  currentVersion: HandoverVersionBrief | null;
+  hasUnpublishedDraft: boolean;
+  preCategories: HandoverCategoriesMap;
+  postCategories: HandoverCategoriesMap;
+  categories: HandoverCategoriesMap;
+  requiresReauth: boolean;
+  recoveryActions: HandoverRecoveryAction[];
+  unboundDataSources: string[];
+  unlinkedConnectors: Array<{
+    connectorId: string;
+    name: string;
+    kind: string;
+    scope: string;
+    source: string;
+    affectedFeatures: string[];
+    reason: string;
+    recoveryPath: string;
+  }>;
+  affectedTriggers: Array<{
+    id: string;
+    name: string;
+    triggerType: string;
+    cronExpr?: string | null;
+    connectorId?: string | null;
+    status: string;
+    affectedFeatures: string[];
+    reason: string;
+    recoveryPath: string;
+  }>;
+}
+
+export interface HandoverVerifyResult {
+  ok: boolean;
+  appId: string;
+  appName: string;
+  readyForProduction: boolean;
+  needsReauth: boolean;
+  verifiedAt: string;
+  actor: string;
+  checks: Record<string, Record<string, unknown>>;
+  recoveryActions: HandoverRecoveryAction[];
+}
+
+export interface AdminTransferAppResponse {
+  id: string;
+  name: string;
+  fromWorkspaceId: string;
+  toWorkspaceId: string;
+  fromOwner?: string;
+  toOwner?: string;
+  transferred: boolean;
+  requiresReauth?: boolean;
+  recoveryActions?: HandoverRecoveryAction[];
+  unboundDataSources?: string[];
+  unlinkedConnectors?: HandoverReport['unlinkedConnectors'];
+  affectedTriggers?: HandoverReport['affectedTriggers'];
+  handoverReport?: HandoverReport;
 }
 export interface ConsoleOverview {
   tables: CloudTableInfo[];
@@ -352,6 +524,18 @@ export const api = {
     request<{ deleted: number }>(`/api/apps/${enc(appId)}/cloud/console/${enc(table)}/clear`, { method: 'POST' }),
   consolePreset: (appId: string, table: string, preset: string) =>
     request<ConsoleOverview>(`/api/apps/${enc(appId)}/cloud/console/${enc(table)}/preset`, { method: 'PUT', body: { preset } }),
+  consoleSnapshots: (appId: string) =>
+    request<{ items: import('./types').CloudDataSnapshotItem[] }>(`/api/apps/${enc(appId)}/cloud/console/snapshots`),
+  createConsoleSnapshot: (appId: string, label?: string) =>
+    request<import('./types').CloudDataSnapshotItem>(`/api/apps/${enc(appId)}/cloud/console/snapshots`, {
+      method: 'POST',
+      body: label ? { label } : {},
+    }),
+  restoreConsoleSnapshot: (appId: string, snapId: string) =>
+    request<{ ok: boolean; snapshotId: string; snapshotLabel: string; restoredCounts: Record<string, number>; restoredTotal: number; preBackupSnapshotId?: string | null }>(
+      `/api/apps/${enc(appId)}/cloud/console/snapshots/${enc(snapId)}/restore`,
+      { method: 'POST', body: {} },
+    ),
   consoleFunctions: (appId: string) =>
     request<{
       available: boolean;
@@ -468,6 +652,16 @@ export const api = {
   sourceCalls: (id: string) => request<DataSourceCall[]>(`/api/sources/${enc(id)}/calls`),
   appSources: (appId: string) => request<DataSourceInfo[]>(`/api/apps/${enc(appId)}/sources`),
   appSetupCheck: (appId: string) => request<import('./types').AppSetupCheck>(`/api/apps/${enc(appId)}/setup-check`),
+  appHandoverPreview: (appId: string, opts: { target?: string; includeDataSources?: boolean } = {}) =>
+    request<HandoverPreview>(`/api/apps/${enc(appId)}/handover-preview` + qs({
+      target: opts.target,
+      includeDataSources: opts.includeDataSources,
+    })),
+  verifyAppHandover: (appId: string, opts: { testWrite?: boolean } = {}) =>
+    request<HandoverVerifyResult>(`/api/apps/${enc(appId)}/handover-verify`, {
+      method: 'POST',
+      body: { testWrite: Boolean(opts.testWrite) },
+    }),
   bindSource: (appId: string, sourceId: string) =>
     request<DataSourceInfo[]>(`/api/apps/${enc(appId)}/sources`, { method: 'POST', body: { sourceId } }),
   unbindSource: (appId: string, sourceId: string) =>
@@ -750,9 +944,34 @@ export const api = {
   skillhubInstall: (skillId: string, versionId?: string) =>
     request<SkillHubInstall>('/api/skillhub/installs', { method: 'POST', body: { skillId, versionId } }),
 
-  // 发布
+  // 发布与安全切回
+  releasePreview: (appId: string, versionId?: string) =>
+    request<import('./types').ReleaseManifest>(`/api/apps/${enc(appId)}/release-preview` + qs({ versionId })),
+  rollbackLivePreview: (appId: string, versionId: string) =>
+    request<import('./types').LiveRollbackPreview>(`/api/apps/${enc(appId)}/versions/${enc(versionId)}/rollback-preview`),
+  rollbackLive: (appId: string, versionId: string) =>
+    request<{
+      ok: boolean;
+      siteUrl: string;
+      previousPublishedVersionId: string;
+      previousPublishedVersionNumber: number;
+      publishedVersionId: string;
+      publishedVersionNumber: number;
+      restoredFromSnapshot: boolean;
+      releaseSnapshotId?: string | null;
+      autoBackup?: import('./types').AutoBackupOutcome | null;
+    }>(
+      `/api/apps/${enc(appId)}/versions/${enc(versionId)}/rollback-live`,
+      { method: 'POST', body: {} },
+    ),
   publish: (appId: string, versionId?: string) =>
-    request<{ siteUrl: string; versionId: string }>(`/api/apps/${enc(appId)}/publish`, {
+    request<{
+      siteUrl: string;
+      versionId: string;
+      versionNumber?: number;
+      releaseSnapshotId?: string | null;
+      autoBackup?: import('./types').AutoBackupOutcome | null;
+    }>(`/api/apps/${enc(appId)}/publish`, {
       method: 'POST',
       body: versionId ? { versionId } : {},
     }),
@@ -955,10 +1174,31 @@ export const api = {
   adminOverview: () => request<AdminOverview>('/api/admin/overview'),
   adminPublishRequests: (opts: { status?: string; q?: string } = {}) =>
     request<import('./types').AdminPublishRequestsResponse>('/api/admin/publish-requests' + qs(opts)),
-  adminApprovePublishRequest: (reqId: string, comment?: string) =>
-    request<{ ok: boolean; request: import('./types').PublishRequestItem; siteUrl: string; versionId: string }>(
+  adminPublishRequest: (reqId: string) =>
+    request<import('./types').AdminPublishRequestItem>(`/api/admin/publish-requests/${enc(reqId)}`),
+  adminApprovePublishRequest: (
+    reqId: string,
+    comment?: string,
+    opts?: { applyMode?: 'submitted' | 'current'; expectedFingerprint?: string },
+  ) =>
+    request<{
+      ok: boolean;
+      request: import('./types').PublishRequestItem;
+      siteUrl: string;
+      versionId: string;
+      releaseSnapshotId?: string | null;
+      autoBackup?: import('./types').AutoBackupOutcome | null;
+      applyMode?: string;
+    }>(
       `/api/admin/publish-requests/${enc(reqId)}/approve`,
-      { method: 'POST', body: { comment: comment ?? '' } },
+      {
+        method: 'POST',
+        body: {
+          comment: comment ?? '',
+          ...(opts?.applyMode ? { applyMode: opts.applyMode } : {}),
+          ...(opts?.expectedFingerprint ? { expectedFingerprint: opts.expectedFingerprint } : {}),
+        },
+      },
     ),
   adminRejectPublishRequest: (reqId: string, comment: string) =>
     request<{ ok: boolean; request: import('./types').PublishRequestItem }>(
@@ -1012,18 +1252,16 @@ export const api = {
   adminPurgeApp: (id: string) => request<{ id: string; name: string; purged: boolean }>(`/api/admin/apps/${enc(id)}/purge`, { method: 'DELETE' }),
   adminUpdateSiteAccess: (id: string, level: 'public' | 'login' | 'members') =>
     request<{ id: string; name: string; accessLevel: string }>(`/api/admin/apps/${enc(id)}/access`, { method: 'PATCH', body: { level } }),
+  adminHandoverPreview: (id: string, opts: { target?: string; includeDataSources?: boolean } = {}) =>
+    request<HandoverPreview>(`/api/admin/apps/${enc(id)}/handover-preview` + qs({
+      target: opts.target,
+      includeDataSources: opts.includeDataSources,
+    })),
   adminTransferApp: (
     id: string,
     body: { targetWorkspaceId: string; includeConversation?: boolean; includeDataSources?: boolean; note?: string },
   ) =>
-    request<{
-      id: string;
-      name: string;
-      fromWorkspaceId: string;
-      toWorkspaceId: string;
-      transferred: boolean;
-      unboundDataSources?: string[];
-    }>(
+    request<AdminTransferAppResponse>(
       `/api/admin/apps/${enc(id)}/transfer`,
       { method: 'POST', body },
     ),

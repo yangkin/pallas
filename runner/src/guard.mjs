@@ -7,8 +7,8 @@ const LOCK_FILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lo
 const PROTECTED_DIRS = ['node_modules', '.git', '.zhiye', '.pi']
 // 模板项目允许写入的位置：src/、public/、index.html，以及「开发skill」的 skill/、「技术文档」的 docs/
 const TEMPLATE_DIRS = ['src', 'public', 'skill', 'docs']
-// 云服务的 schema.sql 和 policies.json 允许写（只有 SQL / 规则，不能借 cloud/ 放服务端代码）
-const CLOUD_SCHEMA = (rel) => rel === 'cloud/schema.sql' || rel === 'cloud/policies.json' || (rel.startsWith('cloud/') && rel.endsWith('.sql'))
+// 云服务的 schema.sql、policies.json 和可选的 metrics.json 允许写（只有 SQL / 规则 / 指标口径，不能借 cloud/ 放服务端代码）
+const CLOUD_SCHEMA = (rel) => rel === 'cloud/schema.sql' || rel === 'cloud/policies.json' || rel === 'cloud/metrics.json' || (rel.startsWith('cloud/') && rel.endsWith('.sql'))
 // 云函数：functions/{name}.ts（单层，由平台的函数运行服务执行），以及类型定义和 tsconfig
 const FUNCTIONS = (rel) => /^functions\/[a-z][a-z0-9_-]{0,47}\.ts$/.test(rel) || rel === 'functions/tsconfig.json' || rel === 'functions/zhiye-fn.d.ts'
 const TEMPLATE_WRITABLE = (rel) => rel === 'index.html' || rel === 'zhiye.yaml' || rel === 'zhiye.yml' || TEMPLATE_DIRS.some((d) => rel === d || rel.startsWith(d + '/')) || CLOUD_SCHEMA(rel) || FUNCTIONS(rel)
@@ -61,7 +61,7 @@ export function checkWritePath(cwd, raw, { projectKind = 'template' } = {}) {
   if (LOCK_FILES.has(base)) return `不允许修改锁文件：${rel}`
   const templated = projectKind === 'template' || projectKind === 'vue'
   if (templated && base === 'package.json') return '不允许修改 package.json：模板项目的依赖是固定的，请只使用已安装的依赖'
-  if (templated && !TEMPLATE_WRITABLE(rel)) return `模板项目只能修改 src/、public/、index.html、skill/、docs/、cloud/schema.sql、cloud/policies.json、functions/*.ts：${rel}`
+  if (templated && !TEMPLATE_WRITABLE(rel)) return `模板项目只能修改 src/、public/、index.html、skill/、docs/、cloud/schema.sql、cloud/policies.json、cloud/metrics.json、functions/*.ts：${rel}`
   // 脚本项目：根目录的脚本/README，加上 scripts/、examples/、docs/
   if (projectKind === 'script' && !SCRIPT_WRITABLE(rel)) return `脚本项目只能写根目录的脚本和 README，以及 scripts/、examples/、docs/：${rel}`
   // 符号链接逃逸

@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { ApiError, api, errorMessage, type AppListQuery } from '../api/client';
 import { qk } from '../api/queries';
 import { APP_TYPES, isServiceApp, isSkillApp, type AppSummary, type AppType } from '../api/types';
+import { getAppDualStatus } from '../lib/appStatus';
 import { Icon, kindIcon } from '../lib/icons';
 import { fmtTime, shortDay } from '../lib/format';
 import { toast } from '../lib/store';
@@ -20,18 +21,25 @@ type Filter = '全部' | AppType | '已收藏';
 type Status = '全部' | '已发布' | '未发布';
 
 export function statusLabel(a: AppSummary) {
-  if (a.phase === 'planning') return '计划生成中';
-  if (a.phase === 'plan') return '计划待确认';
-  if (a.phase === 'generating') return '生成中';
-  if (a.phase === 'failed') return '生成失败';
-  if (a.phase === 'stopped') return '已停止';
-  return a.publishedVersionId ? '已发布' : '未发布';
+  const dual = getAppDualStatus(a);
+  const parts = [dual.live?.label, dual.liveHealth?.label, dual.draft?.label].filter(Boolean);
+  return parts.length ? parts.join(' · ') : '未发布';
+}
+
+export function openAppLiveSite(a: AppSummary) {
+  if (!a.siteUrl) return toast('应用尚未发布上线。');
+  window.open(a.siteUrl, '_blank', 'noopener');
 }
 
 export function openAppPreview(a: AppSummary) {
   const url = a.siteUrl ?? a.previewUrl;
   if (!url) return toast('应用生成完成后即可打开预览。');
   window.open(url, '_blank', 'noopener');
+}
+
+export function openAppDraftPreview(a: AppSummary) {
+  if (!a.previewUrl) return toast('当前草稿暂无可打开的预览。');
+  window.open(a.previewUrl, '_blank', 'noopener');
 }
 
 export function AppsPage() {
@@ -154,13 +162,15 @@ export function AppsPage() {
       ) : (
         <>
           <div className="app-grid">
-            {apps.map((a) => (
+            {apps.map((a) => {
+              const dual = getAppDualStatus(a);
+              return (
               <article key={a.id} className="app-card">
                 <button className="card-cover" aria-label={`打开 ${a.name}`} onClick={() => navigate('/apps/' + a.id)}>
                   <Thumbnail app={a} />
                   <div className="cover-hover">
                     <Icon name="arrow" />
-                    继续创作
+                    {dual.draft?.tone === 'failed' ? '进入工作台排查草稿' : '继续创作'}
                   </div>
                 </button>
                 <div className="app-card-info">
@@ -178,6 +188,45 @@ export function AppsPage() {
                     </button>
                   </div>
                   <p>{a.description || (a.source === 'import' ? `代码导入 · ${a.framework ?? ''}` : '一个正在成形的好想法')}</p>
+                  {!isSkillApp(a) ? (
+                    <div className="app-card-dual-status" aria-label="线上与草稿状态">
+                      {dual.live ? (
+                        a.siteUrl ? (
+                          <button
+                            type="button"
+                            className={`status-badge dual-${dual.live.tone} is-clickable`}
+                            title={dual.live.title}
+                            onClick={() => openAppLiveSite(a)}
+                          >
+                            <i className="dual-dot" aria-hidden="true" />
+                            <span>{dual.live.label}</span>
+                            <Icon name="external" />
+                          </button>
+                        ) : (
+                          <span className={`status-badge dual-${dual.live.tone}`} title={dual.live.title}>
+                            <i className="dual-dot" aria-hidden="true" />
+                            {dual.live.label}
+                          </span>
+                        )
+                      ) : null}
+                      {dual.liveHealth ? (
+                        <span className={`status-badge dual-${dual.liveHealth.tone}`} title={dual.liveHealth.title}>
+                          <i className="dual-dot" aria-hidden="true" />
+                          {dual.liveHealth.label}
+                        </span>
+                      ) : null}
+                      {dual.draft ? (
+                        <button
+                          type="button"
+                          className={`status-badge dual-${dual.draft.tone} is-clickable`}
+                          title={dual.draft.title || '点击进入工作台查看草稿'}
+                          onClick={() => navigate('/apps/' + a.id)}
+                        >
+                          {dual.draft.label}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="app-card-meta">
                     <span>
                       <Icon name={kindIcon[a.type]} />
@@ -185,9 +234,7 @@ export function AppsPage() {
                     </span>
                     {isSkillApp(a) ? (
                       <span className="status-badge skill">技能包</span>
-                    ) : (
-                      <span className={`status-badge ${a.publishedVersionId ? 'published' : ''}`}>{statusLabel(a)}</span>
-                    )}
+                    ) : null}
                     {isServiceApp(a) && (
                       <span
                         className="status-badge cloud"
@@ -218,7 +265,9 @@ export function AppsPage() {
                       onOpenChange={(o) => setMenu(o ? a.id : null)}
                       onRename={() => setRename(a)}
                       onStats={() => setStats(a)}
-                      onPreview={() => openAppPreview(a)}
+                      onOpenLive={() => openAppLiveSite(a)}
+                      onOpenDraftPreview={() => openAppDraftPreview(a)}
+                      onEditDraft={() => navigate('/apps/' + a.id)}
                       onHistory={() => navigate('/history?appId=' + encodeURIComponent(a.id))}
                       onTpl={() => setPublish(a)}
                       onDelete={() => setRemove(a)}
@@ -226,7 +275,8 @@ export function AppsPage() {
                   </div>
                 </div>
               </article>
-            ))}
+              );
+            })}
             {unfiltered && apps.length > 0 ? (
               <button className="create-card" onClick={() => navigate('/create')}>
                 <span>
@@ -426,14 +476,28 @@ interface CardMenuProps {
   onOpenChange: (open: boolean) => void;
   onRename: () => void;
   onStats: () => void;
-  onPreview: () => void;
+  onOpenLive: () => void;
+  onOpenDraftPreview: () => void;
+  onEditDraft: () => void;
   onHistory: () => void;
   onTpl: () => void;
   onDelete: () => void;
 }
 
 /** 卡片 ⋯ 弹出菜单。 */
-function CardMenu({ app, open, onOpenChange, onRename, onStats, onPreview, onHistory, onTpl, onDelete }: CardMenuProps) {
+function CardMenu({
+  app,
+  open,
+  onOpenChange,
+  onRename,
+  onStats,
+  onOpenLive,
+  onOpenDraftPreview,
+  onEditDraft,
+  onHistory,
+  onTpl,
+  onDelete,
+}: CardMenuProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
@@ -460,7 +524,8 @@ function CardMenu({ app, open, onOpenChange, onRename, onStats, onPreview, onHis
     onOpenChange(false);
     fn();
   };
-  const canPreview = !!(app.siteUrl || app.previewUrl);
+  const hasLive = Boolean(app.siteUrl);
+  const hasDraftPreview = Boolean(app.previewUrl);
   return (
     <div className="card-menu-wrap" ref={wrap}>
       <button ref={btn} className="icon-button" aria-label={`${app.name}更多操作`} aria-haspopup="menu" aria-expanded={open} onClick={() => onOpenChange(!open)}>
@@ -480,6 +545,22 @@ function CardMenu({ app, open, onOpenChange, onRename, onStats, onPreview, onHis
             items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
           }}
         >
+          {hasLive ? (
+            <button role="menuitem" onClick={pick(onOpenLive)}>
+              <Icon name="globe" />
+              打开线上站点{app.publishedVersion ? ` (V${app.publishedVersion.number})` : ''}
+            </button>
+          ) : null}
+          <button role="menuitem" onClick={pick(onEditDraft)}>
+            <Icon name="edit" />
+            进入编辑区 / 草稿{app.currentVersion ? ` (V${app.currentVersion.number})` : ''}
+          </button>
+          {hasDraftPreview ? (
+            <button role="menuitem" onClick={pick(onOpenDraftPreview)}>
+              <Icon name="eye" />
+              打开草稿预览
+            </button>
+          ) : null}
           <button role="menuitem" onClick={pick(onRename)}>
             <Icon name="edit" />
             修改标题
@@ -487,10 +568,6 @@ function CardMenu({ app, open, onOpenChange, onRename, onStats, onPreview, onHis
           <button role="menuitem" onClick={pick(onStats)}>
             <Icon name="grid" />
             数据统计
-          </button>
-          <button role="menuitem" disabled={!canPreview} onClick={pick(onPreview)}>
-            <Icon name="eye" />
-            {app.siteUrl ? '打开线上站点' : '打开预览'}
           </button>
           <button role="menuitem" onClick={pick(onHistory)}>
             <Icon name="history" />

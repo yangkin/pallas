@@ -181,7 +181,7 @@ public class TaskExecutor {
             return answerConfirm(ctx, waiting, true, text);
         }
         var r = ctx.runner;
-        if (r == null || ctx.cancelRequested || !"prompt".equals(ctx.currentCommand)) return false;
+        if (r == null || !r.alive() || ctx.cancelRequested || !"prompt".equals(ctx.currentCommand)) return false;
         r.sendAsync("steer", Json.obj().put("text", text));
         return true;
     }
@@ -342,6 +342,7 @@ public class TaskExecutor {
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, true));
             tasks.finish(t.id(), "CANCELLED", "已停止", currentProgress(t.id()), "AI_NOT_FINISHED", msg, null, null);
             taskService.afterTerminal(t, "CANCELLED", "AI_NOT_FINISHED", msg);
+            expirePendingSteerSignals(t.id());
             events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
             events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", null, "AI_NOT_FINISHED", msg));
             return;
@@ -360,6 +361,7 @@ public class TaskExecutor {
         if (!won) return;
         taskService.afterTerminal(t, "CANCELLED", null, null);
         recordTaskMetric(t, "CANCELLED", null);
+        expirePendingSteerSignals(t.id());
         events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
         events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", savedVersion, null, null));
     }
@@ -383,6 +385,7 @@ public class TaskExecutor {
         if (!won) return;
         taskService.afterTerminal(t, "FAILED", code, message);
         recordTaskMetric(t, "FAILED", code);
+        expirePendingSteerSignals(t.id());
         events.emit(t.id(), "status", Map.of("status", "FAILED", "phaseLabel", "失败", "progress", currentProgress(t.id())));
         events.emit(t.id(), "finished", taskService.finishedPayload("FAILED", committedVerId, code, message));
     }
@@ -395,9 +398,33 @@ public class TaskExecutor {
         }
         taskService.afterTerminal(ctx.task, "SUCCEEDED", null, null);
         recordTaskMetric(ctx.task, "SUCCEEDED", null);
+        expirePendingSteerSignals(ctx.id());
         events.emit(ctx.id(), "status", Map.of("status", "SUCCEEDED", "phaseLabel", "已完成", "progress", 100));
         events.emit(ctx.id(), "finished", taskService.finishedPayload("SUCCEEDED", versionId, null, null));
         ctx.cleanupOnExit = true;
+    }
+
+    /** 任务结束时安全过期尚未被 worker 消费的跨实例 steer 信号，并发出降级提示事件。 */
+    private void expirePendingSteerSignals(String taskId) {
+        try {
+            List<String> expiredTexts = jdbc.sql("""
+                    update task_signal set consumed_at = now()
+                     where task_id = ? and kind = 'steer' and consumed_at is null
+                     returning payload->>'text'
+                    """).param(taskId).query(String.class).list();
+            for (String raw : expiredTexts) {
+                String t = raw == null ? "" : raw;
+                Map<String, Object> notice = new LinkedHashMap<>();
+                notice.put("text", t);
+                notice.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
+                notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
+                notice.put("expired", true);
+                notice.put("note", "任务已先结束，该补充要求未能在当前轮注入，请安排到下一轮。");
+                events.emit(taskId, "steer", notice);
+            }
+        } catch (Exception ignored) {
+            // 清理过期信号失败不能阻断终态事件发送
+        }
     }
 
     private void recordTaskMetric(TaskRow t, String status, String code) {
@@ -2536,6 +2563,14 @@ public class TaskExecutor {
                 jdbc.sql("update task set todos = ?::jsonb where id = ?").params(Json.write(items), ctx.id()).update();
                 events.emit(ctx.id(), "todo", Map.of("items", items));
                 syncProgressFromTodos(ctx, items);
+            }
+            case "steer_applied" -> {
+                ObjectNode p = Json.obj()
+                        .put("text", ev.path("text").asText(""))
+                        .put("status", ev.path("status").asText("applied"))
+                        .put("deliveryStatus", TaskSignals.STEER_APPLIED_CURRENT_TURN)
+                        .put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_APPLIED_CURRENT_TURN));
+                events.emit(ctx.id(), "steer_applied", p);
             }
             case "log" -> events.emit(ctx.id(), "log", Map.of("line", ev.path("line").asText()));
             case "turn" -> {

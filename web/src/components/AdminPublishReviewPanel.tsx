@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errorMessage } from '../api/client';
+import { ApiError, api, errorMessage } from '../api/client';
 import { qk } from '../api/queries';
 import type { AdminPublishRequestItem } from '../api/types';
 import { fmtTime } from '../lib/format';
@@ -8,7 +8,12 @@ import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 import { DetailDrawer } from './DetailDrawer';
 import { DashEmptyBox, DashPanelHead } from './DashboardCharts';
-import { PublishAccessSummaryCard, VibeRegistrationReadonlyTable, formatChineseDate } from '../workbench/PublishModal';
+import {
+  PublishAccessSummaryCard,
+  ReleaseReviewSummaryCard,
+  VibeRegistrationReadonlyTable,
+  formatChineseDate,
+} from '../workbench/PublishModal';
 
 const STATUS_META: Record<string, { label: string; tone: string }> = {
   pending: { label: '待审核', tone: 'warn' },
@@ -46,6 +51,7 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<AdminPublishRequestItem | null>(null);
   const [comment, setComment] = useState('');
+  const [driftMode, setDriftMode] = useState<'submitted' | 'current' | ''>('');
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
 
   const listQ = useQuery({
@@ -56,9 +62,16 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
   const data = listQ.data;
   const items = data?.items ?? [];
 
+  const [driftRefreshedHint, setDriftRefreshedHint] = useState('');
+
   const openDetail = (item: AdminPublishRequestItem) => {
     setSelected(item);
     setComment(item.reviewComment ?? '');
+    setDriftMode('');
+    setDriftRefreshedHint('');
+    void api.adminPublishRequest(item.id)
+      .then((fresh) => setSelected((cur) => (cur && cur.id === item.id ? fresh : cur)))
+      .catch(() => {});
   };
 
   const refresh = async () => {
@@ -69,17 +82,64 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
     onReviewed?.();
   };
 
+  const formatBackupToast = (bk?: import('../api/types').AutoBackupOutcome | null) => {
+    if (!bk || bk.status === 'not_applicable') return '';
+    if (bk.status === 'succeeded') return ` · 备份成功（${bk.snapshotId}，${bk.totalRows ?? 0} 条）`;
+    if (bk.status === 'skipped_oversize') return ` · ⚠ 备份超限跳过（${bk.reason || '超上限'}，${bk.nextAction || '请导出 CSV'}）`;
+    return ` · ⚠ 备份失败（${bk.reason || '异常'}，${bk.nextAction || '请手动备份'}）`;
+  };
+
+  const reloadSingle = async (id: string) => {
+    try {
+      const fresh = await api.adminPublishRequest(id);
+      setSelected(fresh);
+      return fresh;
+    } catch {
+      const refreshed = await listQ.refetch();
+      const latest = refreshed.data?.items.find((x) => x.id === id) ?? null;
+      if (latest) setSelected(latest);
+      return latest;
+    }
+  };
+
   const approve = async () => {
     if (!selected || busy) return;
+    const hasDrift = Boolean(selected.configDrift?.hasDrift);
+    if (hasDrift && !driftMode) {
+      toast('审批期间配置发生了变化，请先在下方确认要按「提审时快照」还是「最新草稿配置」发布。', 'error');
+      return;
+    }
     setBusy('approve');
+    setDriftRefreshedHint('');
     try {
-      const res = await api.adminApprovePublishRequest(selected.id, comment);
-      toast(`已审核通过并正式发布上线：${res.siteUrl || selected.appName}`, 'ok');
+      const fp = selected.configDrift?.currentFingerprint ?? selected.submittedSnapshot?.configFingerprint ?? undefined;
+      const res = await api.adminApprovePublishRequest(
+        selected.id,
+        comment,
+        hasDrift
+          ? { applyMode: driftMode as 'submitted' | 'current', expectedFingerprint: fp }
+          : fp ? { expectedFingerprint: fp } : undefined,
+      );
+      toast(`已审核通过并正式发布上线：${res.siteUrl || selected.appName}${formatBackupToast(res.autoBackup)}`, 'ok');
       setSelected(null);
       setComment('');
+      setDriftMode('');
       await refresh();
     } catch (err) {
-      toast(errorMessage(err), 'error');
+      if (err instanceof ApiError && err.code === 'REVIEW_CONFIG_DRIFT') {
+        toast(err.message, 'error');
+        setDriftMode('');
+        await reloadSingle(selected.id);
+        setDriftRefreshedHint('你打开审批抽屉后配置再次发生了变化，已自动刷新最新差异，请核对后重新选择并确认发布。');
+        void listQ.refetch();
+      } else if (err instanceof ApiError && (err.code === 'ALREADY_REVIEWED' || err.code === 'INVALID_STATE')) {
+        toast(err.message, 'error');
+        setDriftMode('');
+        await reloadSingle(selected.id);
+        await refresh();
+      } else {
+        toast(errorMessage(err), 'error');
+      }
     } finally {
       setBusy(null);
     }
@@ -99,7 +159,13 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
       setComment('');
       await refresh();
     } catch (err) {
-      toast(errorMessage(err), 'error');
+      if (err instanceof ApiError && (err.code === 'ALREADY_REVIEWED' || err.code === 'INVALID_STATE')) {
+        toast(err.message, 'error');
+        await reloadSingle(selected.id);
+        await refresh();
+      } else {
+        toast(errorMessage(err), 'error');
+      }
     } finally {
       setBusy(null);
     }
@@ -232,7 +298,18 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                       <td style={{ whiteSpace: 'nowrap' }}>{formatChineseDate(it.expectedUntil)}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>{fmtTime(it.createdAt)}</td>
                       <td>
-                        <span className={`review-status-pill ${st.tone}`}>{st.label}</span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                          <span className={`review-status-pill ${st.tone}`}>{st.label}</span>
+                          {it.status === 'pending' && it.configDrift?.hasDrift ? (
+                            <span
+                              className="review-status-pill err"
+                              title="提审后访问范围或权限配置已变化，审批时需二次确认生效内容"
+                              style={{ fontSize: 10.5 }}
+                            >
+                              配置有变化
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td style={{ whiteSpace: 'nowrap' }}>
                         <button
@@ -288,10 +365,18 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                 <button
                   type="button"
                   className="primary-button"
-                  disabled={!!busy}
+                  disabled={!!busy || (Boolean(selected.configDrift?.hasDrift) && !driftMode)}
                   onClick={() => void approve()}
                 >
-                  {busy === 'approve' ? '发布上线中…' : '审核通过并正式发布'}
+                  {busy === 'approve'
+                    ? '发布上线中…'
+                    : selected.configDrift?.hasDrift
+                      ? driftMode === 'submitted'
+                        ? '按提审快照通过并发布'
+                        : driftMode === 'current'
+                          ? '确认按最新配置通过并发布'
+                          : '请先确认生效配置'
+                      : '审核通过并正式发布'}
                 </button>
               </>
             ) : (
@@ -352,6 +437,102 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                 </button>
               </div>
             </div>
+
+            {selected.status === 'pending' && selected.configDrift?.hasDrift ? (
+              <div
+                role="alert"
+                aria-label="审批期间配置变更警告"
+                style={{
+                  border: '1.5px solid #f59e0b',
+                  background: '#fffbeb',
+                  borderRadius: 10,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#92400e' }}>
+                  <Icon name="alert" />
+                  <b style={{ fontSize: 13 }}>审批期间影响上线的配置已发生变化，请确认实际生效内容</b>
+                </div>
+                <ul style={{ margin: 0, paddingLeft: 18, color: '#78350f', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {(selected.configDrift.changes ?? []).map((c, idx) => (
+                    <li key={idx}>
+                      <b>{c.label}</b>：提审时「{c.before}」 → 当前草稿「<b>{c.after}</b>」
+                    </li>
+                  ))}
+                </ul>
+                {selected.configDrift.newerDraftVersion ? (
+                  <p style={{ margin: 0, color: '#92400e' }}>
+                    注：作者草稿已推进至 <b>V{selected.configDrift.newerDraftVersion.number}</b>，本次审批仍发布申请单绑定的 <b>V{selected.versionNumber}</b> 代码版本。
+                  </p>
+                ) : null}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px dashed #fcd34d' }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: '#78350f' }}>
+                    <input
+                      type="radio"
+                      name="drift-apply-mode"
+                      checked={driftMode === 'submitted'}
+                      onChange={() => setDriftMode('submitted')}
+                    />
+                    <span>
+                      <b>按提审时快照发布</b>（严格以提审时的访问范围与权限生效，忽略提审后的草稿改动）
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: '#78350f' }}>
+                    <input
+                      type="radio"
+                      name="drift-apply-mode"
+                      checked={driftMode === 'current'}
+                      onChange={() => setDriftMode('current')}
+                    />
+                    <span>
+                      <b>确认并按最新配置发布</b>（我已核对以上变更，同意以当前最新草稿的访问与权限配置上线）
+                    </span>
+                  </label>
+                </div>
+              </div>
+            ) : selected.status === 'pending' && selected.configDrift?.newerDraftVersion ? (
+              <div
+                style={{
+                  border: '1px solid #cbd5e1',
+                  background: '#f8fafc',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                  fontSize: 12,
+                  color: '#475569',
+                }}
+              >
+                提示：作者草稿已更新至 <b>V{selected.configDrift.newerDraftVersion.number}</b>，本申请单绑定发布的仍是 <b>V{selected.versionNumber}</b>。
+              </div>
+            ) : null}
+
+            {driftRefreshedHint ? (
+              <div
+                role="alert"
+                style={{
+                  padding: '8px 11px',
+                  borderRadius: 8,
+                  border: '1px solid #ef4444',
+                  background: '#fef2f2',
+                  color: '#991b1b',
+                  fontSize: 12,
+                  fontWeight: 500,
+                }}
+              >
+                {driftRefreshedHint}
+              </div>
+            ) : null}
+
+            <ReleaseReviewSummaryCard
+              versionNumber={selected.versionNumber}
+              fromVersionNumber={selected.diffVsLive?.fromVersionNumber ?? selected.submittedSnapshot?.previousPublishedVersionNumber}
+              diff={selected.diffVsLive ?? selected.submittedSnapshot?.diffVsLive}
+              verify={selected.verifySummary ?? selected.submittedSnapshot?.verifySummary}
+              legacyAudit={selected.submittedSnapshot?.legacyReconcileAudit}
+            />
 
             <PublishAccessSummaryCard item={selected} />
 

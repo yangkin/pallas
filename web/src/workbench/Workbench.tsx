@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api/client';
 import { qk, useApp, useInvalidateApp, useVersions } from '../api/queries';
 import { useTaskStream, waitForTask } from '../api/sse';
 import { isScriptApp, isServiceApp, isSkillApp, isTerminal, type Message, type Task, type Version } from '../api/types';
+import { getAppDualStatus } from '../lib/appStatus';
 import { Icon, kindIcon } from '../lib/icons';
 import { copyText, downloadUrl } from '../lib/format';
 import { toast, useChat } from '../lib/store';
@@ -12,7 +13,7 @@ import { LoadingState, PageGuideState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
 import { RenameModal } from '../components/RenameModal';
-import { RestoreModal, VersionSheet } from '../components/Versions';
+import { LiveRollbackModal, RestoreModal, VersionSheet } from '../components/Versions';
 import { ChatEditBar, ElementTagPill, ManualBottomBar, SavedCard, type BusyInfo } from '../editor/ModeOverlays';
 import { CreatingStage } from './CreatingStage';
 import { AppRail } from '../components/LightLayout';
@@ -178,6 +179,8 @@ function Workbench({ id }: { id: string }) {
   const [previewAs, setPreviewAs] = useState<string>('admin');
   const [modal, setModal] = useState<ModalKind>(null);
   const [restoreTarget, setRestoreTarget] = useState<Version | null>(null);
+  const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
+  const [cloudTarget, setCloudTarget] = useState<{ section?: 'db' | 'files' | 'functions' | 'access'; dbTab?: 'data' | 'policy' | 'snapshots'; tick: number }>({ tick: 0 });
   const [trackedId, setTrackedId] = useState<string | null>(null);
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   // 手动微调「应用」产生的 visual_save 任务：成功弹出「修改已保存」，失败把 runner 的说明显示在底部条
@@ -842,8 +845,48 @@ function Workbench({ id }: { id: string }) {
             disabled={!app.currentVersion}
             onClick={() => setModal('versions')}
           >
-            V{previewVersion?.number ?? app.currentVersion?.number ?? 0} <Icon name="down" />
+            {app.publishedVersionId && app.currentVersion && app.publishedVersionId !== app.currentVersion.id
+              ? `草稿 V${previewVersion?.number ?? app.currentVersion.number}`
+              : `V${previewVersion?.number ?? app.currentVersion?.number ?? 0}`}{' '}
+            <Icon name="down" />
           </button>
+          {app.publishedVersionId && !previewCollapsed ? (() => {
+            const pubVer = app.publishedVersion ?? versions.find((v) => v.id === app.publishedVersionId);
+            const dual = getAppDualStatus(app);
+            const pubLabel = pubVer ? `线上 V${pubVer.number} 已发布` : (dual.live?.label ?? '线上已发布');
+            return (
+              <>
+                <button
+                  type="button"
+                  className="studio-live-pill is-published"
+                  title={app.siteUrl ? `点击打开线上站点：${app.siteUrl}` : '当前已发布版本'}
+                  onClick={() => app.siteUrl && window.open(app.siteUrl, '_blank', 'noopener')}
+                >
+                  <i />
+                  <span>{pubLabel}</span>
+                </button>
+                {dual.liveHealth ? (
+                  <span
+                    className={`studio-health-pill is-${dual.liveHealth.state}`}
+                    title={dual.liveHealth.title}
+                  >
+                    <i />
+                    <span>{dual.liveHealth.label}</span>
+                  </span>
+                ) : null}
+              </>
+            );
+          })() : null}
+          {app.pendingPublishRequest && !previewCollapsed ? (
+            <button
+              type="button"
+              className="studio-pending-pill"
+              title={`V${app.pendingPublishRequest.versionNumber} 发布申请等待审批，点击查看`}
+              onClick={() => setModal('publish')}
+            >
+              待发 V{app.pendingPublishRequest.versionNumber} 审批中
+            </button>
+          ) : null}
           <span className="studio-dirty studio-dirty-visible" hidden={!unsaved}>
             未保存
           </span>
@@ -1478,7 +1521,27 @@ function Workbench({ id }: { id: string }) {
           ) : tab === 'service' && service ? (
             <ServiceRuntimePane app={app} focusSub={serviceEnvTick ? 'env' : undefined} focusTick={serviceEnvTick} />
           ) : tab === 'cloud' && !service && !skill && !script ? (
-            <CloudPane appId={app.id} />
+            <CloudPane
+              appId={app.id}
+              initialSection={cloudTarget.section}
+              initialDbTab={cloudTarget.dbTab}
+              aiBusy={busyHere}
+              onAiConfigureRbac={(goal) => {
+                if (busyHere) return toast('当前已有 AI 任务正在执行，请稍后再试。');
+                const promptText = goal
+                  ? `请帮我自动配置本应用的菜单权限、角色组和数据表行级数据权限（不破坏已有功能和业务数据）。\n业务分工要求：${goal}\n请自动在 cloud/policies.json 中声明 menus、roles 以及各数据表的 allowMenus / allowRoles / preset / ownerField，并在前端导航菜单与操作按钮接入 window.zhiye.auth.hasMenu / hasRole 控制。`
+                  : '请自动分析当前应用的所有页面导航模块和数据表，为本应用自动配置合理的菜单权限、角色组和数据表行级隔离规则：在 cloud/policies.json 中自动声明 menus、roles 和各表的 allowMenus / preset / ownerField，并在页面导航与操作入口接入 window.zhiye.auth.hasMenu 鉴权，保持现有全部业务功能与已有数据不受影响。';
+                void (async () => {
+                  try {
+                    const res = await api.sendMessage(app.id, { content: promptText });
+                    onTaskStarted(res.task);
+                    toast('已交由 Pallas AI 自动梳理并配置菜单、角色与数据权限。');
+                  } catch (err) {
+                    toast(errorMessage(err), 'error');
+                  }
+                })();
+              }}
+            />
           ) : null}
           {liveDockOpen && ready ? <LiveWorkspaceDock appId={app.id} onClose={() => setLiveDockOpen(false)} /> : null}
         </section>
@@ -1531,6 +1594,7 @@ function Workbench({ id }: { id: string }) {
           appName={app.name}
           versions={versions}
           loading={versionsQ.isLoading}
+          hasPublished={Boolean(app.publishedVersionId)}
           onClose={() => setModal(null)}
           onPreview={(v) => {
             setPreviewVersionId(v.isCurrent ? null : v.id);
@@ -1538,6 +1602,18 @@ function Workbench({ id }: { id: string }) {
             setModal(null);
           }}
           onRestore={(v) => void openRestore(v)}
+          onRollbackLive={(v) => {
+            setModal(null);
+            setRollbackTarget(v);
+          }}
+          onOpenDataSnapshots={
+            cloudOn && !service && !skill && !script
+              ? () => {
+                  setCloudTarget((prev) => ({ section: 'db', dbTab: 'snapshots', tick: prev.tick + 1 }));
+                  setTab('cloud');
+                }
+              : undefined
+          }
         />
       ) : null}
       {restoreTarget ? (
@@ -1547,6 +1623,14 @@ function Workbench({ id }: { id: string }) {
           version={restoreTarget}
           onClose={() => setRestoreTarget(null)}
           onDone={() => setPreviewVersionId(null)}
+        />
+      ) : null}
+      {rollbackTarget ? (
+        <LiveRollbackModal
+          appId={app.id}
+          appName={app.name}
+          version={rollbackTarget}
+          onClose={() => setRollbackTarget(null)}
         />
       ) : null}
       {modal === 'skillhub' ? (

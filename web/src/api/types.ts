@@ -63,6 +63,174 @@ export interface Task extends TaskRef {
   finishedAt: string | null;
 }
 
+export interface LatestTaskBrief {
+  id: string;
+  type: TaskType;
+  status: TaskStatus;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  resultVersionId?: string | null;
+  discarded?: boolean;
+  createdAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface ReleaseChangeItem {
+  category: string;
+  label: string;
+  before: string;
+  after: string;
+  affectsRelease?: boolean;
+}
+
+export interface ReleaseDataImpact {
+  totalExistingRows: number;
+  tables: { table: string; rowCount: number }[];
+  impactLevel: string;
+  summary: string;
+  preservesExistingRows: boolean;
+}
+
+export interface ReleaseDiff {
+  isUpgrade: boolean;
+  fromVersionNumber?: number | null;
+  toVersionNumber?: number | null;
+  accessChanges: ReleaseChangeItem[];
+  permissionChanges: ReleaseChangeItem[];
+  schemaChanges: ReleaseChangeItem[];
+  dataImpact: ReleaseDataImpact;
+}
+
+export interface ReleaseVerifySummary {
+  status: 'passed' | 'warning' | 'unknown' | string;
+  passedCount?: number;
+  totalCount?: number;
+  summary: string;
+  taskId?: string | null;
+  taskType?: string | null;
+  taskStatus?: string | null;
+  finishedAt?: string | null;
+  checks: { name: string; ok: boolean; message?: string }[];
+}
+
+export interface LegacyReconcileItem {
+  code: string;
+  severity: 'critical' | 'warning' | 'isolated' | string;
+  title: string;
+  detail: string;
+  baseline?: Record<string, unknown>;
+}
+
+export interface AutoBackupOutcome {
+  status: 'succeeded' | 'skipped_oversize' | 'failed' | 'not_applicable' | string;
+  snapshotId?: string | null;
+  snapshotLabel?: string | null;
+  totalRows?: number | null;
+  reason?: string | null;
+  nextAction?: string | null;
+}
+
+export interface LegacyReconcileDiff {
+  category: string;
+  label: string;
+  effectivePublished: string;
+  currentDraft: string;
+}
+
+export interface LegacyReconcileAudit {
+  appId: string;
+  reconciledAt: string;
+  publishedVersionId: string;
+  publishedVersionNumber?: number | null;
+  draftVersionId?: string | null;
+  draftVersionNumber?: number | null;
+  sameCodeVersionAccessChanged?: boolean;
+  reconstructedFromGit: boolean;
+  effectivePublished?: {
+    level: string;
+    members: string[];
+    admins: string[];
+    roles?: Record<string, string[]>;
+    memberGrants?: Record<string, { menus: string[]; roles: string[] }>;
+    basisSource?: string;
+  } | null;
+  verifiedBasis?: LegacyReconcileItem[];
+  isolatedDraftDiffs: LegacyReconcileItem[];
+  pendingDiffs?: LegacyReconcileDiff[];
+  manualReviewItems: LegacyReconcileItem[];
+  requiresManualReview: boolean;
+}
+
+export interface LiveRuntimeHealth {
+  /** healthy=可用, sleeping=休眠中, unhealthy=异常, unknown=仅有发布记录/无真实运行探测 */
+  status: 'healthy' | 'sleeping' | 'unhealthy' | 'unknown';
+  source: 'service_runtime' | 'publish_record' | string;
+  message?: string | null;
+}
+
+export interface ReleaseManifest {
+  versionId: string;
+  versionNumber: number;
+  versionTitle?: string | null;
+  gitCommit?: string | null;
+  previousPublishedVersionId?: string | null;
+  previousPublishedVersionNumber?: number | null;
+  isUpgrade: boolean;
+  access?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig };
+  declaredMenus?: AppMenuDef[];
+  declaredRoles?: AppRoleDef[];
+  tableSchemas?: Record<string, Record<string, string>>;
+  tablePolicies?: Record<string, unknown>;
+  rowCounts?: Record<string, number>;
+  diffVsLive?: ReleaseDiff;
+  verifySummary?: ReleaseVerifySummary;
+  configFingerprint?: string;
+  legacyReconcileAudit?: LegacyReconcileAudit | null;
+}
+
+export interface PublishConfigDrift {
+  hasDrift: boolean;
+  submittedFingerprint?: string | null;
+  currentFingerprint?: string | null;
+  changes: ReleaseChangeItem[];
+  newerDraftVersion?: { id: string; number: number; title?: string } | null;
+  currentDraftAccess?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig } | null;
+  currentDraftMemberDetails?: PublishAccessMember[];
+  currentDraftAdminDetails?: PublishAccessMember[];
+}
+
+export interface LiveRollbackPreview {
+  appId: string;
+  currentPublishedVersion: VersionRef;
+  targetVersion: VersionRef;
+  wasPublished: boolean;
+  hasReleaseSnapshot: boolean;
+  canRollbackDirect: boolean;
+  blockedReason?: string | null;
+  restoredAccess?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig };
+  currentPublishedAccess?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig };
+  diff?: ReleaseDiff;
+  totalExistingRows: number;
+  rowCounts?: Record<string, number>;
+  whatWillRestore: string;
+  dataHandling: string;
+  estimatedBackupStatus?: 'will_backup' | 'may_skip_oversize' | 'not_applicable' | string;
+  estimatedBackupMessage?: string;
+}
+
+export interface CloudDataSnapshotItem {
+  id: string;
+  appId: string;
+  versionId?: string | null;
+  versionNumber?: number | null;
+  triggerKind: 'manual' | 'pre_publish' | 'pre_rollback' | 'pre_restore' | string;
+  label: string;
+  tableCounts: Record<string, number>;
+  totalRows: number;
+  createdBy?: string | null;
+  createdAt: string;
+}
+
 export interface AppSummary {
   id: string;
   name: string;
@@ -76,6 +244,10 @@ export interface AppSummary {
   updatedAt: string;
   currentVersion: VersionRef | null;
   publishedVersionId: string | null;
+  /** 当前线上正在运行的已发布版本 */
+  publishedVersion?: VersionRef | null;
+  /** 草稿版本与线上版本不一致（有未发布改动） */
+  hasUnpublishedChanges?: boolean;
   previewUrl: string | null;
   siteUrl: string | null;
   hasDraft: boolean;
@@ -87,6 +259,8 @@ export interface AppSummary {
   /** 项目形态：template=生成的 Web 项目；static/vite=导入项目；service=单体后端/全栈托管；skill=技能包（只有文件，不能预览和发布） */
   projectKind?: 'template' | 'vue' | 'static' | 'vite' | 'service' | 'script' | 'skill';
   activeTask: TaskRef | null;
+  /** 最近一次任务摘要（用于桌面卡片同时展示「线上 V3 可用」「草稿 V4 修改失败」） */
+  latestTask?: LatestTaskBrief | null;
   /** SkillHub 发布状态（仅技能包） */
   skillhub?: { enabled: boolean; lastPublishedAt: string | null; url: string | null } | null;
   /** 单体后端应用运行状态摘要（仅 projectKind === 'service'） */
@@ -106,6 +280,8 @@ export interface AppSummary {
     lastStartedAt?: string | null;
     lastAccessAt?: string | null;
   } | null;
+  /** 线上真实运行健康状态（与 publishedVersionId 发布记录分离：仅真实探测/托管运行时返回 healthy/sleeping/unhealthy） */
+  liveHealth?: LiveRuntimeHealth | null;
   /** 当前待审核的发布申请摘要 */
   pendingPublishRequest?: PublishRequestBrief | null;
   /** 最近一次发布审核申请摘要 */
@@ -158,6 +334,12 @@ export interface PublishRequestItem extends PublishRegistrationForm {
   accessAuthor?: { loginName: string; realName?: string | null } | null;
   accessRbac?: AppRbacConfig | null;
   accessDeclaredMenus?: AppMenuDef[] | null;
+  submittedSnapshot?: ReleaseManifest | null;
+  effectiveSnapshot?: ReleaseManifest | null;
+  diffVsLive?: ReleaseDiff | null;
+  verifySummary?: ReleaseVerifySummary | null;
+  configDrift?: PublishConfigDrift | null;
+  configFingerprint?: string | null;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   submitterId?: string | null;
   submitterName?: string | null;
@@ -175,6 +357,7 @@ export interface PublishRequestListResponse {
   latestRequest: PublishRequestItem | null;
   history: PublishRequestItem[];
   defaults: PublishRegistrationForm & { suggestedTechAndData?: string };
+  releasePreview?: ReleaseManifest | null;
 }
 
 export interface AdminPublishRequestItem extends PublishRequestItem {
@@ -417,6 +600,8 @@ export interface Version {
   note: string | null;
   isCurrent: boolean;
   isPublished: boolean;
+  /** 该版本是否曾正式发布上线过（用于区分可直接「将线上切回此版」的历史版本） */
+  wasPublished?: boolean;
   restoredFromNumber: number | null;
   previewUrl: string | null;
 }

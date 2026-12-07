@@ -77,9 +77,22 @@ public class AskService {
             + "到时(?:候)?(?:再|基于|按|照|根据)|"
             + "(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|"
             + "先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))");
-    /** 用户已明确要求现在开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除「别直接生成/先不开始/再开始/才开始」等否定与延迟表达 */
+    /** 咨询/疑问句式（如「设备报修流程应该从哪里开始梳理？」）：未搭配明确开工动词时绝不误判为立即开工 */
+    static final java.util.regex.Pattern ADVISORY_QUESTION = java.util.regex.Pattern.compile(
+            "(从哪(?:里|儿)?开始|怎么开始|如何开始|应该[^\\n。！!]*开始|从何开始|开始梳理|开始学习|开始准备|先梳理|？$|\\?$)");
+    /** 明确构建动作动词（排除否定/延迟/疑问修饰词） */
+    static final java.util.regex.Pattern EXPLICIT_BUILD_ACTION = java.util.regex.Pattern.compile(
+            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!怎么)(?<!如何)(?<!从何)"
+            + "(开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始做|直接生成|直接做|动手做|动手写|立刻生成|立即执行|材料齐了[^\\n。！!]{0,12}开始)");
+    /** 用户已明确要求现在开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除咨询问句与「别直接生成/先不开始/再开始/才开始」等否定与延迟表达 */
     private static final java.util.regex.Pattern START_REQUEST = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(开始|动手|直接做|直接生成|生成吧|写吧|按你的|按默认|就按这个)");
+            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!怎么)(?<!如何)(?<!从何)"
+            + "(开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\\n。！!]{0,12}开始)");
+    /** 询问中断/失败原因的只读问题（绝不能意外触发继续或放弃任务） */
+    private static final java.util.regex.Pattern RESUME_EXPLICIT = java.util.regex.Pattern.compile(
+            "^(?:继续|接着做|继续做|恢复)(?:这个|那个|刚才的?|上个|上一轮|当前)?(?:任务|修改|生成)?(?:吧)?(?:[，,。.:：\\s]+[\\s\\S]+)?$");
+    private static final java.util.regex.Pattern STOP_REASON_QUERY = java.util.regex.Pattern.compile(
+            "(刚才为什么停|为什么停|为啥停|怎么停了|为何停|为何中断|为什么中断|怎么中断|为什么失败|为啥失败|怎么失败|报错原因|失败原因|中断原因|停止原因|停在哪里|停在哪了|停在哪一步|卡在哪里|卡在哪了|怎么暂停|为什么暂停|为何暂停)");
     /** 允许调用工具的轮次里暂存符合「调用前过渡废话」模式的短文本，若随后发起 tool_calls 则静默吞掉，零闪烁且不拖慢正常回复首字 */
     private static final int TOOL_PRELUDE_HOLD_CHARS = 180;
     private static final java.util.regex.Pattern TOOL_PRELUDE_START = java.util.regex.Pattern.compile(
@@ -95,17 +108,33 @@ public class AskService {
         return t.length() < TOOL_PRELUDE_HOLD_CHARS && TOOL_PRELUDE_START.matcher(t).find();
     }
 
-    static boolean isDeferredBuildRequest(String content) {
+    public static boolean isDeferredBuildRequest(String content) {
         if (content == null || content.isBlank()) return false;
         String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content);
         return DEFER_BUILD_REQUEST.matcher(clean).find();
     }
 
-    static boolean shouldForceStartBuild(String content) {
+    public static boolean isAdvisoryQuestion(String content) {
+        if (content == null || content.isBlank()) return false;
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        if (clean.isEmpty()) return false;
+        return ADVISORY_QUESTION.matcher(clean).find() && !EXPLICIT_BUILD_ACTION.matcher(clean).find();
+    }
+
+    public static boolean shouldForceStartBuild(String content) {
         if (content == null || content.isBlank()) return false;
         if (isDeferredBuildRequest(content)) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content);
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        if (clean.isEmpty()) return false;
+        if (ADVISORY_QUESTION.matcher(clean).find() && !EXPLICIT_BUILD_ACTION.matcher(clean).find()) return false;
         return START_REQUEST.matcher(clean).find();
+    }
+
+    public static boolean isStopReasonQuery(String content) {
+        if (content == null || content.isBlank()) return false;
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        if (clean.isEmpty() || RESUME_EXPLICIT.matcher(clean).matches()) return false;
+        return STOP_REASON_QUERY.matcher(clean).find();
     }
 
     /** 一次回答：正文 + 模型的思考过程（可能为空） */
@@ -336,6 +365,12 @@ public class AskService {
 
     private byte[] body(com.tcl.csot.zhiye.service.llm.LlmRoute route, String ws, String content, List<String> skillAppIds, String appId,
                         java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext) {
+        return body(route, ws, content, skillAppIds, appId, history, type, assets, sourceContext, false);
+    }
+
+    private byte[] body(com.tcl.csot.zhiye.service.llm.LlmRoute route, String ws, String content, List<String> skillAppIds, String appId,
+                        java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext,
+                        boolean waitingForMaterials) {
         String c = validate(content);
         boolean conversation = appId == null || appId.isBlank();
         ObjectNode body = Json.obj();
@@ -344,7 +379,7 @@ public class AskService {
         body.put("max_tokens", conversation ? CONVERSATION_MAX_TOKENS : MAX_TOKENS);
         body.put("reasoning_effort", conversation ? "medium" : "low");
         body.putObject("stream_options").put("include_usage", true);
-        body.set("messages", baseMessages(ws, c, skillAppIds, appId, history, type, assets, sourceContext));
+        body.set("messages", baseMessages(ws, c, skillAppIds, appId, history, type, assets, sourceContext, waitingForMaterials));
         return Json.write(body).getBytes(StandardCharsets.UTF_8);
     }
 
@@ -490,6 +525,12 @@ public class AskService {
     /** system（产品知识 + 技能/应用上下文）+ 归一化多轮历史 + 本轮问题 */
     private ArrayNode baseMessages(String ws, String content, List<String> skillAppIds, String appId,
                                    java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext) {
+        return baseMessages(ws, content, skillAppIds, appId, history, type, assets, sourceContext, false);
+    }
+
+    private ArrayNode baseMessages(String ws, String content, List<String> skillAppIds, String appId,
+                                   java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets, String sourceContext,
+                                   boolean waitingForMaterials) {
         boolean conversation = appId == null || appId.isBlank();
         boolean enablePersonalFeishu = feishuUserDocs != null
                 && feishuUserDocs.isAuthorized(ws)
@@ -541,11 +582,13 @@ public class AskService {
         }
         for (JsonNode h : norm) msgs.add(h);
         String buildHint = "";
-        if (conversation && isDeferredBuildRequest(content)) {
-            buildHint = "\n\n【系统提醒：用户明确表示暂不立即构建，仍在分步提供材料（如先给需求文档、后续再发页面/素材后再开始）。"
-                    + "本轮严禁输出 [[build...]]，绝不要创建应用或提前搭框架；只需简洁确认已理解当前内容与关键约束，等待用户下一步材料或指令即可。】";
+        if (conversation && (waitingForMaterials || isDeferredBuildRequest(content))) {
+            buildHint = "\n\n【系统提醒：当前会话处于「等待补充材料（waiting_materials）」状态，用户明确暂不立即构建，仍在分步提供材料（如补充字段、上传旧表/附件或咨询问题）。"
+                    + "本轮严禁输出 [[build...]]，绝不要创建应用或提前搭框架；只需简洁确认已记下当前内容或回答问题，并提示材料齐备后说「材料齐了，开始做」再启动生成。】";
+        } else if (conversation && isAdvisoryQuestion(content)) {
+            buildHint = "\n\n【系统提醒：用户当前在咨询流程或方法建议，并未要求立即创建应用。请直接回答问题，不要输出 [[build...]]。】";
         } else if (conversation && shouldForceStartBuild(content)) {
-            String hintType = explicitBackend ? com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE : (com.tcl.csot.zhiye.service.app.Catalog.TYPES.contains(type) ? type : "类型");
+            String hintType = explicitBackend ? com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE : (type != null && com.tcl.csot.zhiye.service.app.Catalog.TYPES.contains(type) ? type : "类型");
             buildHint = "\n\n【系统提醒：用户已明确要求现在开始。本轮回答第一行必须输出 [[build:" + hintType
                     + "]] 且前面不能有任何文字；只写「系统已经开始构建 / 正在写」而不输出标记，系统不会创建任何文件或任务。】";
         }
@@ -722,6 +765,16 @@ public class AskService {
                        String userMessageId, String conversationId,
                        java.util.function.BooleanSupplier isCancelled,
                        java.util.function.Consumer<Reply> done, Sink sink) {
+        answer(ws, content, skillAppIds, appId, history, type, assets, assetIds, sourceContext, modelRef, billingType,
+                userMessageId, conversationId, false, isCancelled, done, sink);
+    }
+
+    public void answer(String ws, String content, List<String> skillAppIds, String appId,
+                       java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets,
+                       List<String> assetIds, String sourceContext, String modelRef, String billingType,
+                       String userMessageId, String conversationId, boolean waitingForMaterials,
+                       java.util.function.BooleanSupplier isCancelled,
+                       java.util.function.Consumer<Reply> done, Sink sink) {
         java.util.function.BooleanSupplier cancelled = isCancelled != null ? isCancelled : () -> false;
         boolean hasApp = appId != null && !appId.isBlank();
         String usageAppId = hasApp ? appId : null;
@@ -773,11 +826,11 @@ public class AskService {
         boolean hasSkillTool = builtins || !effectiveSkillIds.isEmpty();
         boolean hasQuestionTool = true;
         if (!hasApp && !hasSkillTool && !hasQuestionTool && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
-            run(route, ws, usageAppId, conversationId, usageStage, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext), done, sink);
+            run(route, ws, usageAppId, conversationId, usageStage, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext, waitingForMaterials), done, sink);
             return;
         }
         String c = validate(content);
-        ArrayNode msgs = baseMessages(ws, c, effectiveSkillIds, appId, history, type, assets, sourceContext);
+        ArrayNode msgs = baseMessages(ws, c, effectiveSkillIds, appId, history, type, assets, sourceContext, waitingForMaterials);
         StringBuilder thinking = new StringBuilder();
         String commit = hasApp ? currentCommit(appId) : null;
         StringBuilder answer = new StringBuilder();
@@ -1047,6 +1100,10 @@ public class AskService {
                             emit(sink, "done", Json.obj());
                             return;
                         } else if ("resume_stopped_task".equals(fnName)) {
+                            if (isStopReasonQuery(c)) {
+                                handledResults.put(i, "用户只是询问刚才为什么停止/失败，并未要求继续任务。请直接基于真实状态、错误码、错误信息、阶段与进度如实解释原因，不要恢复或放弃任务。");
+                                continue;
+                            }
                             if (taskService == null || appViews == null) {
                                 handledResults.put(i, "当前环境暂不支持恢复任务操作。");
                                 continue;
@@ -1349,7 +1406,7 @@ public class AskService {
     }
 
     /** 应用概况 + 当前版本的文件清单（大文件截断），让模型能回答「这个应用是怎么做的」并自主调度所有工作台动作 */
-    String appContext(String ws, String appId) {
+    public String appContext(String ws, String appId) {
         if (appId == null || appId.isBlank()) return "";
         var app = apps.findById(appId).filter(a -> a.workspaceId().equals(ws) && a.deletedAt() == null).orElse(null);
         if (app == null) return "";
@@ -1383,10 +1440,33 @@ public class AskService {
         var stopped = latestStoppedTask(app.id());
         if (stopped != null) {
             String prevReq = stopped.input() == null ? "" : cap(stopped.input().path("content").asText("").replaceAll("\\s+", " "), 120);
+            String phaseLbl = stopped.phaseLabel() == null || stopped.phaseLabel().isBlank() ? "未知阶段" : stopped.phaseLabel();
+            String errCode = stopped.errorCode() == null || stopped.errorCode().isBlank() ? "无" : stopped.errorCode();
+            String errMsg = stopped.errorMessage() == null || stopped.errorMessage().isBlank() ? "无" : cap(stopped.errorMessage().replaceAll("\\s+", " "), 240);
             out.append("\n【待处理中断任务】taskId=").append(stopped.id())
-                    .append("（状态：").append("CANCELLED".equals(stopped.status()) ? "已停止且保留进度" : "上次失败可重试")
+                    .append("（status=").append(stopped.status())
+                    .append("，说明：").append("CANCELLED".equals(stopped.status()) ? "已停止且保留进度" : "上次失败可重试")
+                    .append("，phaseLabel=").append(phaseLbl)
+                    .append("，progress=").append(stopped.progress()).append("%")
+                    .append("，errorCode=").append(errCode)
+                    .append("，errorMessage=").append(errMsg)
                     .append(prevReq.isEmpty() ? "" : "，上次要求：" + prevReq)
-                    .append("）。若用户说继续/接着做**必须调用** resume_stopped_task；若说放弃/算了/不要做了**必须调用** discard_stopped_task（否则界面上的停止卡片不会关闭！）；若提了全新具体改动则直接调用 start_modify。");
+                    .append("）。若用户只是询问刚才为什么停了/失败原因/停在哪里，请直接基于上述真实状态、错误码、错误信息、阶段与进度如实解释，**严禁**调用 resume_stopped_task、discard_stopped_task 或 start_modify（保留检查点不变）；仅在用户明确说继续/接着做时调用 resume_stopped_task；说放弃/算了/不要做了时调用 discard_stopped_task；提了全新具体改动时调用 start_modify。");
+        } else if (taskRepo != null) {
+            var latest = taskRepo.latestForApp(app.id()).orElse(null);
+            if (latest != null && ("CANCELLED".equals(latest.status()) || "FAILED".equals(latest.status()))
+                    && (latest.result() == null || !latest.result().path("discarded").asBoolean(false))) {
+                String phaseLbl = latest.phaseLabel() == null || latest.phaseLabel().isBlank() ? "未知阶段" : latest.phaseLabel();
+                String errCode = latest.errorCode() == null || latest.errorCode().isBlank() ? "无" : latest.errorCode();
+                String errMsg = latest.errorMessage() == null || latest.errorMessage().isBlank() ? "无" : cap(latest.errorMessage().replaceAll("\\s+", " "), 240);
+                out.append("\n【最近中断任务】taskId=").append(latest.id())
+                        .append("（status=").append(latest.status())
+                        .append("，phaseLabel=").append(phaseLbl)
+                        .append("，progress=").append(latest.progress()).append("%")
+                        .append("，errorCode=").append(errCode)
+                        .append("，errorMessage=").append(errMsg)
+                        .append("）。若用户询问刚才为什么停了/失败原因，请基于上述真实信息直接解释，不要擅自重启任务。");
+            }
         }
         if (dataSources != null) out.append(dataSources.summary(app.id()));
         if (cloud != null && cloud.enabled(app.id())) out.append("；已启用云服务（可用 cloud_data 工具看表结构和数据）");

@@ -394,7 +394,19 @@ export function FilesPane({
   );
 }
 
-export function CloudPane({ appId }: { appId: string }) {
+export function CloudPane({
+  appId,
+  initialSection,
+  initialDbTab,
+  onAiConfigureRbac,
+  aiBusy,
+}: {
+  appId: string;
+  initialSection?: 'db' | 'files' | 'functions' | 'access';
+  initialDbTab?: 'data' | 'policy' | 'snapshots';
+  onAiConfigureRbac?: (instruction: string) => void;
+  aiBusy?: boolean;
+}) {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ['cloud', appId], queryFn: () => api.cloudStatus(appId), enabled: !!appId });
   const [busy, setBusy] = useState(false);
@@ -503,6 +515,10 @@ export function CloudPane({ appId }: { appId: string }) {
         <CloudConsole
           appId={appId}
           disabling={busy}
+          initialSection={initialSection}
+          initialDbTab={initialDbTab}
+          onAiConfigureRbac={onAiConfigureRbac}
+          aiBusy={aiBusy}
           onEnableCloud={enableCloud}
           onEnableStorage={() => void enableStorage()}
           onDisableStorage={() => void disableStorage()}

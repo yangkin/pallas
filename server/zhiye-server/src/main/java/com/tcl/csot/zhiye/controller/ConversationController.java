@@ -102,10 +102,12 @@ public class ConversationController {
         long[] lastStopPollAt = { 0L };
         final String modelRef = body.path("model").asText("");
         final String billingType = body.path("billingType").asText("");
+        final boolean waitingMaterials = com.tcl.csot.zhiye.repository.ConversationRepository.WAIT_MATERIALS.equals(p.buildWaitState());
+        final StringBuilder markerHold = new StringBuilder();
         Threads.start("conv-ask", () -> {
             try {
                 ask.answer(ws, p.content(), p.skillAppIds(), null, p.history(), p.type(), p.assets(), java.util.List.of(), p.sourceContext(),
-                        modelRef, billingType, null, id,
+                        modelRef, billingType, null, id, waitingMaterials,
                         () -> run.stop().get(),
                         (reply) -> {
                             if (run.stop().get() || remoteStopped(id, startedAt)) {
@@ -113,7 +115,13 @@ public class ConversationController {
                                 return;
                             }
                             run.saved().set(true);
-                            conversations.saveAssistant(ws, id, reply.content(), reply.thinking());
+                            String contentToSave = waitingMaterials
+                                    ? ConversationService.stripAllBuildMarkers(reply.content())
+                                    : reply.content();
+                            if (waitingMaterials && contentToSave.isBlank() && reply.content() != null && !reply.content().isBlank()) {
+                                contentToSave = "已记录当前内容，等待你补充后续材料。准备好后请说「材料齐了，开始做」。";
+                            }
+                            conversations.saveAssistant(ws, id, contentToSave, reply.thinking());
                         },
                         (name, data) -> {
                             long now = System.currentTimeMillis();
@@ -122,14 +130,43 @@ public class ConversationController {
                                 if (remoteStopped(id, startedAt)) run.stop().set(true);
                             }
                             if (run.stop().get()) throw new java.io.IOException("用户停止了回答");
+                            Object outboundData = data;
                             String text = Json.M.valueToTree(data).path("text").asText("");
+                            if (waitingMaterials && "delta".equals(name)) {
+                                String combined = markerHold.toString() + text;
+                                markerHold.setLength(0);
+                                String cleaned = ConversationService.stripAllBuildMarkersInline(combined);
+                                int holdFrom = trailingPartialBuildMarkerIndex(cleaned);
+                                if (holdFrom >= 0) {
+                                    markerHold.append(cleaned, holdFrom, cleaned.length());
+                                    cleaned = cleaned.substring(0, holdFrom);
+                                }
+                                if (cleaned.isEmpty()) return;
+                                text = cleaned;
+                                outboundData = Json.obj().put("text", cleaned);
+                            } else if (waitingMaterials && "reset_delta".equals(name)) {
+                                markerHold.setLength(0);
+                            } else if (waitingMaterials && "done".equals(name) && !markerHold.isEmpty()) {
+                                String tail = ConversationService.stripAllBuildMarkersInline(markerHold.toString());
+                                markerHold.setLength(0);
+                                if (!tail.isEmpty()) {
+                                    try {
+                                        emitter.send(SseEmitter.event().name("delta").data(Json.write(Json.obj().put("text", tail)), MediaType.APPLICATION_JSON));
+                                        lastSendAt[0] = System.currentTimeMillis();
+                                        shown.append(tail);
+                                    } catch (java.io.IOException | IllegalStateException gone) {
+                                        run.stop().set(true);
+                                        throw gone;
+                                    }
+                                }
+                            }
                             try {
                                 if (now - lastSendAt[0] > 300) {
                                     // 长时间停顿后先发注释心跳触发内核 RST 检测，再发真实事件，避免断开后的末段内容落库
                                     emitter.send(SseEmitter.event().comment("hb"));
                                     try { Thread.sleep(5); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                                 }
-                                emitter.send(SseEmitter.event().name(name).data(Json.write(data), MediaType.APPLICATION_JSON));
+                                emitter.send(SseEmitter.event().name(name).data(Json.write(outboundData), MediaType.APPLICATION_JSON));
                                 lastSendAt[0] = System.currentTimeMillis();
                             } catch (java.io.IOException | IllegalStateException gone) {
                                 // 浏览器断开：点了停止（多实例时停止请求可能落在别的实例上）、关了页面或网络断了
@@ -142,7 +179,7 @@ public class ConversationController {
                             else if ("thinking".equals(name) && thought.length() < 20000) thought.append(text);
                         });
                 if (run.stop().get() && !run.saved().get() && !shown.toString().isBlank())
-                    conversations.saveAssistant(ws, id, ConversationService.stripBuildMarker(shown.toString()) + "\n\n（已停止回答）", thought.toString());
+                    conversations.saveAssistant(ws, id, ConversationService.stripAllBuildMarkers(shown.toString()) + "\n\n（已停止回答）", thought.toString());
                 emitter.complete();
             } catch (Exception e) {
                 emitter.completeWithError(e);
@@ -194,6 +231,20 @@ public class ConversationController {
                 b.has("assistantEnabled") ? b.path("assistantEnabled").asBoolean(false) : null,
                 text(b, "assistantPresetId"));
         return conversations.build(principal.workspaceId(), id, req, key);
+    }
+
+    private static final java.util.regex.Pattern PARTIAL_BUILD_MARKER_TAIL =
+            java.util.regex.Pattern.compile("\\[(?:\\[(?:b(?:u(?:i(?:l(?:d(?::[^\\]\\r\\n]*)?)?)?)?)?)?)?\\]?$");
+
+    /** 查找流式片段末尾尚未闭合的 `[[build...` 前缀起点；无则返回 -1。 */
+    private static int trailingPartialBuildMarkerIndex(String text) {
+        if (text == null || text.isEmpty()) return -1;
+        int start = Math.max(0, text.length() - 64);
+        int idx = text.lastIndexOf('[');
+        if (idx < start) return -1;
+        if (idx > 0 && text.charAt(idx - 1) == '[') idx--;
+        String tail = text.substring(idx);
+        return PARTIAL_BUILD_MARKER_TAIL.matcher(tail).matches() ? idx : -1;
     }
 
     private static String text(JsonNode b, String key) {

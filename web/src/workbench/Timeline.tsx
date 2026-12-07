@@ -36,12 +36,19 @@ function taskDuration(task: Task | null): string | null {
   return s ? `${m} 分 ${s} 秒` : `${m} 分`;
 }
 
+export interface SteerDeliveryInfo {
+  status: string;
+  label: string;
+}
+
 interface Props {
   stream: TaskStreamState;
   /** 任务已结束：隐藏思考过程，折叠步骤为一行汇总 */
   finished: boolean;
   /** 只要步骤汇总那一行（完成后的消息里用，文字由消息本身显示） */
   summaryOnly?: boolean;
+  /** 按补充内容索引的真实投递状态（applied_current_turn / pending_steer / queued_next_round） */
+  steerDeliveries?: Record<string, SteerDeliveryInfo>;
 }
 
 /** 写/改文件步骤的统计：创建几个、编辑几个、增删多少行 */
@@ -212,7 +219,7 @@ function LiveActivityBar({ stream, items }: { stream: TaskStreamState; items: Ti
 }
 
 /** 生成视图：文字、思考、步骤、阶段、检查按事件顺序交错。 */
-export function Timeline({ stream, finished, summaryOnly = false }: Props) {
+export function Timeline({ stream, finished, summaryOnly = false, steerDeliveries }: Props) {
   const tools = useMemo(() => new Map(stream.tools.map((t) => [t.id, t])), [stream.tools]);
   const items = stream.timeline.filter((x) => !(finished && x.kind === 'thinking'));
   const fileSteps = stream.tools.filter((t) => t.state === 'end' && (t.name === 'write' || t.name === 'edit' || t.name === 'multi_edit'));
@@ -263,7 +270,7 @@ export function Timeline({ stream, finished, summaryOnly = false }: Props) {
           </div>
         ) : null}
         {texts.map((x) => (
-          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} />
+          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} />
         ))}
       </div>
     );
@@ -275,7 +282,7 @@ export function Timeline({ stream, finished, summaryOnly = false }: Props) {
         x.kind === 'group' ? (
           <GroupRow key={x.key} ids={x.ids} tools={tools} taskId={stream.taskId} />
         ) : (
-          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} />
+          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} />
         ),
       )}
       <LiveActivityBar stream={stream} items={items} />
@@ -283,7 +290,27 @@ export function Timeline({ stream, finished, summaryOnly = false }: Props) {
   );
 }
 
-function TimelineRow({ item, tools, taskId }: { item: TimelineItem; tools: Map<string, ToolItem>; taskId: string | null }) {
+function steerPillStyle(status?: string) {
+  if (status === 'applied_current_turn') {
+    return { background: '#ecfdf3', color: '#027a48', border: '1px solid #abefc6' };
+  }
+  if (status === 'queued_next_round') {
+    return { background: '#eef4ff', color: '#1d4ed8', border: '1px solid #c7d7fe' };
+  }
+  return { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89' };
+}
+
+function TimelineRow({
+  item,
+  tools,
+  taskId,
+  steerDeliveries,
+}: {
+  item: TimelineItem;
+  tools: Map<string, ToolItem>;
+  taskId: string | null;
+  steerDeliveries?: Record<string, SteerDeliveryInfo>;
+}) {
   switch (item.kind) {
     case 'text':
       return item.text.trim() ? <Markdown className="tl-text markdown-lite" text={splitNext(item.text).body} /> : null;
@@ -322,13 +349,43 @@ function TimelineRow({ item, tools, taskId }: { item: TimelineItem; tools: Map<s
           {item.imageUrl ? <ShotImage src={item.imageUrl} caption="宽屏冒烟自查截图" compact /> : null}
         </div>
       );
-    case 'steer':
+    case 'steer': {
+      const meta = item as TimelineItem & { deliveryStatus?: string; deliveryLabel?: string };
+      const tracked = steerDeliveries?.[item.text];
+      const status = meta.deliveryStatus ?? tracked?.status;
+      const label =
+        meta.deliveryLabel ??
+        tracked?.label ??
+        (status === 'applied_current_turn'
+          ? '已用于本轮'
+          : status === 'queued_next_round'
+            ? '已安排到下一轮'
+            : status === 'pending_steer'
+              ? '等待本轮处理'
+              : '');
       return (
         <div className="tl-steer">
           <span className="steer-tag">补充要求</span>
+          {label ? (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                fontSize: 11,
+                fontWeight: 500,
+                padding: '1px 7px',
+                borderRadius: 999,
+                marginRight: 6,
+                ...steerPillStyle(status),
+              }}
+            >
+              {label}
+            </span>
+          ) : null}
           {item.text}
         </div>
       );
+    }
   }
 }
 

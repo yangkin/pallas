@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errorMessage } from '../api/client';
+import { api, errorMessage, type HandoverCategorySummary, type HandoverRecoveryAction, type HandoverReport } from '../api/client';
 import { qk } from '../api/queries';
 import type {
   AdminAppItem,
@@ -29,6 +29,100 @@ import { AdminFeishuConnectorPanel } from './AdminFeishuConnectorPanel';
 import { AdminPublishReviewPanel } from './AdminPublishReviewPanel';
 import { AdminDatabaseQuotaPanel } from './AdminDatabaseQuotaPanel';
 import { AdminAppTokenUsagePanel } from './AdminAppTokenUsagePanel';
+
+const HANDOVER_CATEGORY_ORDER: Array<HandoverCategorySummary['key']> = [
+  'code',
+  'liveSite',
+  'cloudData',
+  'dataSources',
+  'feishuConnectors',
+  'scheduledTasks',
+];
+
+function handoverStatusMeta(status: string): { label: string; bg: string; color: string; border: string } {
+  switch (status) {
+    case 'ready_auto_transfer':
+      return { label: '自动划转', bg: 'rgba(16, 185, 129, 0.12)', color: '#047857', border: 'rgba(16, 185, 129, 0.3)' };
+    case 'transferred':
+      return { label: '已划转', bg: 'rgba(16, 185, 129, 0.14)', color: '#047857', border: 'rgba(16, 185, 129, 0.35)' };
+    case 'ready_preserved':
+      return { label: '无损保留', bg: 'rgba(59, 130, 246, 0.10)', color: '#1d4ed8', border: 'rgba(59, 130, 246, 0.28)' };
+    case 'preserved':
+      return { label: '已保留', bg: 'rgba(59, 130, 246, 0.12)', color: '#1d4ed8', border: 'rgba(59, 130, 246, 0.32)' };
+    case 'needs_reauth':
+    case 'will_unbind_needs_rebind':
+    case 'needs_recipient_reauth':
+      return { label: '需重授权', bg: 'rgba(245, 158, 11, 0.14)', color: '#b45309', border: 'rgba(245, 158, 11, 0.38)' };
+    case 'not_published':
+      return { label: '未发布', bg: 'rgba(148, 163, 184, 0.14)', color: '#475569', border: 'rgba(148, 163, 184, 0.3)' };
+    case 'not_enabled':
+      return { label: '未启用', bg: 'rgba(148, 163, 184, 0.14)', color: '#475569', border: 'rgba(148, 163, 184, 0.3)' };
+    case 'disabled':
+      return { label: '已停用', bg: 'rgba(148, 163, 184, 0.14)', color: '#475569', border: 'rgba(148, 163, 184, 0.3)' };
+    case 'none':
+      return { label: '无依赖', bg: 'rgba(148, 163, 184, 0.10)', color: '#64748b', border: 'rgba(148, 163, 184, 0.25)' };
+    default:
+      return { label: status, bg: 'rgba(148, 163, 184, 0.14)', color: '#475569', border: 'rgba(148, 163, 184, 0.3)' };
+  }
+}
+
+function HandoverRecoveryList({
+  actions,
+  onNavigate,
+}: {
+  actions: HandoverRecoveryAction[];
+  onNavigate: (path: string) => void;
+}) {
+  if (!actions.length) return null;
+  return (
+    <div
+      style={{
+        marginTop: 10,
+        padding: '10px 12px',
+        borderRadius: 10,
+        border: '1px solid rgba(245, 158, 11, 0.38)',
+        background: 'rgba(245, 158, 11, 0.08)',
+        display: 'grid',
+        gap: 8,
+      }}
+    >
+      <div style={{ fontSize: 12, fontWeight: 600, color: '#b45309' }}>
+        需接手人重新授权 / 恢复项（{actions.length}）
+      </div>
+      {actions.map((act, idx) => (
+        <div
+          key={`${act.category}-${idx}`}
+          style={{
+            fontSize: 12,
+            lineHeight: 1.5,
+            paddingTop: idx === 0 ? 0 : 8,
+            borderTop: idx === 0 ? 'none' : '1px dashed rgba(245, 158, 11, 0.3)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <strong>{act.label}</strong>
+            <button
+              type="button"
+              className="dash-link"
+              style={{ fontSize: 12, whiteSpace: 'nowrap' }}
+              onClick={() => onNavigate(act.recoveryPath)}
+            >
+              前往恢复 →
+            </button>
+          </div>
+          {act.affectedFeatures.length > 0 ? (
+            <div style={{ color: '#92400e', marginTop: 2 }}>
+              受影响功能：{act.affectedFeatures.join('、')}
+            </div>
+          ) : null}
+          <div className="muted-note" style={{ margin: '2px 0 0', fontSize: 11.5 }}>
+            {act.reason}（<code>{act.recoveryPath}</code>）
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export type GovTab = 'reviews' | 'handover' | 'sites' | 'feedback' | 'trash' | 'ops' | 'knowledge' | 'users';
 
@@ -230,6 +324,18 @@ export function AdminGovernancePanel({
   const [transferIncludeConv, setTransferIncludeConv] = useState(true);
   const [transferIncludeDs, setTransferIncludeDs] = useState(true);
   const [transferNote, setTransferNote] = useState('');
+  const [transferReport, setTransferReport] = useState<HandoverReport | null>(null);
+
+  const handoverPreviewQ = useQuery({
+    queryKey: ['admin-handover-preview', transferTarget?.id ?? '', transferToWs, transferIncludeDs],
+    queryFn: () =>
+      api.adminHandoverPreview(transferTarget!.id, {
+        target: transferToWs || undefined,
+        includeDataSources: transferIncludeDs,
+      }),
+    enabled: Boolean(transferTarget && !transferReport),
+    staleTime: 10_000,
+  });
 
   // 全平台应用台账 / 人员资产花名册视图与过滤
   const [ledgerView, setLedgerView] = useState<'owners' | 'apps'>('apps');
@@ -561,10 +667,16 @@ export function AdminGovernancePanel({
 
   const openTransferModal = (app: TransferAppTarget) => {
     setTransferTarget(app);
+    setTransferReport(null);
     setTransferToWs('');
     setTransferIncludeConv(true);
     setTransferIncludeDs(true);
     setTransferNote('');
+  };
+
+  const closeTransferModal = () => {
+    setTransferTarget(null);
+    setTransferReport(null);
   };
 
   const submitSingleTransfer = async () => {
@@ -590,8 +702,12 @@ export function AdminGovernancePanel({
         res.unboundDataSources && res.unboundDataSources.length > 0
           ? `（原空间共享私有源 ${res.unboundDataSources.join('、')} 已按安全隔离解绑）`
           : '';
-      toast(`已将应用「${transferTarget.name}」无损转移至 ${targetLabel}${unboundHint}`, 'ok');
-      setTransferTarget(null);
+      toast(`已将应用「${transferTarget.name}」转移至 ${targetLabel}${unboundHint}`, 'ok');
+      if (res.handoverReport) {
+        setTransferReport(res.handoverReport);
+      } else {
+        setTransferTarget(null);
+      }
     });
   };
 
@@ -2650,31 +2766,153 @@ export function AdminGovernancePanel({
       {/* 单应用归属转移右侧抽屉 */}
       <DetailDrawer
         open={Boolean(transferTarget)}
-        width={540}
-        title="转移应用归属"
+        width={600}
+        title={transferReport ? '应用交接完成报告' : '转移应用归属'}
         badge={transferTarget ? <code className="owner-cell-acct">{transferTarget.slug}</code> : null}
-        sub="域名、版本历史、云表数据与独占数据源将一并迁移"
-        onClose={() => setTransferTarget(null)}
-        footerHint="本次操作将记录到管理审计日志"
+        sub={
+          transferReport
+            ? `${transferReport.fromOwner} → ${transferReport.toOwner}`
+            : '转移前核对 6 类资产就绪度与需重新授权的私有凭证'
+        }
+        onClose={closeTransferModal}
+        footerHint={
+          transferReport
+            ? '系统交接通知已写入应用消息流，并记录到管理审计日志'
+            : '本次操作将记录到管理审计日志并向接手人写入交接通知'
+        }
         footer={
           transferTarget ? (
-            <>
-              <button type="button" className="subtle-button" onClick={() => setTransferTarget(null)}>
-                取消
+            transferReport ? (
+              <button type="button" className="primary-button" onClick={closeTransferModal}>
+                完成并关闭
               </button>
-              <button
-                type="button"
-                className="primary-button"
-                disabled={!transferToWs || busyKey === `transfer-${transferTarget.id}`}
-                onClick={() => void submitSingleTransfer()}
-              >
-                {busyKey === `transfer-${transferTarget.id}` ? '转移中…' : '确认转移归属'}
-              </button>
-            </>
+            ) : (
+              <>
+                <button type="button" className="subtle-button" onClick={closeTransferModal}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={
+                    !transferToWs ||
+                    busyKey === `transfer-${transferTarget.id}` ||
+                    Boolean(handoverPreviewQ.data && handoverPreviewQ.data.activeTaskCount > 0)
+                  }
+                  onClick={() => void submitSingleTransfer()}
+                >
+                  {busyKey === `transfer-${transferTarget.id}` ? '转移中…' : '确认转移归属'}
+                </button>
+              </>
+            )
           ) : null
         }
       >
-        {transferTarget ? (
+        {transferTarget && transferReport ? (
+          <div className="dash-modal-form">
+            <div
+              className="dash-modal-target xa-drawer-target-card"
+              style={{
+                borderColor: transferReport.requiresReauth
+                  ? 'rgba(245, 158, 11, 0.45)'
+                  : 'rgba(16, 185, 129, 0.45)',
+              }}
+            >
+              <div style={{ fontWeight: 600 }}>
+                {transferReport.requiresReauth
+                  ? '归属转移已完成，但有部分私有凭证需接手人重新授权'
+                  : '归属转移已完成，全部 6 类资产均已就绪'}
+              </div>
+              <div style={{ marginTop: 6, fontSize: 12.5 }}>
+                应用：<b>{transferReport.appName}</b>（<code>{transferReport.slug}</code>）
+              </div>
+              <div style={{ marginTop: 4, fontSize: 12.5 }}>
+                交接路径：<b>{transferReport.fromOwner}</b> → <b>{transferReport.toOwner}</b>
+              </div>
+              {transferReport.backupContacts.length > 0 ? (
+                <div style={{ marginTop: 4, fontSize: 12 }} className="muted-note">
+                  备份联系人：{transferReport.backupContacts.join('、')}
+                </div>
+              ) : null}
+            </div>
+
+            <div style={{ display: 'grid', gap: 6 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>6 类资产交接结果</div>
+              {HANDOVER_CATEGORY_ORDER.map((key) => {
+                const cat = transferReport.categories?.[key];
+                if (!cat) return null;
+                const badge = handoverStatusMeta(cat.postStatus ?? cat.status);
+                const preBadge = cat.preStatus ? handoverStatusMeta(cat.preStatus) : null;
+                return (
+                  <div
+                    key={key}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid var(--border, rgba(148, 163, 184, 0.28))',
+                      background: 'var(--bg-subtle, rgba(148, 163, 184, 0.06))',
+                      display: 'grid',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{cat.label}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                        {preBadge && cat.preStatus !== (cat.postStatus ?? cat.status) ? (
+                          <span className="muted-note" style={{ margin: 0 }}>{preBadge.label} →</span>
+                        ) : null}
+                        <span
+                          style={{
+                            padding: '1px 7px',
+                            borderRadius: 999,
+                            background: badge.bg,
+                            color: badge.color,
+                            border: `1px solid ${badge.border}`,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {badge.label}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="muted-note" style={{ margin: 0, fontSize: 12 }}>{cat.summary}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {transferReport.unboundDataSources.length > 0 ? (
+              <div style={{ fontSize: 12, color: '#92400e' }}>
+                已解绑原空间私有数据源：<code>{transferReport.unboundDataSources.join('、')}</code>
+              </div>
+            ) : null}
+            {transferReport.unlinkedConnectors.length > 0 ? (
+              <div style={{ fontSize: 12, color: '#92400e' }}>
+                已剥离 AI 助手私有飞书连接器：
+                {transferReport.unlinkedConnectors.map((c) => c.name).join('、')}
+              </div>
+            ) : null}
+            {transferReport.affectedTriggers.length > 0 ? (
+              <div style={{ fontSize: 12, color: '#92400e' }}>
+                待改绑/停用的自动化触发器：
+                {transferReport.affectedTriggers.map((t) => t.name).join('、')}
+              </div>
+            ) : null}
+
+            <HandoverRecoveryList
+              actions={transferReport.recoveryActions ?? []}
+              onNavigate={(path) => {
+                closeTransferModal();
+                navigate(path);
+              }}
+            />
+
+            <p className="muted-note" style={{ margin: '4px 0 0' }}>
+              已向该应用对话流写入交接系统通知；接手人可在接手后调用{' '}
+              <code>POST /api/apps/{transferReport.appId}/handover-verify</code> 执行实时生产就绪校验。
+            </p>
+          </div>
+        ) : transferTarget ? (
           <div className="dash-modal-form">
             <div className="dash-modal-target xa-drawer-target-card">
               <div>
@@ -2691,6 +2929,27 @@ export function AdminGovernancePanel({
                   );
                 })()}
               </div>
+              {handoverPreviewQ.data ? (
+                <div style={{ marginTop: 6, fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                  <span>
+                    当前版本：<b>{handoverPreviewQ.data.currentVersion ? `V${handoverPreviewQ.data.currentVersion.number}` : '无'}</b>
+                  </span>
+                  <span>
+                    线上版本：<b>{handoverPreviewQ.data.publishedVersion ? `V${handoverPreviewQ.data.publishedVersion.number}` : '未发布'}</b>
+                  </span>
+                  {handoverPreviewQ.data.hasUnpublishedDraft ? (
+                    <span style={{ color: '#b45309' }}>含未发布草稿</span>
+                  ) : null}
+                  {handoverPreviewQ.data.pendingPublishRequest ? (
+                    <span style={{ color: '#b45309' }}>
+                      有待审发布单（V{handoverPreviewQ.data.pendingPublishRequest.versionNumber}）
+                    </span>
+                  ) : null}
+                  {handoverPreviewQ.data.backupContacts.length > 0 ? (
+                    <span>备份联系人：{handoverPreviewQ.data.backupContacts.join('、')}</span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
             <label>
               <span>接收方（接手同事姓名 / 账号）</span>
@@ -2718,6 +2977,95 @@ export function AdminGovernancePanel({
               />
               <span>同步迁移该应用独占的私有数据源（若接收方已有同接口自动平滑改绑）</span>
             </label>
+
+            {/* 6 大类交接前就绪度检查清单 */}
+            <div style={{ display: 'grid', gap: 6, marginTop: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>交接前 6 类就绪度检查</span>
+                {handoverPreviewQ.isFetching ? (
+                  <span className="muted-note" style={{ margin: 0, fontSize: 11.5 }}>正在检查…</span>
+                ) : handoverPreviewQ.data ? (
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: handoverPreviewQ.data.requiresReauth ? '#b45309' : '#047857',
+                    }}
+                  >
+                    {handoverPreviewQ.data.requiresReauth
+                      ? `发现 ${handoverPreviewQ.data.recoveryActions.length} 项需重授权/处理`
+                      : '全部可直接交接'}
+                  </span>
+                ) : null}
+              </div>
+
+              {handoverPreviewQ.isError ? (
+                <div className="muted-note" style={{ margin: 0, color: '#b91c1c' }}>
+                  就绪度检查加载失败：{errorMessage(handoverPreviewQ.error)}
+                </div>
+              ) : handoverPreviewQ.data ? (
+                <>
+                  {handoverPreviewQ.data.activeTaskCount > 0 ? (
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(239, 68, 68, 0.4)',
+                        background: 'rgba(239, 68, 68, 0.08)',
+                        color: '#b91c1c',
+                        fontSize: 12,
+                      }}
+                    >
+                      当前仍有 {handoverPreviewQ.data.activeTaskCount} 个运行中或排队中的任务，请等待完成或先停止后再执行交接。
+                    </div>
+                  ) : null}
+                  {HANDOVER_CATEGORY_ORDER.map((key) => {
+                    const cat = handoverPreviewQ.data?.categories?.[key];
+                    if (!cat) return null;
+                    const badge = handoverStatusMeta(cat.status);
+                    return (
+                      <div
+                        key={key}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          border: '1px solid var(--border, rgba(148, 163, 184, 0.28))',
+                          background: 'var(--bg-subtle, rgba(148, 163, 184, 0.06))',
+                          display: 'grid',
+                          gap: 2,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600 }}>{cat.label}</span>
+                          <span
+                            style={{
+                              padding: '1px 7px',
+                              borderRadius: 999,
+                              background: badge.bg,
+                              color: badge.color,
+                              border: `1px solid ${badge.border}`,
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div className="muted-note" style={{ margin: 0, fontSize: 12 }}>{cat.summary}</div>
+                      </div>
+                    );
+                  })}
+                  <HandoverRecoveryList
+                    actions={handoverPreviewQ.data.recoveryActions ?? []}
+                    onNavigate={(path) => {
+                      closeTransferModal();
+                      navigate(path);
+                    }}
+                  />
+                </>
+              ) : null}
+            </div>
+
             <label>
               <span>交接备注（写入审计日志）</span>
               <input
@@ -2729,7 +3077,7 @@ export function AdminGovernancePanel({
               />
             </label>
             <p className="muted-note" style={{ margin: 0 }}>
-              转移后，该应用的线上域名、所有历史版本、云数据库表及绑定的独占私有数据源将完整保留，线上站点不会中断。
+              转移后，该应用的线上域名、所有历史版本、云数据库表及绑定的独占私有数据源将完整保留，线上站点不会中断；原空间共用私有源与私有飞书连接器将按安全边界隔离并提示接手人恢复路径。
             </p>
           </div>
         ) : null}

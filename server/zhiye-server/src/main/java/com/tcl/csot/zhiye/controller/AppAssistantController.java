@@ -66,7 +66,7 @@ public class AppAssistantController {
             }
             CloudPolicy.Who who = (CloudPolicy.Who) req.getAttribute(CloudDataController.ATTR_WHO);
             if (who == null && req.getAttribute(ATTR_USER) instanceof SsoUser u) {
-                who = access.who(siteApp, u);
+                who = access.whoPublished(siteApp, u);
             }
             return new Caller(siteApp, who == null ? CloudPolicy.Who.ANON : who, "site_assistant");
         }

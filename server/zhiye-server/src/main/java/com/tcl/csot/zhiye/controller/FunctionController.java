@@ -40,7 +40,7 @@ public class FunctionController {
             String vid = fns.versionFor(siteApp, true);
             CloudPolicy.Who who = (CloudPolicy.Who) req.getAttribute(CloudDataController.ATTR_WHO);
             fns.checkAccess(siteApp, vid, name, who);
-            var r = fns.call(siteApp, vid, name, args, who);
+            var r = fns.call(siteApp, vid, name, args, who, true);
             out.put("result", r.value());
             return out;
         }
@@ -50,7 +50,7 @@ public class FunctionController {
         String vid = fns.versionFor(appId, false);
         CloudPolicy.Who who = access.previewWho(appId, cloud.tokenRole(token));
         fns.checkAccess(appId, vid, name, who);
-        var r = fns.call(appId, vid, name, args, who);
+        var r = fns.call(appId, vid, name, args, who, false);
         out.put("result", r.value());
         out.put("logs", r.logs());
         return out;

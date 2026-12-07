@@ -19,9 +19,19 @@ import java.util.Optional;
 @Repository
 public class ConversationRepository {
     public static final String DEFAULT_TITLE = "新对话";
+    public static final String WAIT_IDLE = "idle";
+    public static final String WAIT_MATERIALS = "waiting_materials";
+    public static final String WAIT_READY = "ready_to_build";
+    public static final String WAIT_BUILDING = "building";
 
     public record ConversationRow(String id, String workspaceId, String title, Instant createdAt, Instant updatedAt,
-                                  String lastMessage, JsonNode sourceIds) {}
+                                  String lastMessage, JsonNode sourceIds,
+                                  String buildWaitState, String buildWaitReason, Instant buildWaitUpdatedAt) {
+        public ConversationRow(String id, String workspaceId, String title, Instant createdAt, Instant updatedAt,
+                               String lastMessage, JsonNode sourceIds) {
+            this(id, workspaceId, title, createdAt, updatedAt, lastMessage, sourceIds, WAIT_IDLE, null, null);
+        }
+    }
 
     public record MessageRow(String id, String conversationId, String role, String content, Instant createdAt, String thinking,
                              JsonNode assetIds, JsonNode skillAppIds) {
@@ -36,8 +46,12 @@ public class ConversationRepository {
     public ConversationRepository(JdbcClient jdbc) { this.jdbc = jdbc; }
 
     private static ConversationRow conversation(ResultSet rs, int rowNum) throws SQLException {
+        String waitState = rs.getString("build_wait_state");
         return new ConversationRow(rs.getString("id"), rs.getString("workspace_id"), rs.getString("title"),
-                Db.ts(rs, "created_at"), Db.ts(rs, "updated_at"), rs.getString("last_message"), Json.read(rs.getString("source_ids")));
+                Db.ts(rs, "created_at"), Db.ts(rs, "updated_at"), rs.getString("last_message"), Json.read(rs.getString("source_ids")),
+                waitState == null || waitState.isBlank() ? WAIT_IDLE : waitState,
+                rs.getString("build_wait_reason"),
+                Db.ts(rs, "build_wait_updated_at"));
     }
 
     private static MessageRow message(ResultSet rs, int rowNum) throws SQLException {
@@ -135,5 +149,19 @@ public class ConversationRepository {
 
     public void touch(String conversationId) {
         jdbc.sql("update conversation set updated_at = now() where id = ?").param(conversationId).update();
+    }
+
+    public void updateBuildWaitState(String conversationId, String state, String reason) {
+        String safeState = (state == null || state.isBlank()) ? WAIT_IDLE : state;
+        String safeReason = (reason == null || reason.isBlank()) ? null : reason;
+        jdbc.sql("update conversation set build_wait_state = ?, build_wait_reason = ?, build_wait_updated_at = now(), updated_at = now() where id = ?")
+                .params(safeState, safeReason, conversationId).update();
+    }
+
+    /** 原子将对话切入 building 状态，防止并发或重复点击创建多个应用。 */
+    public boolean claimBuilding(String ws, String conversationId) {
+        return jdbc.sql("update conversation set build_wait_state = 'building', build_wait_reason = null, build_wait_updated_at = now(), updated_at = now() " +
+                        "where id = ? and workspace_id = ? and deleted_at is null and build_wait_state <> 'building'")
+                .params(conversationId, ws).update() > 0;
     }
 }

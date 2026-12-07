@@ -150,13 +150,31 @@ public class TaskWorker {
 
     private volatile long lastLease = 0;
 
-    /** 其他实例收到的确认、补充：交给本实例里正在执行的任务；已经过时的（选过了、不在编写阶段）记一行日志 */
+    /** 其他实例收到的确认、补充：交给本实例里正在执行的任务；steer 注入成功发 steer_applied，已过时则发降级提示 */
     private void deliver(TaskRepository.Signal sig) {
         var p = sig.payload();
+        if ("steer".equals(sig.kind())) {
+            String text = p.path("text").asText("");
+            boolean ok = signals.steer(sig.taskId(), text);
+            Map<String, Object> ev = new java.util.LinkedHashMap<>();
+            ev.put("text", text);
+            if (ok) {
+                ev.put("deliveryStatus", TaskSignals.STEER_APPLIED_CURRENT_TURN);
+                ev.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_APPLIED_CURRENT_TURN));
+                events.emit(sig.taskId(), "steer_applied", ev);
+            } else {
+                log.info("任务 {} 的 steer 信号已过时，未能在当前轮注入", sig.taskId());
+                ev.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
+                ev.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
+                ev.put("expired", true);
+                ev.put("note", "任务已离开编写阶段，该补充要求未能在当前轮生效，请安排到下一轮。");
+                events.emit(sig.taskId(), "steer", ev);
+            }
+            return;
+        }
         boolean ok = switch (sig.kind()) {
             case "confirm" -> signals.confirm(sig.taskId(), p.path("confirmId").asText(), p.path("accept").asBoolean(false),
                     p.hasNonNull("text") ? p.get("text").asText() : null);
-            case "steer" -> signals.steer(sig.taskId(), p.path("text").asText());
             default -> false;
         };
         if (!ok) log.info("任务 {} 的{}信号已过时，忽略", sig.taskId(), sig.kind());

@@ -28,12 +28,12 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/apps/{appId}")
 public class CloudConsoleController {
-    /** 值和列类型对不上、非空约束等：返回 400 和中文说明，应用可以直接提示用户 */
+    /** 值和列类型对不上、非空约束、并发恢复锁冲突等：返回明确状态码与中文说明 */
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
     public ResponseEntity<Map<String, Object>> badData(org.springframework.dao.DataAccessException e) {
         ApiException bad = CloudService.badValue(e);
         if (bad == null) throw e;
-        return ResponseEntity.badRequest().body(Map.of("code", bad.code(), "message", bad.getMessage()));
+        return ResponseEntity.status(bad.status()).body(Map.of("code", bad.code(), "message", bad.getMessage()));
     }
 
     private final CloudService cloud;
@@ -45,6 +45,10 @@ public class CloudConsoleController {
     private FunctionService fns;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.DatabaseQuotaService dbQuota;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.CloudDataSnapshotService dataSnapshots;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.auth.AuthService authService;
 
     public CloudConsoleController(CloudService cloud, AppStorageService storage, AccessService access, AppRepository apps, CurrentPrincipal principal) {
         this.cloud = cloud;
@@ -65,7 +69,7 @@ public class CloudConsoleController {
     private CloudPolicy.Who admin(String appId) { return access.previewWho(appId, "admin").asConsoleAdmin(); }
 
     // ---------- 访问设置 ----------
-    public record AccessBody(String level, List<String> members, List<String> admins, AccessService.RbacConfig rbac) {}
+    public record AccessBody(String level, List<String> members, List<String> admins, AccessService.RbacConfig rbac, Boolean applyToLive) {}
 
     @GetMapping({"/access", "/cloud/console/access"})
     public Map<String, Object> getAccess(@PathVariable String appId) { return access.view(app(appId)); }
@@ -73,8 +77,34 @@ public class CloudConsoleController {
     @PutMapping({"/access", "/cloud/console/access"})
     public Map<String, Object> putAccess(@PathVariable String appId, @RequestBody AccessBody body) {
         AppRow a = app(appId);
-        access.update(a, body.level(), body.members(), body.admins(), body.rbac());
+        access.update(a, body.level(), body.members(), body.admins(), body.rbac(), body.applyToLive());
         return access.view(a);
+    }
+
+    // ---------- 业务数据快照（「恢复业务数据」，独立于代码版本与线上切回） ----------
+    @GetMapping("/cloud/console/snapshots")
+    public Map<String, Object> listDataSnapshots(@PathVariable String appId) {
+        app(appId);
+        return Map.of("items", dataSnapshots == null ? List.of() : dataSnapshots.list(principal.workspaceId(), appId));
+    }
+
+    @PostMapping("/cloud/console/snapshots")
+    public Map<String, Object> createDataSnapshot(@PathVariable String appId,
+                                                  @RequestBody(required = false) JsonNode body,
+                                                  jakarta.servlet.http.HttpServletRequest req) {
+        String label = body == null ? null : body.path("label").asText(null);
+        String actor = authService == null ? null : authService.currentUser(req).map(u -> u.loginName()).orElse(null);
+        if (dataSnapshots == null) throw ApiException.conflict("SNAPSHOT_UNAVAILABLE", "数据快照服务未启用");
+        return dataSnapshots.createManual(principal.workspaceId(), appId, label, actor);
+    }
+
+    @PostMapping("/cloud/console/snapshots/{snapId}/restore")
+    public Map<String, Object> restoreDataSnapshot(@PathVariable String appId,
+                                                   @PathVariable String snapId,
+                                                   jakarta.servlet.http.HttpServletRequest req) {
+        String actor = authService == null ? null : authService.currentUser(req).map(u -> u.loginName()).orElse(null);
+        if (dataSnapshots == null) throw ApiException.conflict("SNAPSHOT_UNAVAILABLE", "数据快照服务未启用");
+        return dataSnapshots.restore(principal.workspaceId(), appId, snapId, actor);
     }
 
     // ---------- 数据控制台 ----------

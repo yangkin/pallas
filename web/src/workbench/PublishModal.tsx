@@ -8,9 +8,12 @@ import {
   isServiceApp,
   isSkillApp,
   type AppDetail,
+  type LegacyReconcileAudit,
   type PublishAccessMember,
   type PublishRegistrationForm,
   type PublishRequestItem,
+  type ReleaseDiff,
+  type ReleaseVerifySummary,
   type Task,
 } from '../api/types';
 import { Icon } from '../lib/icons';
@@ -132,6 +135,188 @@ export function PublishAccessSummaryCard({ item, access }: { item: PublishReques
   );
 }
 
+/** 展示本次发布的权限变化、数据影响与自动化验证结果（提审前预览 & 管理员审批抽屉共用） */
+export function ReleaseReviewSummaryCard({
+  versionNumber,
+  fromVersionNumber,
+  diff,
+  verify,
+  legacyAudit,
+}: {
+  versionNumber?: number | null;
+  fromVersionNumber?: number | null;
+  diff?: ReleaseDiff | null;
+  verify?: ReleaseVerifySummary | null;
+  legacyAudit?: LegacyReconcileAudit | null;
+}) {
+  if (!diff && !verify && !legacyAudit?.manualReviewItems?.length) return null;
+  const accessChanges = diff?.accessChanges ?? [];
+  const permChanges = diff?.permissionChanges ?? [];
+  const schemaChanges = diff?.schemaChanges ?? [];
+  const dataImpact = diff?.dataImpact;
+  const checks = verify?.checks ?? [];
+
+  return (
+    <div
+      className="release-review-summary"
+      aria-label="版本变更、数据影响与验证结果"
+      style={{
+        border: '1px solid #e2e8f0',
+        borderRadius: 10,
+        padding: 12,
+        background: '#f8fafc',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        fontSize: 12,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+        <b style={{ color: '#0f172a', fontSize: 13 }}>
+          本次上线影响与验证摘要
+        </b>
+        <span
+          style={{
+            fontSize: 11,
+            padding: '2px 8px',
+            borderRadius: 999,
+            background: diff?.isUpgrade ? '#eef2ff' : '#ecfdf5',
+            color: diff?.isUpgrade ? '#3730a3' : '#065f46',
+            fontWeight: 600,
+          }}
+        >
+          {diff?.isUpgrade && fromVersionNumber != null
+            ? `升级发布：线上 V${fromVersionNumber} → V${versionNumber ?? '?'}`
+            : `首次上线：V${versionNumber ?? '?'}`}
+        </span>
+      </div>
+
+      {/* 权限与访问变化 */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span style={{ fontWeight: 600, color: '#475569' }}>访问范围与权限变化</span>
+        {accessChanges.length + permChanges.length > 0 ? (
+          <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 3, color: '#334155' }}>
+            {[...accessChanges, ...permChanges].map((c, idx) => (
+              <li key={idx}>
+                <b>{c.label}</b>：{c.before} → <span style={{ color: '#1d4ed8', fontWeight: 500 }}>{c.after}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span style={{ color: '#64748b' }}>与当前线上版本一致，无访问范围或角色/表权限变化。</span>
+        )}
+      </div>
+
+      {/* 数据结构与已有业务数据影响 */}
+      {dataImpact ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 6, borderTop: '1px dashed #cbd5e1' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, color: '#475569' }}>表结构与数据影响</span>
+            <span style={{ fontSize: 11, color: '#047857', fontWeight: 500 }}>
+              已有 {dataImpact.totalExistingRows} 条业务记录完整保留
+            </span>
+          </div>
+          <p style={{ margin: 0, color: '#334155', lineHeight: 1.5 }}>{dataImpact.summary}</p>
+          {schemaChanges.length > 0 ? (
+            <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2, color: '#334155' }}>
+              {schemaChanges.map((c, idx) => (
+                <li key={idx}>
+                  <b>{c.label}</b>：{c.before} → {c.after}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 验证结果 */}
+      {verify ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 6, borderTop: '1px dashed #cbd5e1' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontWeight: 600, color: '#475569' }}>验证结果</span>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: verify.status === 'passed' ? '#047857' : verify.status === 'warning' ? '#b45309' : '#64748b',
+              }}
+            >
+              {verify.summary}
+            </span>
+          </div>
+          {checks.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {checks.map((c, idx) => (
+                <span
+                  key={idx}
+                  title={c.message || c.name}
+                  style={{
+                    fontSize: 11,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    background: c.ok ? '#ecfdf5' : '#fef3c7',
+                    color: c.ok ? '#065f46' : '#92400e',
+                    border: `1px solid ${c.ok ? '#a7f3d0' : '#fde68a'}`,
+                  }}
+                >
+                  {c.ok ? '✓' : '!' } {c.name}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {legacyAudit &&
+      ((legacyAudit.manualReviewItems?.length ?? 0) > 0 ||
+        (legacyAudit.verifiedBasis?.length ?? 0) > 0 ||
+        (legacyAudit.pendingDiffs?.length ?? 0) > 0) ? (
+        <div
+          style={{
+            padding: '8px 10px',
+            borderRadius: 8,
+            border: `1px solid ${legacyAudit.requiresManualReview ? '#f59e0b' : '#38bdf8'}`,
+            background: legacyAudit.requiresManualReview ? '#fffbeb' : '#f0f9ff',
+            color: legacyAudit.requiresManualReview ? '#92400e' : '#0c4a6e',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <b>老应用历史授权核对（依据 vs 人工确认）</b>
+          {legacyAudit.verifiedBasis?.length ? (
+            <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2, color: '#065f46' }}>
+              {legacyAudit.verifiedBasis.map((it, idx) => (
+                <li key={idx}>
+                  <b>[有依据] {it.title}</b>：{it.detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {legacyAudit.pendingDiffs?.length ? (
+            <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {legacyAudit.pendingDiffs.map((d, idx) => (
+                <li key={idx}>
+                  <b>[差异] {d.label}</b>：线上「{d.effectivePublished}」→ 草稿「{d.currentDraft}」
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {legacyAudit.manualReviewItems?.length ? (
+            <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {legacyAudit.manualReviewItems.map((it, idx) => (
+                <li key={idx}>
+                  <b>[需核对] {it.title}</b>：{it.detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** 只读渲染《Vibe Coding 应用登记表》（用于待审核展示与管理员审批详情） */
 export function VibeRegistrationReadonlyTable({ item }: { item: PublishRegistrationForm }) {
   const rows: { label: string; sub?: string; required?: boolean; value: string }[] = [
@@ -233,6 +418,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
   const [label, setLabel] = useState('');
   const [error, setError] = useState('');
   const [siteUrl, setSiteUrl] = useState(app.siteUrl);
+  const [publishBackup, setPublishBackup] = useState<import('../api/types').AutoBackupOutcome | null>(null);
   const [submittedReq, setSubmittedReq] = useState<PublishRequestItem | null>(null);
   const [effectiveAccess, setEffectiveAccess] = useState<{ level: AccessLevel; membersCount: number }>({ level: 'public', membersCount: 0 });
   const [cancelling, setCancelling] = useState(false);
@@ -374,9 +560,19 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           } else throw err;
         }
         setSiteUrl(res.siteUrl);
+        setPublishBackup(res.autoBackup ?? null);
         invalidate(app.id);
         setStep('done');
-        toast('发布完成，线上版本与访问范围已生效。');
+        const bk = res.autoBackup;
+        if (bk?.status === 'succeeded') {
+          toast(`发布完成（上线前备份成功：${bk.snapshotId}，共 ${bk.totalRows ?? 0} 条）。`);
+        } else if (bk?.status === 'skipped_oversize') {
+          toast(`发布完成，但上线前自动备份已超限跳过：${bk.reason || '超过快照上限'}。`, 'error');
+        } else if (bk?.status === 'failed') {
+          toast(`发布完成，但上线前自动备份失败：${bk.reason || '备份异常'}。`, 'error');
+        } else {
+          toast('发布完成，线上版本与访问范围已生效。');
+        }
       }
     } catch (err) {
       invalidate(app.id);
@@ -445,6 +641,27 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
             <span className="publish-detail-label">实际生效访问范围</span>
             <b>{formatEffectiveAccess(effectiveAccess.level, effectiveAccess.membersCount)}</b>
           </span>
+          {publishBackup && publishBackup.status !== 'not_applicable' ? (
+            <span>
+              <span className="publish-detail-label">上线前业务数据备份</span>
+              <b
+                style={{
+                  color:
+                    publishBackup.status === 'succeeded'
+                      ? '#047857'
+                      : publishBackup.status === 'skipped_oversize'
+                        ? '#b45309'
+                        : '#b91c1c',
+                }}
+              >
+                {publishBackup.status === 'succeeded'
+                  ? `备份成功（快照 ${publishBackup.snapshotId} · ${publishBackup.totalRows ?? 0} 条）`
+                  : publishBackup.status === 'skipped_oversize'
+                    ? `超限跳过（${publishBackup.reason || '数据超限'}；${publishBackup.nextAction || '建议导出 CSV'}）`
+                    : `备份失败（${publishBackup.reason || '异常'}；${publishBackup.nextAction || '请手动备份'}）`}
+              </b>
+            </span>
+          ) : null}
         </div>
         <label className="field-label">访问地址与快捷分享</label>
         <div className="copy-field">
@@ -536,6 +753,31 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           </p>
         ) : null}
         <PublishAccessSummaryCard item={activePending} access={accessQ.data} />
+        <ReleaseReviewSummaryCard
+          versionNumber={activePending.versionNumber}
+          fromVersionNumber={activePending.diffVsLive?.fromVersionNumber ?? activePending.submittedSnapshot?.previousPublishedVersionNumber}
+          diff={activePending.diffVsLive ?? activePending.submittedSnapshot?.diffVsLive}
+          verify={activePending.verifySummary ?? activePending.submittedSnapshot?.verifySummary}
+          legacyAudit={activePending.submittedSnapshot?.legacyReconcileAudit}
+        />
+        {activePending.configDrift?.hasDrift ? (
+          <div
+            role="alert"
+            style={{
+              border: '1px solid #f59e0b',
+              background: '#fffbeb',
+              borderRadius: 10,
+              padding: 10,
+              fontSize: 12,
+              color: '#92400e',
+            }}
+          >
+            <b>提示：提审后草稿访问/权限配置发生了变化</b>
+            <p style={{ margin: '4px 0 0' }}>
+              审批人审核时将看到提审快照与当前最新草稿的差异，并需要明确选择以哪一份配置生效。
+            </p>
+          </div>
+        ) : null}
         <VibeRegistrationReadonlyTable item={activePending} />
       </Modal>
     );
@@ -599,9 +841,25 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
         </span>
         <span>
           <span className="publish-detail-label">当前线上状态</span>
-          <b>{app.siteUrl ? app.siteUrl : '尚未发布（审核通过后正式上线）'}</b>
+          <b>
+            {app.publishedVersion
+              ? `线上 V${app.publishedVersion.number} 运行中${app.siteUrl ? `（${app.siteUrl}）` : ''}`
+              : app.siteUrl
+                ? app.siteUrl
+                : '尚未发布（审核通过后正式上线）'}
+          </b>
         </span>
       </div>
+
+      {reviewQ.data?.releasePreview ? (
+        <ReleaseReviewSummaryCard
+          versionNumber={reviewQ.data.releasePreview.versionNumber}
+          fromVersionNumber={reviewQ.data.releasePreview.previousPublishedVersionNumber}
+          diff={reviewQ.data.releasePreview.diffVsLive}
+          verify={reviewQ.data.releasePreview.verifySummary}
+          legacyAudit={reviewQ.data.releasePreview.legacyReconcileAudit}
+        />
+      ) : null}
 
       <div className="publish-access">
         <label className="field-label">上线后谁能打开</label>

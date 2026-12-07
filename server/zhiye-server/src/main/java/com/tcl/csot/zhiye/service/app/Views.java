@@ -33,6 +33,8 @@ public class Views {
     private com.tcl.csot.zhiye.service.runtime.ServiceCrypto serviceCrypto;
     @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
     private PublishReviewService publishReviews;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private ReleaseSnapshotService releaseSnapshots;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.PreviewGrantService previewGrant;
 
@@ -115,28 +117,36 @@ public class Views {
 
     private Map<String, Object> summaryWithDraft(AppRow a, boolean hasDraft) {
         VersionRow cur = a.currentVersionId() == null ? null : versions.find(a.currentVersionId()).orElse(null);
+        VersionRow pub = a.publishedVersionId() == null ? null
+                : (a.publishedVersionId().equals(a.currentVersionId()) ? cur : versions.find(a.publishedVersionId()).orElse(null));
         boolean cloudEnabled = !a.isSkill() && !a.isService() && jdbc.sql("select exists(select 1 from app_cloud where app_id = ? and status = 'on')")
                 .params(a.id()).query(Boolean.class).single();
         TaskRow activeTask = tasks.activeForApp(a.id()).orElse(null);
+        TaskRow latestTask = jdbc.sql("select * from task where app_id = ? order by created_at desc limit 1")
+                .param(a.id()).query(TaskRow::map).optional().orElse(null);
         Map<String, Object> rev = (publishReviews != null && !a.isSkill() && !a.isScript())
                 ? publishReviews.summaryForApp(a.id()) : null;
         Map<String, Object> sh = skillHub == null ? null : skillHub.summary(a);
-        return buildSummary(a, cur, hasDraft, cloudEnabled, activeTask, rev, sh);
+        return buildSummary(a, cur, pub, hasDraft, cloudEnabled, activeTask, latestTask, rev, sh);
     }
 
-    /** 批量构造应用列表摘要：将 version / draft / app_cloud / activeTask / publish_request / skill_publication 合并为批量 SQL，消除 /api/apps 的 N+1 查询。 */
+    /** 批量构造应用列表摘要：将 version / draft / app_cloud / activeTask / latestTask / publish_request / skill_publication 合并为批量 SQL，消除 /api/apps 的 N+1 查询。 */
     public List<Map<String, Object>> summaries(List<AppRow> rows) {
         if (rows == null || rows.isEmpty()) return List.of();
         if (rows.size() == 1) return List.of(summary(rows.get(0)));
 
         List<String> appIds = rows.stream().map(AppRow::id).toList();
-        List<String> curVersionIds = rows.stream().map(AppRow::currentVersionId)
-                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+        LinkedHashSet<String> versionIdsSet = new LinkedHashSet<>();
+        for (AppRow a : rows) {
+            if (a.currentVersionId() != null && !a.currentVersionId().isBlank()) versionIdsSet.add(a.currentVersionId());
+            if (a.publishedVersionId() != null && !a.publishedVersionId().isBlank()) versionIdsSet.add(a.publishedVersionId());
+        }
+        List<String> versionIds = new ArrayList<>(versionIdsSet);
 
         Map<String, VersionRow> verById = new HashMap<>();
-        if (!curVersionIds.isEmpty()) {
+        if (!versionIds.isEmpty()) {
             jdbc.sql("select * from version where id in (:ids)")
-                    .param("ids", curVersionIds).query(VersionRow::map).list()
+                    .param("ids", versionIds).query(VersionRow::map).list()
                     .forEach(v -> verById.put(v.id(), v));
         }
 
@@ -150,6 +160,11 @@ public class Views {
         jdbc.sql("select * from task where app_id in (:ids) and status in ('QUEUED','PREPARING','RUNNING','VERIFYING','COMMITTING','CANCELLING')")
                 .param("ids", appIds).query(TaskRow::map).list()
                 .forEach(t -> activeTaskByApp.putIfAbsent(t.appId(), t));
+
+        Map<String, TaskRow> latestTaskByApp = new HashMap<>();
+        jdbc.sql("select distinct on (app_id) * from task where app_id in (:ids) order by app_id, created_at desc")
+                .param("ids", appIds).query(TaskRow::map).list()
+                .forEach(t -> latestTaskByApp.put(t.appId(), t));
 
         Map<String, Map<String, Object>> reviewByApp = new HashMap<>();
         if (publishReviews != null) {
@@ -205,6 +220,7 @@ public class Views {
         List<Map<String, Object>> out = new ArrayList<>(rows.size());
         for (AppRow a : rows) {
             VersionRow cur = a.currentVersionId() == null ? null : verById.get(a.currentVersionId());
+            VersionRow pub = a.publishedVersionId() == null ? null : verById.get(a.publishedVersionId());
             boolean cloudEnabled = !a.isSkill() && !a.isService() && cloudAppIds.contains(a.id());
             Map<String, Object> rev = (!a.isSkill() && !a.isScript()) ? reviewByApp.get(a.id()) : null;
             Map<String, Object> sh = null;
@@ -216,13 +232,29 @@ public class Views {
                 sh.put("url", last == null ? null : last[1]);
                 sh.put("status", last == null ? null : last[2]);
             }
-            out.add(buildSummary(a, cur, draftAppIds.contains(a.id()), cloudEnabled, activeTaskByApp.get(a.id()), rev, sh));
+            out.add(buildSummary(a, cur, pub, draftAppIds.contains(a.id()), cloudEnabled,
+                    activeTaskByApp.get(a.id()), latestTaskByApp.get(a.id()), rev, sh));
         }
         return out;
     }
 
-    private Map<String, Object> buildSummary(AppRow a, VersionRow cur, boolean hasDraft, boolean cloudEnabled,
-                                             TaskRow activeTask, Map<String, Object> rev, Map<String, Object> skillhubSummary) {
+    private Map<String, Object> latestTaskBrief(TaskRow t) {
+        if (t == null) return null;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", t.id());
+        m.put("type", t.type());
+        m.put("status", t.status());
+        m.put("errorCode", t.errorCode());
+        m.put("errorMessage", t.errorMessage());
+        m.put("resultVersionId", t.resultVersionId());
+        m.put("discarded", t.result() != null && t.result().path("discarded").asBoolean(false));
+        m.put("createdAt", Db.iso(t.createdAt()));
+        m.put("finishedAt", Db.iso(t.finishedAt()));
+        return m;
+    }
+
+    private Map<String, Object> buildSummary(AppRow a, VersionRow cur, VersionRow pub, boolean hasDraft, boolean cloudEnabled,
+                                             TaskRow activeTask, TaskRow latestTask, Map<String, Object> rev, Map<String, Object> skillhubSummary) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", a.id());
         m.put("name", a.name());
@@ -237,6 +269,9 @@ public class Views {
         m.put("updatedAt", Db.iso(a.updatedAt()));
         m.put("currentVersion", versionRef(cur));
         m.put("publishedVersionId", a.publishedVersionId());
+        m.put("publishedVersion", versionRef(pub));
+        m.put("hasUnpublishedChanges", a.publishedVersionId() != null && a.currentVersionId() != null
+                && !a.publishedVersionId().equals(a.currentVersionId()));
         String svcPreview = a.isService() ? siteUrl(a.slug()) + (serviceCrypto == null ? "" : "?_zhiye_preview=" + serviceCrypto.signPreviewToken(a.id())) : null;
         m.put("previewUrl", cur == null || a.isSkill() ? null : a.isService() ? svcPreview : previewUrl(cur.buildId()));
         m.put("siteUrl", a.publishedVersionId() == null || a.isSkill() ? null : siteUrl(a.slug()));
@@ -244,8 +279,11 @@ public class Views {
         m.put("visualEditable", a.visualEditable());
         m.put("cloudEnabled", cloudEnabled);
         m.put("activeTask", taskRef(activeTask));
+        m.put("latestTask", latestTaskBrief(latestTask));
         m.put("skillhub", skillhubSummary);
-        m.put("service", a.isService() && monolithService != null ? monolithService.summaryForApp(a.id()) : null);
+        Map<String, Object> serviceSummary = a.isService() && monolithService != null ? monolithService.summaryForApp(a.id()) : null;
+        m.put("service", serviceSummary);
+        m.put("liveHealth", resolveLiveHealth(a, serviceSummary));
         if (rev != null) {
             m.put("pendingPublishRequest", rev.get("pending"));
             m.put("latestPublishRequest", rev.get("latest"));
@@ -254,6 +292,46 @@ public class Views {
             m.put("latestPublishRequest", null);
         }
         return m;
+    }
+
+    /**
+     * 将「发布状态」与「真实运行健康状态」严格分开：
+     * - 未发布返回 null；
+     * - 单体托管服务结合实时进程/容器探活（liveReady + effectiveStatus）返回 healthy / sleeping / unhealthy；
+     * - 仅有发布记录而无实时运行健康探测（如静态/云服务站点）返回 unknown（source=publish_record），由前端展示「线上 Vn 已发布」而非冒充「可用」。
+     */
+    private Map<String, Object> resolveLiveHealth(AppRow a, Map<String, Object> serviceSummary) {
+        if (a.publishedVersionId() == null || a.publishedVersionId().isBlank() || a.isSkill()) {
+            return null;
+        }
+        Map<String, Object> h = new LinkedHashMap<>();
+        if (a.isService() && serviceSummary != null) {
+            boolean liveReady = Boolean.TRUE.equals(serviceSummary.get("liveReady"));
+            String st = String.valueOf(serviceSummary.getOrDefault("status", ""));
+            String lastErr = serviceSummary.get("lastError") == null ? null : String.valueOf(serviceSummary.get("lastError"));
+            h.put("source", "service_runtime");
+            if (liveReady && "running".equals(st)) {
+                h.put("status", "healthy");
+                h.put("message", "线上服务运行正常");
+            } else if ("sleeping".equals(st) || (!liveReady && "running".equals(st))) {
+                h.put("status", "sleeping");
+                h.put("message", "线上服务休眠中，访问时自动唤醒");
+            } else if ("failed".equals(st) || "error".equals(st) || "stopped".equals(st)) {
+                h.put("status", "unhealthy");
+                h.put("message", "stopped".equals(st)
+                        ? "线上服务已停止"
+                        : (lastErr != null && !lastErr.isBlank() ? lastErr : "线上服务运行异常"));
+            } else {
+                h.put("status", "unknown");
+                h.put("source", "publish_record");
+                h.put("message", "已发布，暂无运行健康探测结果");
+            }
+            return h;
+        }
+        h.put("status", "unknown");
+        h.put("source", "publish_record");
+        h.put("message", "仅有发布记录，暂无实时运行健康探测");
+        return h;
     }
 
     public Map<String, Object> detail(AppRow a) {
@@ -322,7 +400,9 @@ public class Views {
     public Map<String, Object> version(VersionRow v, AppRow a) {
         Integer restoredFromNumber = v.restoredFromId() == null ? null
                 : versions.find(v.restoredFromId()).map(VersionRow::number).orElse(null);
-        return buildVersion(v, a, restoredFromNumber);
+        boolean wasPublished = v.id().equals(a.publishedVersionId())
+                || (releaseSnapshots != null && releaseSnapshots.previouslyPublishedVersionIds(a.id()).contains(v.id()));
+        return buildVersion(v, a, restoredFromNumber, wasPublished);
     }
 
     /** 批量构造版本列表视图：优先复用列表内版本号，仅对缺失的 restored_from_id 发起一次批量查询，消除 N+1。 */
@@ -340,15 +420,17 @@ public class Views {
                     .param("ids", missingIds)
                     .query(rs -> { numberById.put(rs.getString("id"), rs.getInt("number")); });
         }
+        Set<String> prevPubIds = releaseSnapshots == null ? Set.of() : releaseSnapshots.previouslyPublishedVersionIds(a.id());
         List<Map<String, Object>> out = new ArrayList<>(rows.size());
         for (VersionRow v : rows) {
             Integer restoredNum = v.restoredFromId() == null ? null : numberById.get(v.restoredFromId());
-            out.add(buildVersion(v, a, restoredNum));
+            boolean wasPub = v.id().equals(a.publishedVersionId()) || prevPubIds.contains(v.id());
+            out.add(buildVersion(v, a, restoredNum, wasPub));
         }
         return out;
     }
 
-    private Map<String, Object> buildVersion(VersionRow v, AppRow a, Integer restoredFromNumber) {
+    private Map<String, Object> buildVersion(VersionRow v, AppRow a, Integer restoredFromNumber, boolean wasPublished) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", v.id());
         m.put("appId", v.appId());
@@ -360,6 +442,7 @@ public class Views {
         m.put("note", v.note());
         m.put("isCurrent", v.id().equals(a.currentVersionId()));
         m.put("isPublished", v.id().equals(a.publishedVersionId()));
+        m.put("wasPublished", wasPublished);
         m.put("restoredFromNumber", restoredFromNumber);
         m.put("previewUrl", a.isSkill() ? null : previewUrl(v.buildId()));
         return m;

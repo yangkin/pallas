@@ -273,8 +273,8 @@ public class SiteFilter extends OncePerRequestFilter {
         String userAgent = req.getHeader("User-Agent");
         if (app == null || app.publishedVersionId() == null) { notFound(res, "这个站点不存在或已下线"); return; }
         String appId = app.id();
-        // 访问级别：员工登录 / 指定人员的应用，没有站点会话先去统一登录，回来后再看页面；静态资源也一样受保护
-        AccessService.Access acc = access.get(appId);
+        // 访问级别：员工登录 / 指定人员的应用，严格按已发布线上快照校验（草稿权限修改不影响线上用户）
+        AccessService.Access acc = access.getPublished(appId);
         SsoUser user = access.siteUser(appId, req).orElse(null);
         if (acc.needsLogin() && user == null) {
             if (ContentTypes.hasExtension(path) && !path.endsWith(".html")) { res.sendError(401); return; }
@@ -301,7 +301,8 @@ public class SiteFilter extends OncePerRequestFilter {
 
     private String buildPublishedInject(String appId, String publishPrefix, AccessService.Access acc, SsoUser user) {
         // 发布站点不放令牌：云数据库、存储、数据源、飞书卡片、应用 AI 助手都走同源 /__zhiye/*，身份来自站点会话
-        boolean cloudOn = cloud.isOn(appId);
+        // 仅当已发布版本自身包含云表（而非仅草稿刚启用云服务）时才向线上注入云表能力标记
+        boolean cloudOn = cloud.hasPublishedCloudTables(appId);
         boolean storageOn = appStorage.isOn(appId);
         Map<String, Object> astCfg = assistantClientCfg(appId, false);
         boolean hasRbacMenus = acc != null && acc.rbac() != null && !acc.rbac().menus().isEmpty();
@@ -314,7 +315,7 @@ public class SiteFilter extends OncePerRequestFilter {
                 || ai.buildUses(publishPrefix, "zhiye.feishu")
                 || ai.buildUses(publishPrefix, "zhiye.bitable");
         if (!needSdk) return null;
-        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userViewPublished(appId, user));
         cfg.put("storage", storageOn);
         if (astCfg != null) cfg.put("assistant", astCfg);
         return "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
@@ -330,7 +331,7 @@ public class SiteFilter extends OncePerRequestFilter {
         if (!previewAuthorized && app.publishedVersionId() == null) { notFound(res, "这个站点不存在或已下线"); return; }
         SsoUser user = access.siteUser(appId, req).orElse(null);
         if (!previewAuthorized) {
-            AccessService.Access acc = access.get(appId);
+            AccessService.Access acc = access.getPublished(appId);
             if (acc.needsLogin() && user == null) {
                 boolean apiLike = path.startsWith("/api/") || !"GET".equalsIgnoreCase(req.getMethod())
                         || (ContentTypes.hasExtension(path) && !path.endsWith(".html"));
@@ -345,7 +346,7 @@ public class SiteFilter extends OncePerRequestFilter {
                 return;
             }
         }
-        boolean isAdmin = previewAuthorized || (user != null && access.isAdmin(appId, user));
+        boolean isAdmin = previewAuthorized || (user != null && access.isAdminPublished(appId, user));
         // 若全栈应用开启了「应用 AI 助手」，在 HTML 响应里无侵入热注入悬浮助手脚本（预览走 api 令牌，发布走同源 /__zhiye）
         String assistantHeadHtml = serviceAssistantHeadHtml(appId, user, previewAuthorized);
         // 仅当携带合法作者预览令牌（previewAuthorized）时切到预览槽位；普通访客（含被外站 iframe 嵌入）严格访问线上已发布槽位
@@ -576,7 +577,7 @@ public class SiteFilter extends OncePerRequestFilter {
                     + "<script src=\"" + base + "/cloud/sdk.js\"></script>"
                     + "<script src=\"" + base + "/cloud/assistant.js\" defer></script>";
         }
-        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userViewPublished(appId, user));
         cfg.put("assistant", astCfg);
         return "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
                 + "<script src=\"/__zhiye/sdk.js\"></script>"
@@ -674,7 +675,7 @@ public class SiteFilter extends OncePerRequestFilter {
                 }
                 default -> { }
             }
-            AccessService.Access acc = access.get(appId);
+            AccessService.Access acc = access.getPublished(appId);
             SsoUser user = access.siteUser(appId, req).orElse(null);
             if (acc.needsLogin() && user == null)
                 throw new com.tcl.csot.zhiye.exception.ApiException(org.springframework.http.HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "登录已过期，请刷新页面重新登录");
@@ -719,7 +720,7 @@ public class SiteFilter extends OncePerRequestFilter {
             } else if (!(uri.equals("/__zhiye/me") || uri.startsWith("/__zhiye/db/") || uri.equals("/__zhiye/storage") || uri.startsWith("/__zhiye/storage/")))
                 throw com.tcl.csot.zhiye.exception.ApiException.notFound("接口");
             req.setAttribute(CloudDataController.ATTR_APP, appId);
-            req.setAttribute(CloudDataController.ATTR_WHO, access.who(appId, user));
+            req.setAttribute(CloudDataController.ATTR_WHO, access.whoPublished(appId, user));
             req.setAttribute(com.tcl.csot.zhiye.controller.AppAssistantController.ATTR_USER, user);
             chain.doFilter(req, res);
         } catch (com.tcl.csot.zhiye.exception.ApiException e) {
