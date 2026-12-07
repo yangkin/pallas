@@ -668,12 +668,11 @@ public class AppService {
         if (app.currentVersionId() == null) throw ApiException.conflict("INVALID_PHASE", "应用还没有生成完成，暂时不能修改");
         VersionRow base = versions.find(app.currentVersionId()).orElseThrow();
         ObjectNode input = Json.obj();
-        String finalInstruction = clean;
-        if (rawUserContent != null && rawUserContent.contains("【已选生态能力") && !clean.contains("【已选生态能力")) {
-            int idx = rawUserContent.indexOf("【已选生态能力");
-            finalInstruction = clean + "\n\n" + rawUserContent.substring(idx).trim();
-        }
+        String finalInstruction = appendEcosystemBlockIfMissing(clean, rawUserContent);
         input.put("content", finalInstruction);
+        if (rawUserContent != null && !rawUserContent.isBlank()) {
+            input.put("rawUserContent", rawUserContent.trim());
+        }
         input.put("handoff", true);
         String display = summary == null ? "" : summary.trim();
         if (display.isEmpty() && rawUserContent != null) {
@@ -686,16 +685,15 @@ public class AppService {
             mergeAppAssets(ws, app.id(), msgAssets);
         }
         // 多轮对话中用户在更早轮次上传过 ZIP/图片/文档，但本轮仅说「按刚才的文件改」：
-        // 自动将应用素材库中尚未落盘到 public/assets/ 的附件一并交给本次修改任务拷入/解压，绝不要求用户重传
+        // 自动将应用素材库中尚未落盘到项目素材目录（public/assets/、assets/、references/assets/）的附件一并交给本次修改任务，绝不重复重传已落盘文件
         LinkedHashSet<String> effectiveAssets = new LinkedHashSet<>(msgAssets);
         AppRow freshApp = apps.find(ws, app.id()).orElse(app);
         if (freshApp.assetIds() != null && !freshApp.assetIds().isEmpty()) {
-            java.util.Set<String> existingPublicNames = new java.util.HashSet<>();
+            java.util.Set<String> existingAssetNames = new java.util.HashSet<>();
             try {
                 for (var f : git.listFiles(app.id(), base.gitCommit())) {
-                    if (f.path().startsWith("public/assets/")) {
-                        existingPublicNames.add(f.path().substring("public/assets/".length()));
-                    }
+                    String assetRel = extractRepoAssetName(f.path());
+                    if (assetRel != null) existingAssetNames.add(assetRel);
                 }
             } catch (Exception ignored) { }
             for (String aid : freshApp.assetIds()) {
@@ -703,8 +701,7 @@ public class AppService {
                 String fname = jdbc.sql("select name from asset where id = ? and workspace_id = ?")
                         .params(aid, ws).query(String.class).optional().orElse(null);
                 if (fname == null) continue;
-                String safeName = fname.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
-                if (!existingPublicNames.contains(fname) && !existingPublicNames.contains(safeName)) {
+                if (!isAssetAlreadyInRepo(existingAssetNames, fname)) {
                     effectiveAssets.add(aid);
                 }
             }
@@ -730,6 +727,33 @@ public class AppService {
         }
         apps.touch(app.id());
         return views.task(t);
+    }
+
+    /** 兼容前端传入的「【已选企业生态能力」与历史「【已选生态能力」标记，防止主控改写指令时丢弃已选生态能力块 */
+    static String appendEcosystemBlockIfMissing(String clean, String rawUserContent) {
+        if (rawUserContent == null || rawUserContent.isBlank()) return clean;
+        if (clean.contains("【已选企业生态能力") || clean.contains("【已选生态能力")) return clean;
+        int idx = rawUserContent.indexOf("【已选企业生态能力");
+        if (idx < 0) idx = rawUserContent.indexOf("【已选生态能力");
+        if (idx < 0) return clean;
+        return clean + "\n\n" + rawUserContent.substring(idx).trim();
+    }
+
+    static String extractRepoAssetName(String path) {
+        if (path == null) return null;
+        for (String prefix : List.of("public/assets/", "assets/", "references/assets/")) {
+            if (path.startsWith(prefix)) return path.substring(prefix.length());
+        }
+        return null;
+    }
+
+    static boolean isAssetAlreadyInRepo(java.util.Set<String> existingAssetNames, String fname) {
+        if (existingAssetNames == null || existingAssetNames.isEmpty() || fname == null || fname.isBlank()) return false;
+        String executorSafe = com.tcl.csot.zhiye.service.task.TaskExecutor.safeName(fname);
+        String legacySafe = fname.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
+        return existingAssetNames.contains(fname)
+                || existingAssetNames.contains(executorSafe)
+                || existingAssetNames.contains(legacySafe);
     }
 
     /** 素材必须属于当前工作空间 */

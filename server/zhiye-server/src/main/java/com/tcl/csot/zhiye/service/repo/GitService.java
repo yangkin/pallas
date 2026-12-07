@@ -141,8 +141,14 @@ public class GitService {
         }
         Path exclude = dir.resolve(".git/info/exclude");
         Files.createDirectories(exclude.getParent());
-        String ex = "node_modules\n.zhiye/\n.DS_Store\n" + ("vite".equals(projectKind) ? "dist/\n" : "");
-        Files.writeString(exclude, ex);
+        StringBuilder ex = new StringBuilder("node_modules\n.zhiye/\n.DS_Store\n__pycache__/\n*.pyc\n");
+        if ("vite".equals(projectKind)) {
+            ex.append("dist/\n");
+        } else if ("service".equals(projectKind)) {
+            ex.append("dist/\nfrontend/dist/\nweb/dist/\nclient/dist/\nui/dist/\n")
+              .append("target/\nbackend/target/\nbuild/\n.data/\ndata/\n.venv/\n*.jar\n");
+        }
+        Files.writeString(exclude, ex.toString());
     }
 
     /** 在工作区提交全部改动，推到 bare 仓库，并在 main 上生成一次提交（父提交 = main 当前头）。 */

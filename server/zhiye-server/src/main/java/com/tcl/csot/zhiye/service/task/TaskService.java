@@ -242,6 +242,10 @@ public class TaskService {
 
     // ---------- 重试 ----------
     public TaskRow retry(String ws, String id, String idemKey) {
+        return retry(ws, id, idemKey, null);
+    }
+
+    public TaskRow retry(String ws, String id, String idemKey, String extraContent) {
         Optional<TaskRow> dup = byIdem(ws, idemKey);
         if (dup.isPresent()) return dup.get();
         TaskRow old = get(ws, id);
@@ -257,6 +261,9 @@ public class TaskService {
             throw ApiException.conflict("NOT_RETRYABLE", "模板源码已经复刻完成，无需重复复刻");
         ObjectNode input = old.input().deepCopy();
         input.remove("resume");
+        String note = extraContent == null ? "" : extraContent.trim();
+        if (!note.isEmpty()) input.put("resumeNote", note);
+        else input.remove("resumeNote");
         var cp = tasks.checkpoint(id);
         // 有检查点时从检查点继续（重新发送原始指令），否则从基线版本重新开始
         String base = old.baseVersionId();

@@ -589,12 +589,20 @@ public class TaskExecutor {
         }
         boolean continuing = input.hasNonNull("continueContent");
         if ("modify".equals(t.type()) && (!resumed || continuing || !msgAssets.isEmpty())) copyAssets(ctx, app, msgAssets);
-        // 引用的技能：生成用创建时选的，对话修改用这条消息选的
-        List<String> skillIds = "modify".equals(t.type())
-                ? Json.M.convertValue(input.path("skillAppIds").isArray() ? input.get("skillAppIds") : Json.M.createArrayNode(),
-                        new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {})
-                : jdbc.sql("select skill_app_ids from app where id = ?").param(app.id()).query(String.class).optional()
-                        .map(js -> Json.read(js, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {})).orElse(List.of());
+        // 引用的技能：生成用创建时选的；对话修改将应用已挂载技能与本轮消息选的技能合并去重，防止丢弃应用级技能
+        List<String> appSkillIds = jdbc.sql("select skill_app_ids from app where id = ?").param(app.id()).query(String.class).optional()
+                .map(js -> Json.read(js, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {})).orElse(List.of());
+        List<String> skillIds;
+        if ("modify".equals(t.type())) {
+            List<String> msgSkillIds = Json.M.convertValue(input.path("skillAppIds").isArray() ? input.get("skillAppIds") : Json.M.createArrayNode(),
+                    new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            LinkedHashSet<String> mergedSkills = new LinkedHashSet<>();
+            if (appSkillIds != null) mergedSkills.addAll(appSkillIds);
+            if (msgSkillIds != null) mergedSkills.addAll(msgSkillIds);
+            skillIds = List.copyOf(mergedSkills);
+        } else {
+            skillIds = appSkillIds;
+        }
         List<com.tcl.csot.zhiye.service.skillhub.SkillRefs.Placed> skills = skillIds.isEmpty() ? List.of() : skillRefs.place(ctx.agentDir, skillIds);
         if (app.isService() && monolithService != null) {
             try {
@@ -761,9 +769,10 @@ public class TaskExecutor {
                 : resumed && (!retry || resume.path("continueWork").asBoolean(false)) ? Prompts.resume(instruction, resumeNote) : instruction;
         String summary = prompt(ctx, text);
 
-        // 代码驱动的 project_kind 演进：若 service 去掉后端变为纯静态/前端，或前端新增了真实后端服务，自动校正形态
-        ReconcileOutcome reconciled = reconcileProjectKindIfNeeded(ctx, app);
-        app = reconciled.app();
+        // 代码驱动的 project_kind 演进（校验前只做只读探查与工作区内临时调整，绝不提前改库或停掉线上旧服务，待校验通过 commit 前再落库）
+        AppRow originalApp = app;
+        PreparedReconcile reconciled = prepareReconcileProjectKind(ctx, app);
+        app = reconciled.previewApp();
 
         int fixRounds = props.task().verifyFixRounds();
         JsonNode passed = null;
@@ -863,6 +872,8 @@ public class TaskExecutor {
         if (!modify && !app.nameLocked()) {
             maybeAutoNameFromWorkspace(ctx.workspace, app);
         }
+        // 校验全部通过后，若触发了 project_kind 演进，此时再落库更新 app 形态并安全停止旧单体服务
+        app = finalizeReconcileProjectKind(originalApp, reconciled);
         VersionRow ver = commit(ctx, app, title, modify ? "modify" : "generate", false);
         if (checkpoints != null) {
             checkpoints.record(app.id(), app.workspaceId(), t.id(), ver.id(), "post_task",
@@ -1037,10 +1048,12 @@ public class TaskExecutor {
         }
         startRunner(ctx, false);
         ctx.prepared = true;
-        ReconcileOutcome reconciled = reconcileProjectKindIfNeeded(ctx, app);
-        app = reconciled.app();
+        AppRow originalApp = app;
+        PreparedReconcile reconciled = prepareReconcileProjectKind(ctx, app);
+        app = reconciled.previewApp();
         phase(ctx, "VERIFYING", "正在检查", 60);
         if (app.isService()) {
+            app = finalizeReconcileProjectKind(originalApp, reconciled);
             VersionRow ver = commit(ctx, app, "代码编辑 · " + files.size() + " 个文件", "code", false);
             if (monolithService != null) {
                 phase(ctx, "RUNNING", "正在构建并更新预览服务", 85);
@@ -1059,6 +1072,7 @@ public class TaskExecutor {
         }
         JsonNode v = withFunctionCheck(ctx, withSchemaCheck(ctx, verify(ctx, app.projectKind())));
         if (!v.path("ok").asBoolean(false)) throw new TaskContext.Fail("VERIFY_FAILED", "检查没有通过，修改未保存：" + failedSummary(v));
+        app = finalizeReconcileProjectKind(originalApp, reconciled);
         VersionRow ver = commit(ctx, app, "代码编辑 · " + files.size() + " 个文件", "code", false);
         String cloudNote = applyCloudSchema(ctx, app);
         String extraNotes = (reconciled.note() == null ? "" : "\n\n" + reconciled.note()) + (cloudNote == null ? "" : "\n\n" + cloudNote);
@@ -1066,48 +1080,76 @@ public class TaskExecutor {
         succeed(ctx, ver.id(), Json.obj().put("files", files.size()));
     }
 
-    private record ReconcileOutcome(AppRow app, String note) {}
+    private record PreparedReconcile(AppRow previewApp, WorkspaceKindReconciler.Decision decision, String note) {}
 
     /**
-     * 代码驱动的项目形态自洽校正：根据工作区真实代码自动在 service 与 static/vite 之间切换，
-     * 避免已去除后端的应用仍卡在服务托管或混合内容外跳预览页。
+     * 阶段 1（校验前）：根据工作区真实代码判断是否需要演进 project_kind，仅更新内存中的 previewApp / ctx.projectKind 与任务临时工作区目录，
+     * 绝不提前修改数据库 app.project_kind 或停止线上运行中的单体服务，防止校验失败或用户取消时应用进入半残状态。
      */
-    private ReconcileOutcome reconcileProjectKindIfNeeded(TaskContext ctx, AppRow app) {
-        if (ctx.workspace == null || app == null) return new ReconcileOutcome(app, null);
+    private PreparedReconcile prepareReconcileProjectKind(TaskContext ctx, AppRow app) {
+        if (ctx.workspace == null || app == null) return new PreparedReconcile(app, null, null);
         WorkspaceKindReconciler.Decision d = WorkspaceKindReconciler.inspect(ctx.workspace, app.projectKind());
-        if (!d.changed()) return new ReconcileOutcome(app, null);
-        // 若准备从前端升级为 service，但当前环境未启用单体托管，则保持原形态
+        if (!d.changed()) return new PreparedReconcile(app, null, null);
         if ("service".equals(d.targetKind()) && monolithService == null) {
-            return new ReconcileOutcome(app, null);
+            return new PreparedReconcile(app, null, null);
         }
         try {
             if (d.promotePublicDir()) {
                 WorkspaceKindReconciler.promotePublicToRoot(ctx.workspace);
             }
             boolean wasService = app.isService();
-            apps.update(app.id(), "project_kind", d.targetKind());
-            if (d.targetFramework() != null && !d.targetFramework().isBlank()) {
-                apps.update(app.id(), "framework", d.targetFramework());
-            }
+            String nextFramework = (d.targetFramework() != null && !d.targetFramework().isBlank()) ? d.targetFramework() : app.framework();
+            String nextType = app.type();
             if (wasService && !"service".equals(d.targetKind()) && Catalog.FULLSTACK_TYPE.equals(app.type())) {
-                apps.update(app.id(), "type", Catalog.DEFAULT_TYPE);
+                nextType = Catalog.DEFAULT_TYPE;
             } else if (!wasService && "service".equals(d.targetKind()) && !Catalog.FULLSTACK_TYPE.equals(app.type())) {
-                apps.update(app.id(), "type", Catalog.FULLSTACK_TYPE);
+                nextType = Catalog.FULLSTACK_TYPE;
             }
-            if (wasService && !"service".equals(d.targetKind()) && monolithService != null) {
-                try { monolithService.stopForTrash(app); } catch (Exception e) {
-                    log.warn("降级静态模式时停止旧单体服务失败 app={}：{}", app.id(), e.getMessage());
-                }
-            }
-            // 形态已变，强制重新走新形态对应的 verify 生成 dist-preview / dist-publish
+            AppRow previewApp = new AppRow(
+                    app.id(), app.workspaceId(), app.name(), app.nameLocked(), nextType, app.description(),
+                    app.prompt(), app.planDoc(), app.style(), app.materials(), app.mode(), app.model(),
+                    app.favorite(), app.phase(), app.source(), nextFramework, d.targetKind(),
+                    app.visible(), app.slug(), app.assetIds(), app.currentVersionId(),
+                    app.publishedVersionId(), app.createdAt(), app.updatedAt(), app.deletedAt());
+            ctx.projectKind = d.targetKind();
             ctx.freshVerifyOk = false;
             ctx.freshVerifyChecks = null;
             events.emit(ctx.id(), "stage", Map.of("label", d.reason()));
-            AppRow refreshed = apps.findById(app.id()).orElse(app);
-            return new ReconcileOutcome(refreshed, "**项目形态已自动更新**：" + d.reason() + "。");
+            return new PreparedReconcile(previewApp, d, "**项目形态已自动更新**：" + d.reason() + "。");
         } catch (Exception e) {
-            log.warn("自动演进项目形态失败 app={} target={}：{}", app.id(), d.targetKind(), e.getMessage());
-            return new ReconcileOutcome(app, null);
+            log.warn("预演进项目形态失败 app={} target={}：{}", app.id(), d.targetKind(), e.getMessage());
+            return new PreparedReconcile(app, null, null);
+        }
+    }
+
+    /**
+     * 阶段 2（校验通过、commit 前）：将确认通过的 project_kind 演进落库，并在从 service 降级为前端模式时停止旧单体服务。
+     */
+    private AppRow finalizeReconcileProjectKind(AppRow originalApp, PreparedReconcile rec) {
+        if (rec == null || rec.decision() == null || !rec.decision().changed()) {
+            return rec == null ? originalApp : rec.previewApp();
+        }
+        WorkspaceKindReconciler.Decision d = rec.decision();
+        try {
+            boolean wasService = originalApp.isService();
+            apps.update(originalApp.id(), "project_kind", d.targetKind());
+            if (d.targetFramework() != null && !d.targetFramework().isBlank()) {
+                apps.update(originalApp.id(), "framework", d.targetFramework());
+            }
+            if (wasService && !"service".equals(d.targetKind()) && Catalog.FULLSTACK_TYPE.equals(originalApp.type())) {
+                apps.update(originalApp.id(), "type", Catalog.DEFAULT_TYPE);
+            } else if (!wasService && "service".equals(d.targetKind()) && !Catalog.FULLSTACK_TYPE.equals(originalApp.type())) {
+                apps.update(originalApp.id(), "type", Catalog.FULLSTACK_TYPE);
+            }
+            if (wasService && !"service".equals(d.targetKind()) && monolithService != null) {
+                try { monolithService.stopForTrash(originalApp); } catch (Exception e) {
+                    log.warn("降级静态模式时停止旧单体服务失败 app={}：{}", originalApp.id(), e.getMessage());
+                }
+            }
+            return apps.findById(originalApp.id()).orElse(rec.previewApp());
+        } catch (Exception e) {
+            log.warn("落库项目形态演进失败 app={} target={}：{}", originalApp.id(), d.targetKind(), e.getMessage());
+            return rec.previewApp();
         }
     }
 
@@ -1472,7 +1514,21 @@ public class TaskExecutor {
         } else if ("vite".equals(app.projectKind())) {
             Path saved = depsDir(app.id()).resolve("node_modules");
             Path target = ctx.workspace.resolve("node_modules");
-            if (Files.isDirectory(saved, LinkOption.NOFOLLOW_LINKS) && !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) linkTree(saved, target);
+            if (Files.isDirectory(saved, LinkOption.NOFOLLOW_LINKS) && !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                linkTree(saved, target);
+            } else if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                // 当 service 降级为 vite 且尚无 deps/{appId}/node_modules 时，按 package.json 回退链接模板依赖缓存
+                boolean looksVue = false;
+                try {
+                    Path pkg = ctx.workspace.resolve("package.json");
+                    if (Files.isRegularFile(pkg)) {
+                        String pkgText = Files.readString(pkg, java.nio.charset.StandardCharsets.UTF_8);
+                        looksVue = pkgText.contains("\"vue\"") || pkgText.contains("@vitejs/plugin-vue");
+                    }
+                } catch (Exception ignored) {}
+                Path fallbackNm = props.runtimePath().resolve(looksVue ? "vue-template-cache/node_modules" : "template-cache/node_modules");
+                if (Files.isDirectory(fallbackNm)) Files.createSymbolicLink(target, fallbackNm);
+            }
         } else if (app.isService() && Files.isRegularFile(ctx.workspace.resolve("package.json")) && Files.isRegularFile(ctx.workspace.resolve("server/index.mjs"))) {
             Path nm = props.runtimePath().resolve("fullstack-template-cache/node_modules");
             Path link = ctx.workspace.resolve("node_modules");
@@ -1594,7 +1650,7 @@ public class TaskExecutor {
         return "public/assets/";
     }
 
-    static String safeName(String n) {
+    public static String safeName(String n) {
         String s = n.replaceAll("[\\\\/:*?\"<>|\\s]+", "-");
         return s.isBlank() ? "asset" : s;
     }
@@ -2113,37 +2169,63 @@ public class TaskExecutor {
                 .list();
     }
 
-    /** 取上一个任务之后、本次修改之前的最近几条工作台问答（task_id 为空），避免「先讨论再按讨论改」断片 */
+    /**
+     * 取上一个成功任务之后、本次修改之前的最近几条工作台问答（task_id 为空），避免「先讨论再按讨论改」断片：
+     * 1) 锚点只看 SUCCEEDED 任务（避免中间失败/停止任务把最新讨论切掉）；
+     * 2) 预算从最新消息往旧消息倒推分配，确保刚敲定的修改决策绝不被旧讨论挤掉；
+     * 3) 跳过与本次触发指令完全重复的那条用户消息，减少冗余。
+     */
     public String recentWorkbenchQa(String appId, TaskRow current) {
         if (current == null || current.createdAt() == null) return "";
         Instant after = jdbc.sql(
-                        "select max(created_at) as ts from task where app_id = ? and id <> ? and status in ('SUCCEEDED','FAILED','CANCELLED') and created_at <= ?")
+                        "select max(coalesce(finished_at, created_at)) as ts from task where app_id = ? and id <> ? and status = 'SUCCEEDED' and created_at <= ?")
                 .params(appId, current.id(), java.sql.Timestamp.from(current.createdAt()))
                 .query((rs, i) -> Db.ts(rs, "ts")).optional().orElse(null);
         List<MessageRepository.MessageRow> rows = (after == null
-                ? jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at <= ? order by created_at desc, id desc limit 10")
+                ? jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at <= ? order by created_at desc, id desc limit 12")
                         .params(appId, java.sql.Timestamp.from(current.createdAt()))
-                : jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at > ? and created_at <= ? order by created_at desc, id desc limit 10")
+                : jdbc.sql("select id, app_id, role, content, status, created_at from message where app_id = ? and task_id is null and status = 'ok' and role in ('user','assistant') and created_at > ? and created_at <= ? order by created_at desc, id desc limit 12")
                         .params(appId, java.sql.Timestamp.from(after), java.sql.Timestamp.from(current.createdAt())))
                 .query((rs, i) -> new MessageRepository.MessageRow(rs.getString("id"), rs.getString("app_id"), rs.getString("role"), rs.getString("content"),
                         null, null, rs.getString("status"), Db.ts(rs, "created_at"), null, null, false))
                 .list();
-        if (rows.isEmpty()) return "";
-        List<MessageRepository.MessageRow> ordered = new ArrayList<>(rows);
-        Collections.reverse(ordered);
-        StringBuilder sb = new StringBuilder("\n\n## 工作台最近讨论记录（先问答后修改，供参考）\n");
-        int remaining = 2400;
-        for (MessageRepository.MessageRow m : ordered) {
+        String curRaw = current.input() == null ? "" : current.input().path("rawUserContent").asText("").trim();
+        String curContent = current.input() == null ? "" : current.input().path("content").asText("").trim();
+        return formatRecentWorkbenchQa(rows, curRaw, curContent);
+    }
+
+    static String formatRecentWorkbenchQa(List<MessageRepository.MessageRow> rowsNewestFirst, String curRaw, String curContent) {
+        if (rowsNewestFirst == null || rowsNewestFirst.isEmpty()) return "";
+        String normRaw = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(curRaw == null ? "" : curRaw).trim();
+        String normCur = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(curContent == null ? "" : curContent).trim();
+        int remaining = 3600;
+        List<String> selectedNewestFirst = new ArrayList<>();
+        boolean skippedTriggeringUser = false;
+        for (MessageRepository.MessageRow m : rowsNewestFirst) {
             String content = m.content() == null ? "" : m.content().trim();
             if (content.isEmpty()) continue;
-            String body = com.tcl.csot.zhiye.service.chat.AskService.cap(content, Math.min(600, remaining));
+            if (!skippedTriggeringUser && "user".equals(m.role())) {
+                String normMsg = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+                if ((!normRaw.isEmpty() && normMsg.equals(normRaw))
+                        || (!normCur.isEmpty() && normMsg.equals(normCur))) {
+                    skippedTriggeringUser = true;
+                    continue;
+                }
+            }
+            int capLimit = Math.min(1000, remaining - 12);
+            if (capLimit <= 40) break;
+            String body = com.tcl.csot.zhiye.service.chat.AskService.cap(content, capLimit);
             if (body.length() < content.length()) body += "…";
             String line = "- " + ("assistant".equals(m.role()) ? "助手" : "用户") + "：" + body + "\n";
             if (line.length() > remaining) break;
-            sb.append(line);
+            selectedNewestFirst.add(line);
             remaining -= line.length();
         }
-        return remaining == 2400 ? "" : sb.toString();
+        if (selectedNewestFirst.isEmpty()) return "";
+        Collections.reverse(selectedNewestFirst);
+        StringBuilder sb = new StringBuilder("\n\n## 工作台最近讨论记录（先问答后修改，供参考）\n");
+        for (String line : selectedNewestFirst) sb.append(line);
+        return sb.toString();
     }
 
     private static final java.util.regex.Pattern NEXT_LINE = java.util.regex.Pattern.compile("(?m)^\\s*\\[\\[next\\]\\].*$");

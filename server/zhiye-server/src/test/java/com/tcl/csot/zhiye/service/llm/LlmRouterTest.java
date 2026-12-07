@@ -111,4 +111,18 @@ class LlmRouterTest {
         assertEquals("routed-p:free-model", r.model());
         assertEquals("sk-public", r.apiKey());
     }
+
+    @Test
+    void parseMultimodalHandlesMissingFlagAndTextOnlyModelNames() {
+        models("u8", """
+                [{"providerId":"sz","modelId":"deepseek-r1","preferred":true},
+                 {"providerId":"sz","modelId":"qwen3-coder-plus"},
+                 {"providerId":"sz","modelId":"qwen2.5-vl-72b","inputModalities":["text","image"]},
+                 {"providerId":"sz","modelId":"custom-vision","supportVision":true}]
+                """);
+        assertFalse(router.forAccount("u8", "sz:deepseek-r1").multimodal());
+        assertFalse(router.forAccount("u8", "sz:qwen3-coder-plus").multimodal());
+        assertTrue(router.forAccount("u8", "sz:qwen2.5-vl-72b").multimodal());
+        assertTrue(router.forAccount("u8", "sz:custom-vision").multimodal());
+    }
 }

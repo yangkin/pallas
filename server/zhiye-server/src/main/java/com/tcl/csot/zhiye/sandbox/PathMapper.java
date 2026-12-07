@@ -49,25 +49,42 @@ public final class PathMapper {
         return null;
     }
 
-    /** 原地改写 JSON 里所有字符串值（只改写整串以前缀开头的）。 */
+    /** 原地改写 JSON 里所有字符串值：整串前缀匹配直接替换；长文本字段（如 prompt.text）中嵌入的宿主机 agent/skills 路径同步改写为沙箱路径。 */
     public void rewrite(JsonNode n, boolean toSandbox) {
         if (n instanceof ObjectNode o) {
             for (Iterator<Map.Entry<String, JsonNode>> it = o.fields(); it.hasNext(); ) {
                 Map.Entry<String, JsonNode> e = it.next();
                 JsonNode v = e.getValue();
                 if (v.isTextual()) {
-                    String m = toSandbox ? toSandbox(v.asText()) : toWorker(v.asText());
-                    if (!m.equals(v.asText())) e.setValue(TextNode.valueOf(m));
+                    String orig = v.asText();
+                    String m = toSandbox ? toSandbox(orig) : toWorker(orig);
+                    if (m.equals(orig) && toSandbox) {
+                        m = rewriteEmbeddedAgentPaths(orig);
+                    }
+                    if (!m.equals(orig)) e.setValue(TextNode.valueOf(m));
                 } else rewrite(v, toSandbox);
             }
         } else if (n instanceof ArrayNode a) {
             for (int i = 0; i < a.size(); i++) {
                 JsonNode v = a.get(i);
                 if (v.isTextual()) {
-                    String m = toSandbox ? toSandbox(v.asText()) : toWorker(v.asText());
-                    if (!m.equals(v.asText())) a.set(i, TextNode.valueOf(m));
+                    String orig = v.asText();
+                    String m = toSandbox ? toSandbox(orig) : toWorker(orig);
+                    if (m.equals(orig) && toSandbox) {
+                        m = rewriteEmbeddedAgentPaths(orig);
+                    }
+                    if (!m.equals(orig)) a.set(i, TextNode.valueOf(m));
                 } else rewrite(v, toSandbox);
             }
         }
+    }
+
+    /** 改写嵌入在提示词正文中的宿主机 agentDir/skills 路径，确保 K8s/OpenSandbox 内 Runner 能读取技能文件与脚本。 */
+    public String rewriteEmbeddedAgentPaths(String text) {
+        if (text == null || text.isEmpty()) return text;
+        if (workerAgent.equals(sandboxAgent)) return text;
+        String needle = workerAgent + "/";
+        if (!text.contains(needle)) return text;
+        return text.replace(needle, sandboxAgent + "/");
     }
 }

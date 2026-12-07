@@ -179,10 +179,35 @@ public class LlmRouter {
     }
 
     private static Slot slotOf(JsonNode m) {
-        boolean multimodal = m.has("multimodal") ? m.path("multimodal").asBoolean(true)
-                : m.has("isMultimodal") ? m.path("isMultimodal").asBoolean(true) : true;
+        boolean multimodal = parseMultimodal(m);
         return new Slot(m.path("providerId").asText(""), m.path("modelId").asText(""),
                 multimodal, m.path("preferred").asBoolean(false), billingOf(m));
+    }
+
+    static boolean parseMultimodal(JsonNode m) {
+        if (m == null || !m.isObject()) return true;
+        if (m.has("multimodal")) return m.path("multimodal").asBoolean(true);
+        if (m.has("isMultimodal")) return m.path("isMultimodal").asBoolean(true);
+        if (m.has("supportVision")) return m.path("supportVision").asBoolean(true);
+        if (m.has("vision")) return m.path("vision").asBoolean(true);
+        for (String key : java.util.List.of("inputModalities", "modalities", "input")) {
+            JsonNode arr = m.get(key);
+            if (arr != null && arr.isArray() && !arr.isEmpty()) {
+                for (JsonNode item : arr) {
+                    String v = item.asText("").toLowerCase(java.util.Locale.ROOT);
+                    if (v.contains("image") || v.contains("vision") || v.contains("multimodal")) return true;
+                }
+                return false;
+            }
+        }
+        // 明确命名的纯文本模型兜底识别（避免上游元数据省略 multimodal 字段时误判为多模态）
+        String id = m.path("modelId").asText("").toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("deepseek-chat") || id.contains("deepseek-reasoner") || id.contains("deepseek-r1")
+                || id.contains("deepseek-v3") || id.contains("deepseek-v4")
+                || (id.contains("qwen") && !id.contains("vl") && !id.contains("omni") && !id.contains("vision"))) {
+            return false;
+        }
+        return true;
     }
 
     private static String billingOf(JsonNode m) {

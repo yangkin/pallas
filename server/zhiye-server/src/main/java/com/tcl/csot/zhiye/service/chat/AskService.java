@@ -950,8 +950,8 @@ public class AskService {
                             try {
                                 String extra = hArgs.path("extraNote").asText("").trim();
                                 var resumed = "CANCELLED".equals(stopped.status())
-                                        ? taskService.resume(ws, stopped.id(), extra.isEmpty() ? null : extra, null)
-                                        : taskService.retry(ws, stopped.id(), null);
+                                        ? taskService.resume(ws, stopped.id(), null, extra.isEmpty() ? null : extra)
+                                        : taskService.retry(ws, stopped.id(), null, extra.isEmpty() ? null : extra);
                                 String msgText = extra.isEmpty() ? "好的，已继续刚才未完成的修改任务。" : "好的，已带着你的补充继续刚才的修改任务。";
                                 answer.append(msgText);
                                 emit(sink, "delta", Json.obj().put("text", msgText));
@@ -1236,12 +1236,24 @@ public class AskService {
         try {
             var files = git.listFiles(app.id(), v.gitCommit());
             out.append(files.stream().map(f -> f.path()).reduce((a, b) -> a + "、" + b).orElse("（空）"));
-            for (String key : List.of("docs/PROJECT_NOTES.md", "SKILL.md", "server/index.mjs", "src/App.tsx", "src/App.jsx", "src/App.vue", "index.html")) {
+            for (String key : List.of("docs/PROJECT_NOTES.md", "SKILL.md", "zhiye.yaml", "server/index.mjs",
+                    "cloud/schema.sql", "cloud/policies.json", "src/App.tsx", "src/App.jsx", "src/App.vue",
+                    "frontend/src/App.vue", "index.html")) {
                 if (budget <= 0) break;
                 var bytes = git.readFile(app.id(), v.gitCommit(), key).orElse(null);
                 if (bytes == null) continue;
                 String text = new String(bytes, StandardCharsets.UTF_8);
-                if (text.length() > budget) text = text.substring(0, budget) + "\n…（已截断）";
+                int perFileLimit = "docs/PROJECT_NOTES.md".equals(key) ? Math.min(2200, budget) : budget;
+                if (text.length() > perFileLimit) {
+                    if ("docs/PROJECT_NOTES.md".equals(key) && perFileLimit >= 600) {
+                        int headLen = Math.min(400, perFileLimit / 4);
+                        String marker = "\n…（中间历史已省略，保留最新记录）…\n";
+                        int tailLen = Math.max(0, perFileLimit - headLen - marker.length());
+                        text = text.substring(0, headLen) + marker + text.substring(text.length() - tailLen);
+                    } else {
+                        text = text.substring(0, perFileLimit) + "\n…（已截断）";
+                    }
+                }
                 budget -= text.length();
                 out.append("\n--- ").append(key).append(" ---\n").append(text);
             }
@@ -2231,11 +2243,17 @@ public class AskService {
         return hits == 0 ? "没有匹配：" + pattern : sb.toString();
     }
 
-    /** 问答工具能读、能搜的文本文件：技能包里的文本 + 前端源码（含 Vue 单文件组件和 cloud/schema.sql） */
-    private static boolean isSourceFile(String path) {
-        String p = path.toLowerCase();
+    /** 问答工具能读、能搜的文本文件：技能包文本 + 前后端常见源码（含 Java/Go/XML/Properties/Gradle/SCSS/Vue/SQL/Dockerfile） */
+    static boolean isSourceFile(String path) {
+        if (path == null || path.isBlank()) return false;
+        if (path.startsWith(".git/") || path.startsWith(".zhiye/") || path.startsWith("node_modules/")) return false;
+        String p = path.toLowerCase(java.util.Locale.ROOT);
+        String base = p.contains("/") ? p.substring(p.lastIndexOf('/') + 1) : p;
+        if ("dockerfile".equals(base) || base.startsWith("dockerfile.") || "makefile".equals(base)) return true;
         return isSkillFile(path) || p.endsWith(".tsx") || p.endsWith(".ts") || p.endsWith(".jsx") || p.endsWith(".vue")
-                || p.endsWith(".css") || p.endsWith(".html") || p.endsWith(".sql");
+                || p.endsWith(".css") || p.endsWith(".scss") || p.endsWith(".less") || p.endsWith(".html") || p.endsWith(".sql")
+                || p.endsWith(".java") || p.endsWith(".go") || p.endsWith(".xml") || p.endsWith(".properties")
+                || p.endsWith(".gradle") || p.endsWith(".kts") || p.endsWith(".cjs") || p.endsWith(".toml");
     }
 
     private static boolean isSkillFile(String path) {
