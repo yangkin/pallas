@@ -55,6 +55,8 @@ public class ServiceProxyHandler {
 
     private final MonolithServiceManager manager;
     private final ServiceRuntimeProvider provider;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.AccessService accessService;
 
     public ServiceProxyHandler(MonolithServiceManager manager, ServiceRuntimeProvider provider) {
         this.manager = manager;
@@ -193,6 +195,13 @@ public class ServiceProxyHandler {
             if (displayName != null) builder.header("X-Zhiye-User-Name", URLEncoder.encode(displayName, StandardCharsets.UTF_8));
             if (user.email() != null) builder.header("X-Zhiye-User-Email", user.email());
             builder.header("X-Zhiye-User-Admin", String.valueOf(isAdmin));
+            if (accessService != null) {
+                var who = accessService.who(app.id(), user);
+                if (who != null) {
+                    builder.header("X-Zhiye-User-Roles", String.join(",", who.roles()));
+                    builder.header("X-Zhiye-User-Menus", String.join(",", who.menus()));
+                }
+            }
         }
         String host = req.getHeader("Host");
         if (host != null && !host.isBlank()) builder.header("X-Forwarded-Host", host);

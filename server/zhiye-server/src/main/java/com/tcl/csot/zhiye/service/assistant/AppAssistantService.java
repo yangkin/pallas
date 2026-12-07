@@ -51,7 +51,7 @@ public class AppAssistantService {
     private static final Logger log = LoggerFactory.getLogger(AppAssistantService.class);
     private static final int MAX_MESSAGES = 16;
     private static final int MAX_PROMPT_CHARS = 12_000;
-    private static final int MAX_PAGE_CONTEXT_CHARS = 8_000;
+    private static final int MAX_PAGE_CONTEXT_CHARS = 16_000;
     private static final int MAX_TOOL_ROUNDS = 10;
     private static final int MAX_TOKENS_DIRECT = 1200;
     private static final int MAX_TOKENS_QA = 2400;
@@ -60,20 +60,28 @@ public class AppAssistantService {
     private static final int MAX_CLOUD_AGG_ROWS = 200;
     private static final int PER_MINUTE = 40;
     private static final Pattern REPORT_INTENT = Pattern.compile(
-            "(报告|研报|复盘|总结|汇报|简报|日报|周报|月报|通报|导出|word|pdf|docx|可以转发|转发给|直接转发)",
+            "(报告|研报|日报|周报|月报|季报|年报|简报|通报|复盘|汇报|总结报告|汇总报告|给领导|可转发|可以转发|直接转发|转发给|发群|发飞书|导出|下载|word|pdf|docx|markdown|ppt)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern REPORT_DELIVERABLE_ACTION = Pattern.compile(
-            "(写|生成|出一份|给我一份|输出|整理|汇总|制作|导出|转发|word|pdf|docx|日报|周报|月报|简报|复盘|汇报|研报)",
+            "(写|生成|出一份|给我一份|输出|整理|汇总|制作|导出|下载|转发|发群|发飞书|word|pdf|docx|markdown|ppt|日报|周报|月报|季报|年报|简报|复盘|汇报|研报)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern REPORT_STRICT_OVERRIDE = Pattern.compile(
+            "(导出|下载|转发|发群|发飞书|给我一份|生成|word|pdf|docx|markdown|ppt)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern STRICT_DIRECT_INTENT = Pattern.compile(
             "(只告诉我|只要数字|只给数字|只看数字|只需告诉我|只需数字|直接告诉我|一句话告诉我|一句话回答|别展开|不用展开|不要展开|只要结果|简短回答)");
     private static final Pattern SIMPLE_LOOKUP_INTENT = Pattern.compile(
             "(还有几|有几条|有几个|几条|几个|多少条|多少个|一共有多少|总共多少|一共多少|是多少|占比多少|最新一条|是谁|有没有|是否还有)");
     private static final Pattern CAUSAL_COMPARE_INTENT = Pattern.compile(
-            "(为什么|为何|啥原因|什么原因|原因是什么|怎么多了|怎么少了|怎么会|比昨天|比前天|比上周|比上月|比去年|较昨日|较上周|较上月|同比|环比|增加|减少|升高|下降|上升|波动|异常|变化|差异|差距|多了多少|少了多少)");
+            "(为什么|为何|原因|归因|驱动|拉动|贡献|拖累|导致|怎么多了|怎么少了|怎么会"
+                    + "|(?:比|较|对比|相比).{0,8}(?:昨天|昨日|前天|上周|上月|上个月|上季|去年|同期|\\d+月|Q[1-4])"
+                    + "|(?:\\d+月|上月|上个月|本月|今年|今天|本周).{0,4}(?:比|较|对比|相比)"
+                    + "|同比|环比|增长|增幅|增速|增加|减少|升高|下降|下滑|降幅|上升|回落|提升|涨|跌|波动|异常|变化|差异|差距|多了多少|少了多少)",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern BREAKDOWN_OR_VISUAL_INTENT = Pattern.compile(
             "(画图|图表|柱状图|折线图|饼图|按.{1,8}(汇总|分组|对比|统计|拆解)|明细|列表|排行|top\\s*\\d)",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUMERIC_CELL_RE = Pattern.compile("^[-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?$");
     private static final Pattern BLOCK_OPEN_RE = Pattern.compile("(?m)^:::(kpi|chart|table|callout|report|next)\\s*$");
     private static final Pattern BLOCK_CLOSE_RE = Pattern.compile("(?m)^:::\\s*$");
     private static final Pattern STYLE_OR_SVG_TAG = Pattern.compile(
@@ -99,14 +107,15 @@ public class AppAssistantService {
         boolean hasReportWord = REPORT_INTENT.matcher(q).find();
         boolean hasReportAction = REPORT_DELIVERABLE_ACTION.matcher(q).find();
         if (hasReportWord && (!strictDirect || hasReportAction)) {
-            if (!strictDirect || Pattern.compile("(导出|转发|给我一份|生成|word|pdf|docx)", Pattern.CASE_INSENSITIVE).matcher(q).find()) {
+            if (!strictDirect || REPORT_STRICT_OVERRIDE.matcher(q).find()) {
                 return ResponseMode.REPORT;
             }
         }
-        if (strictDirect && !CAUSAL_COMPARE_INTENT.matcher(q).find()) {
+        boolean isCausalCompare = CAUSAL_COMPARE_INTENT.matcher(q).find();
+        if (strictDirect && !isCausalCompare) {
             return ResponseMode.DIRECT_LOOKUP;
         }
-        if (CAUSAL_COMPARE_INTENT.matcher(q).find()) {
+        if (isCausalCompare) {
             return ResponseMode.CAUSAL_COMPARE;
         }
         if (SIMPLE_LOOKUP_INTENT.matcher(q).find() && !BREAKDOWN_OR_VISUAL_INTENT.matcher(q).find()) {
@@ -121,6 +130,8 @@ public class AppAssistantService {
         boolean disableStreamOptions;
     }
 
+    private record RoundUsage(String provider, String model, JsonNode usage) {}
+
     private record RoundReadResult(
             ArrayNode toolCalls,
             String text,
@@ -129,6 +140,7 @@ public class AppAssistantService {
             long tokens,
             long completionTokens,
             long reasoningTokens,
+            JsonNode usageNode,
             String deltaKeys,
             String streamError,
             boolean sawDone,
@@ -176,6 +188,8 @@ public class AppAssistantService {
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
     @Autowired(required = false)
     private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.llm.UsageService usageService;
     private final Map<String, Deque<Long>> localCalls = new ConcurrentHashMap<>();
 
     public AppAssistantService(AppAssistantConfigService configs, AppRepository apps, VersionRepository versions,
@@ -282,12 +296,17 @@ public class AppAssistantService {
 
         JsonNode pageCtx = cfg.capabilities().pageContext() ? reqBody.get("pageContext") : null;
         ResponseMode mode = classifyResponseMode(userText);
-        ArrayNode tools = buildToolDefs(cloudOn, !boundSources.isEmpty(), !wsBitables.isEmpty(), !allowedMcpKeys.isEmpty());
-        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys, pageCtx, reqBody.get("history"), userText, !tools.isEmpty(), mode);
 
         AssistantDataAggregator aggregator = new AssistantDataAggregator();
+        List<ObjectNode> pageDatasets = ingestPageContext(pageCtx, aggregator);
+        ArrayNode tools = buildToolDefs(cloudOn, !boundSources.isEmpty(), !wsBitables.isEmpty(),
+                !allowedMcpKeys.isEmpty(), !pageDatasets.isEmpty());
+        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, boundSources, wsBitables, allowedMcpKeys,
+                pageCtx, pageDatasets, reqBody.get("history"), userText, !tools.isEmpty(), mode);
+
         List<Map<String, Object>> provenance = Collections.synchronizedList(new ArrayList<>());
         List<ExecutedStep> executedSteps = Collections.synchronizedList(new ArrayList<>());
+        List<RoundUsage> completedRoundUsages = Collections.synchronizedList(new ArrayList<>());
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
             String pt = pageCtx.path("title").asText("").trim();
             provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
@@ -384,7 +403,8 @@ public class AppAssistantService {
                     throw ioEx;
                 }
 
-                totalTokens = Math.max(totalTokens, readRes.tokens());
+                totalTokens += readRes.tokens();
+                recordCompletedRound(completedRoundUsages, route, readRes);
                 if (cancelled.getAsBoolean()) return;
 
                 boolean hasPartialText = !readRes.text().isBlank() || !answer.toString().isBlank();
@@ -473,7 +493,7 @@ public class AppAssistantService {
                                     appId, round, readRes.finishReason(), roundThinking.length());
                             totalTokens = runControlledWrapUpAndFinalize(
                                     app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
-                                    provenance, executedSteps, who, totalTokens, uid, round,
+                                    provenance, executedSteps, completedRoundUsages, who, totalTokens, uid, round,
                                     readRes.finishReason(), roundThinking.length(), false, chatStartedMs);
                             return;
                         }
@@ -512,7 +532,7 @@ public class AppAssistantService {
                         sink.emit("delta", Json.obj().put("text", cleanText));
                     }
                     finalizeWithAutoContinue(app, route, msgs, mode, maxTokens, compat, cancelled,
-                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, readRes.finishReason(), chatStartedMs);
+                            answer, sink, provenance, executedSteps, completedRoundUsages, who, totalTokens, uid, round, readRes.finishReason(), chatStartedMs);
                     return;
                 }
 
@@ -590,7 +610,7 @@ public class AppAssistantService {
             if (answer.toString().isBlank()) {
                 runControlledWrapUpAndFinalize(
                         app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
-                        provenance, executedSteps, who, totalTokens, uid, MAX_TOOL_ROUNDS,
+                        provenance, executedSteps, completedRoundUsages, who, totalTokens, uid, MAX_TOOL_ROUNDS,
                         "max_rounds", 0, true, chatStartedMs);
                 return;
             }
@@ -616,6 +636,26 @@ public class AppAssistantService {
                     sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", friendly));
                 }
             } catch (Exception ignored) { }
+        } finally {
+            flushRoundUsages(app, uid, completedRoundUsages);
+        }
+    }
+
+    private static void recordCompletedRound(List<RoundUsage> completedRounds, LlmRoute route, RoundReadResult readRes) {
+        if (completedRounds == null || route == null || readRes == null || readRes.usageNode() == null) return;
+        completedRounds.add(new RoundUsage(route.provider(), route.model(), readRes.usageNode()));
+    }
+
+    private void flushRoundUsages(AppRow app, String uid, List<RoundUsage> completedRounds) {
+        if (usageService == null || app == null || completedRounds == null || completedRounds.isEmpty()) return;
+        for (RoundUsage ru : completedRounds) {
+            if (ru == null || ru.usage() == null) continue;
+            try {
+                usageService.record(app.id(), app.workspaceId(), null, null, uid,
+                        "app_assistant", ru.provider(), ru.model(), ru.usage());
+            } catch (Exception e) {
+                log.debug("记录应用助手模型用量失败 app={}: {}", app.id(), e.getMessage());
+            }
         }
     }
 
@@ -627,7 +667,8 @@ public class AppAssistantService {
     private long runControlledWrapUpAndFinalize(
             AppRow app, LlmRoute route, ArrayNode msgs, ResponseMode mode, int baseMaxTokens,
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
-            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
+            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps,
+            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who,
             long totalTokens, String uid, int round, String priorFinishReason, int priorThinkingLen,
             boolean reachedMaxRounds, long chatStartedMs) throws Exception {
         sink.emit("status", Json.obj().put("label", "已获取数据，正在基于已有结果生成最终回复…"));
@@ -665,7 +706,8 @@ public class AppAssistantService {
             if (wrapRes.statusCode() < 400) {
                 RoundReadResult wrapRead = readSseRound(wrapRes, cancelled, answer, sink, false);
                 wrapDiag = wrapRead.diagSummary();
-                totalTokens = Math.max(totalTokens, wrapRead.tokens());
+                totalTokens += wrapRead.tokens();
+                recordCompletedRound(completedRoundUsages, route, wrapRead);
                 if (cancelled.getAsBoolean()) return totalTokens;
                 boolean wrapHasText = !wrapRead.text().isBlank() || !answer.toString().isBlank();
                 if (wrapHasText) {
@@ -692,7 +734,7 @@ public class AppAssistantService {
                         return totalTokens;
                     }
                     finalizeWithAutoContinue(app, route, wrapMsgs, mode, wrapMaxTokens, compat, cancelled,
-                            answer, sink, provenance, executedSteps, who, totalTokens, uid, round, wrapRead.finishReason(), chatStartedMs);
+                            answer, sink, provenance, executedSteps, completedRoundUsages, who, totalTokens, uid, round, wrapRead.finishReason(), chatStartedMs);
                     return totalTokens;
                 }
                 if (wrapRead.streamError() != null) {
@@ -743,7 +785,8 @@ public class AppAssistantService {
     private void finalizeWithAutoContinue(
             AppRow app, LlmRoute route, ArrayNode msgs, ResponseMode mode, int maxTokens,
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
-            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps, CloudPolicy.Who who,
+            List<Map<String, Object>> provenance, List<ExecutedStep> executedSteps,
+            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who,
             long totalTokens, String uid, int round, String finishReason, long chatStartedMs) throws Exception {
         boolean initialLength = "length".equalsIgnoreCase(finishReason);
         boolean initialUnclosed = hasUnclosedVisualBlock(answer.toString());
@@ -763,7 +806,8 @@ public class AppAssistantService {
                 HttpResponse<InputStream> contRes = sendWithCompatRetry(app.workspaceId(), route, contMsgs, null, contMaxTokens, compat);
                 if (contRes.statusCode() < 400) {
                     RoundReadResult contRead = readSseRound(contRes, cancelled, answer, sink, false);
-                    totalTokens = Math.max(totalTokens, contRead.tokens());
+                    totalTokens += contRead.tokens();
+                    recordCompletedRound(completedRoundUsages, route, contRead);
                     contOk = true;
                     contProducedText = !contRead.text().isEmpty();
                     contFinish = contRead.finishReason();
@@ -801,7 +845,7 @@ public class AppAssistantService {
         recordAssistantDone(app, route, uid, mode, round, executedSteps.size(), totalTokens, answer.length(), chatStartedMs);
     }
 
-    /** 构造上游请求并在网关对 thinking / reasoning_effort / stream_options 返回 400/422 时自动阶梯降级。 */
+    /** 构造上游请求并在网关对 thinking / reasoning_effort / stream_options 返回 400/422 时逐级独立降级（避免剥离 reasoning_effort 时误关 include_usage）。 */
     private HttpResponse<InputStream> sendWithCompatRetry(String workspaceId, LlmRoute route, ArrayNode msgs,
                                                           ArrayNode tools, int maxTokens, CompatFlags compat)
             throws java.io.IOException, InterruptedException {
@@ -815,10 +859,16 @@ public class AppAssistantService {
             res = upstream.send(route, "POST", "/chat/completions",
                     Json.write(payload).getBytes(StandardCharsets.UTF_8));
         }
-        if ((res.statusCode() == 400 || res.statusCode() == 422) && (!compat.disableReasoningEffort || !compat.disableStreamOptions)) {
+        if ((res.statusCode() == 400 || res.statusCode() == 422) && !compat.disableReasoningEffort && payload.has("reasoning_effort")) {
             try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
             compat.disableFastThinking = true;
             compat.disableReasoningEffort = true;
+            payload = buildLlmPayload(route, msgs, tools, maxTokens, compat);
+            res = upstream.send(route, "POST", "/chat/completions",
+                    Json.write(payload).getBytes(StandardCharsets.UTF_8));
+        }
+        if ((res.statusCode() == 400 || res.statusCode() == 422) && !compat.disableStreamOptions && payload.has("stream_options")) {
+            try (InputStream ignored = res.body()) { ignored.readAllBytes(); }
             compat.disableStreamOptions = true;
             payload = buildLlmPayload(route, msgs, tools, maxTokens, compat);
             res = upstream.send(route, "POST", "/chat/completions",
@@ -857,6 +907,7 @@ public class AppAssistantService {
         long tokens = 0;
         long completionTokens = 0;
         long reasoningTokens = 0;
+        JsonNode usageNode = null;
         Set<String> seenDeltaKeys = new TreeSet<>();
         String streamError = null;
         boolean sawDone = false;
@@ -888,11 +939,14 @@ public class AppAssistantService {
                     streamError = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
                     break;
                 }
-                JsonNode u = n.get("usage");
+                JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
                 if (u != null && u.isObject()) {
-                    long ct = u.path("completion_tokens").asLong(0);
+                    usageNode = u;
+                    long pt = u.path("prompt_tokens").asLong(u.path("input_tokens").asLong(0));
+                    long ct = u.path("completion_tokens").asLong(u.path("output_tokens").asLong(0));
+                    long tt = u.path("total_tokens").asLong(pt + ct);
                     completionTokens = Math.max(completionTokens, ct);
-                    tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + ct);
+                    tokens = Math.max(tokens, Math.max(tt, pt + ct));
                     long rt = u.path("completion_tokens_details").path("reasoning_tokens").asLong(0);
                     if (rt == 0) rt = u.path("reasoning_tokens").asLong(0);
                     reasoningTokens = Math.max(reasoningTokens, rt);
@@ -948,9 +1002,14 @@ public class AppAssistantService {
                 if (errNode != null && !errNode.isNull()) {
                     streamError = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
                 } else {
-                    JsonNode u = n.get("usage");
+                    JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
                     if (u != null && u.isObject()) {
-                        tokens = Math.max(tokens, u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0));
+                        usageNode = u;
+                        long pt = u.path("prompt_tokens").asLong(u.path("input_tokens").asLong(0));
+                        long ct = u.path("completion_tokens").asLong(u.path("output_tokens").asLong(0));
+                        long tt = u.path("total_tokens").asLong(pt + ct);
+                        completionTokens = Math.max(completionTokens, ct);
+                        tokens = Math.max(tokens, Math.max(tt, pt + ct));
                     }
                     JsonNode choice0 = n.path("choices").path(0);
                     String fr = choice0.path("finish_reason").asText("");
@@ -979,7 +1038,7 @@ public class AppAssistantService {
             } catch (Exception ignored) { }
         }
         return new RoundReadResult(toolCalls, roundText.toString(), roundThinking.toString(),
-                finishReason, tokens, completionTokens, reasoningTokens, String.join(",", seenDeltaKeys),
+                finishReason, tokens, completionTokens, reasoningTokens, usageNode, String.join(",", seenDeltaKeys),
                 streamError, sawDone, sawAnySseData);
     }
 
@@ -1163,32 +1222,68 @@ public class AppAssistantService {
             return switch (name) {
                 case "cloud_list_tables" -> {
                     if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
-                    var tables = cloud.tables(app.id());
-                    yield new ToolExecResult(Json.write(tables), "共 " + tables.size() + " 张云表");
+                    CloudPolicy.Who effectiveWho = who == null ? CloudPolicy.Who.ANON : who;
+                    var tables = filterReadableTables(app.id(), cloud.tables(app.id()), effectiveWho);
+                    yield new ToolExecResult(Json.write(tables), "共 " + tables.size() + " 张可访问云表");
                 }
                 case "cloud_query" -> {
                     if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     String table = args.path("table").asText("").trim();
                     if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失", false);
-                    Map<String, String> q = new LinkedHashMap<>();
-                    int limit = Math.max(1, Math.min(500, args.path("limit").asInt(200)));
-                    q.put("limit", String.valueOf(limit));
-                    if (args.has("order") && !args.path("order").asText("").isBlank()) q.put("order", args.path("order").asText(""));
+                    int requestedLimit = Math.max(1, Math.min(2000, args.path("limit").asInt(500)));
+                    int startOffset = Math.max(0, args.path("offset").asInt(0));
+                    Map<String, String> baseQuery = new LinkedHashMap<>();
+                    if (args.has("order") && !args.path("order").asText("").isBlank()) {
+                        baseQuery.put("order", args.path("order").asText(""));
+                    }
                     JsonNode where = args.get("where");
                     if (where != null && where.isObject()) {
                         var it = where.fields();
                         while (it.hasNext()) {
                             var e = it.next();
-                            q.put(e.getKey(), e.getValue().asText(""));
+                            baseQuery.put(e.getKey(), e.getValue().asText(""));
                         }
                     }
                     CloudService.Cloud c = cloud.forSite(app.id());
-                    Map<String, Object> res = cloud.list(c, table, q, who == null ? CloudPolicy.Who.ANON : who);
-                    JsonNode tree = Json.M.valueToTree(res);
-                    ObjectNode stored = aggregator.store("云表:" + table, tree);
+                    CloudPolicy.Who effectiveWho = who == null ? CloudPolicy.Who.ANON : who;
+
+                    List<Map<String, Object>> collected = new ArrayList<>();
+                    int srcTotal = 0;
+                    int curOffset = startOffset;
+                    for (int page = 0; page < 10 && collected.size() < requestedLimit; page++) {
+                        int pageLimit = Math.min(500, requestedLimit - collected.size());
+                        Map<String, String> q = new LinkedHashMap<>(baseQuery);
+                        q.put("limit", String.valueOf(pageLimit));
+                        if (curOffset > 0) q.put("offset", String.valueOf(curOffset));
+                        Map<String, Object> res = cloud.list(c, table, q, effectiveWho);
+                        JsonNode tree = Json.M.valueToTree(res);
+                        List<Map<String, Object>> pageRows = extractListRows(tree);
+                        if (page == 0) {
+                            srcTotal = tree.has("total") ? tree.path("total").asInt(pageRows.size()) : pageRows.size();
+                        } else if (tree.has("total")) {
+                            srcTotal = Math.max(srcTotal, tree.path("total").asInt(srcTotal));
+                        }
+                        if (pageRows.isEmpty()) break;
+                        collected.addAll(pageRows);
+                        curOffset += pageRows.size();
+                        if (curOffset >= srcTotal) break;
+                    }
+                    if (collected.size() > requestedLimit) {
+                        collected = new ArrayList<>(collected.subList(0, requestedLimit));
+                    }
+                    srcTotal = Math.max(srcTotal, collected.size());
+
+                    ObjectNode stored = aggregator.storeTableRows("云表:" + table, collected, srcTotal);
                     int rc = stored.path("rowCount").asInt(0);
-                    provenance.add(provItem("云表 `" + table + "`", "cloud", rc, "按访客权限只读查询"));
-                    yield new ToolExecResult(Json.write(stored), "读取 " + rc + " 行");
+                    boolean truncated = srcTotal > rc;
+                    stored.put("sourceTotal", srcTotal);
+                    stored.put("truncated", truncated);
+                    if (startOffset > 0) stored.put("offset", startOffset);
+
+                    provenance.add(provItem("云表 `" + table + "`", "cloud", rc,
+                            truncated ? "按访客权限只读查询（已拉取 " + rc + "/" + srcTotal + " 行）" : "按访客权限只读查询"));
+                    yield new ToolExecResult(Json.write(stored),
+                            truncated ? "读取 " + rc + "/" + srcTotal + " 行" : "读取 " + rc + " 行");
                 }
                 case "cloud_aggregate" -> {
                     if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
@@ -1198,12 +1293,15 @@ public class AppAssistantService {
                     var rows = cloud.aggregate(c, table, args.get("spec") != null ? args.get("spec") : args,
                             who == null ? CloudPolicy.Who.ANON : who);
                     int totalGroups = rows.size();
+                    ObjectNode stored = aggregator.storeTableRows("云表聚合:" + table, rows, totalGroups);
                     boolean truncated = totalGroups > MAX_CLOUD_AGG_ROWS;
                     var outRows = truncated ? rows.subList(0, MAX_CLOUD_AGG_ROWS) : rows;
                     provenance.add(provItem("云表 `" + table + "`", "cloud", totalGroups,
                             truncated ? "数据库精确聚合（已截断前 " + MAX_CLOUD_AGG_ROWS + " 组）" : "数据库精确聚合"));
                     Map<String, Object> aggBody = new LinkedHashMap<>();
                     aggBody.put("table", table);
+                    aggBody.put("datasetId", stored.path("datasetId").asText());
+                    aggBody.put("sourceTotal", totalGroups);
                     aggBody.put("rows", outRows);
                     if (truncated) {
                         aggBody.put("truncated", true);
@@ -1295,6 +1393,20 @@ public class AppAssistantService {
                     int mr = agg.path("matchedRows").asInt(0);
                     yield new ToolExecResult(Json.write(agg), "精确汇总 " + mr + " 行 → " + gc + " 组");
                 }
+                case "compare_periods" -> {
+                    String dsId = args.path("datasetId").asText("").trim();
+                    ObjectNode cmp = aggregator.comparePeriods(dsId, args);
+                    if (cmp.has("error")) {
+                        yield new ToolExecResult(Json.write(cmp), "对比参数异常", false);
+                    }
+                    int baseR = cmp.path("overall").path("baseRows").asInt(0);
+                    int targetR = cmp.path("overall").path("targetRows").asInt(0);
+                    int groups = cmp.path("breakdownTotalGroups").asInt(0);
+                    String summary = groups > 0
+                            ? "基期 " + baseR + " 行 vs 目标期 " + targetR + " 行（" + groups + " 组归因）"
+                            : "基期 " + baseR + " 行 vs 目标期 " + targetR + " 行";
+                    yield new ToolExecResult(Json.write(cmp), summary);
+                }
                 default -> new ToolExecResult("未知工具：" + name, "未知工具", false);
             };
         } catch (ApiException e) {
@@ -1318,7 +1430,7 @@ public class AppAssistantService {
     private ArrayNode buildMessages(AppRow app, AppAssistantConfigService.AppConfig cfg, CloudPolicy.Who who,
                                     boolean cloudOn, List<DataSourceService.Source> boundSources,
                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
-                                    JsonNode pageCtx, JsonNode history, String userText,
+                                    JsonNode pageCtx, List<ObjectNode> pageDatasets, JsonNode history, String userText,
                                     boolean hasTools, ResponseMode mode) {
         ArrayNode msgs = Json.M.createArrayNode();
         msgs.addObject().put("role", "system").put("content",
@@ -1336,8 +1448,32 @@ public class AppAssistantService {
         }
         StringBuilder userPrompt = new StringBuilder(userText);
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
+            userPrompt.append("\n\n【当前页面实时上下文】\n");
+            if (pageDatasets != null && !pageDatasets.isEmpty()) {
+                userPrompt.append("以下页面结构化数据已自动注册到精确统计引擎，可直接传 `datasetId` 调用 `compare_periods` / `aggregate_dataset`：\n");
+                for (ObjectNode ds : pageDatasets) {
+                    List<String> colNames = new ArrayList<>();
+                    JsonNode cols = ds.get("columns");
+                    if (cols != null && cols.isArray()) {
+                        for (JsonNode c : cols) {
+                            String cn = c.path("name").asText("").trim();
+                            if (!cn.isEmpty()) colNames.add(cn);
+                        }
+                    }
+                    userPrompt.append("- datasetId=`").append(ds.path("datasetId").asText())
+                            .append("`（").append(ds.path("label").asText())
+                            .append("，共 ").append(ds.path("rowCount").asInt(0)).append(" 行");
+                    if (ds.path("truncated").asBoolean(false)) {
+                        userPrompt.append("/源表 ").append(ds.path("sourceTotal").asInt(0)).append(" 行");
+                    }
+                    if (!colNames.isEmpty()) {
+                        userPrompt.append("，字段：").append(cap(String.join(", ", colNames), 240));
+                    }
+                    userPrompt.append("）\n");
+                }
+            }
             String ctxStr = cap(Json.write(pageCtx), MAX_PAGE_CONTEXT_CHARS);
-            userPrompt.append("\n\n【当前页面可见快照】\n").append(ctxStr);
+            userPrompt.append(ctxStr);
         }
         msgs.addObject().put("role", "user").put("content", userPrompt.toString());
         return msgs;
@@ -1350,11 +1486,19 @@ public class AppAssistantService {
         StringBuilder sb = new StringBuilder();
         String assistantName = cfg.name() == null || cfg.name().isBlank() ? AppAssistantConfigService.DEFAULT_NAME : cfg.name();
         var now = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault());
+        var ymFmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM");
         String todayStr = now.toLocalDate().toString();
         String yesterdayStr = now.toLocalDate().minusDays(1).toString();
+        String thisMonthStr = now.toLocalDate().format(ymFmt);
+        String prevMonthStr = now.toLocalDate().minusMonths(1).format(ymFmt);
         String nowStr = now.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (xxx)"));
         sb.append("你是应用「").append(app.name()).append("」内置的 AI 助手「").append(assistantName).append("」。\n");
-        sb.append("【当前时间】").append(nowStr).append("（今天=").append(todayStr).append("，昨天=").append(yesterdayStr).append("）。\n");
+        sb.append("【当前时间】").append(nowStr)
+                .append("（今天=").append(todayStr)
+                .append("，昨天=").append(yesterdayStr)
+                .append("，本月=").append(thisMonthStr)
+                .append("，上月=").append(prevMonthStr)
+                .append("）。\n");
         if (cfg.systemPersona() != null && !cfg.systemPersona().isBlank()) {
             sb.append("【口吻】").append(cfg.systemPersona()).append('\n');
         }
@@ -1366,7 +1510,7 @@ public class AppAssistantService {
                 """);
         if (hasTools) {
             sb.append("""
-                3. **先查数再作答**：凡涉实时计数、对比或分组汇总，必须先调工具取数，必要时调 `aggregate_dataset`（或 `cloud_aggregate`）做确定性计算，禁止肉眼心算或凭记忆猜测；若接口分页受限须坦诚说明范围；两步接口（如先取 SQL 再执行）主动连续调用完成。
+                3. **先查数再作答**：凡涉实时计数、跨期对比、归因或分组汇总，必须先调工具取数，并用 `compare_periods`、`aggregate_dataset`（或 `cloud_aggregate`）做确定性 BigDecimal 计算，禁止肉眼心算或凭记忆猜测；若接口分页受限（`truncated=true`）须先按条件补齐或坦诚说明范围；两步接口（如先取 SQL 再执行）主动连续调用完成。
                 """);
         }
         switch (mode) {
@@ -1380,9 +1524,11 @@ public class AppAssistantService {
             case CAUSAL_COMPARE -> sb.append("""
 
                 【本轮回答要求：差异与归因分析】
-                - **先说能由数据直接验证的主要变化**（1～2 句点明核心差值、变化幅度及最突出的分组/类别/状态变化）。
-                - **再给精简证据**（用核实过的分组/对比数字支撑，不堆砌无关背景或套话）。
-                - **严格区分「数据差异」与「业务根因」**：当现有表/字段只能说明“哪里多了/少了”而无法证明真实原因时，**必须明确列出还缺什么数据、字段或记录才能判断原因**（如故障/停机日志、排班人数与处理时长、产线负荷/来料批次等）；严禁把主观猜测写成已证实原因。
+                - **标准执行流**：
+                  1. 先核实基准期与对比期**两期的数据覆盖完整性**（若 `truncated=true` 必须先加时间条件或翻页拉齐，绝不用截断后的半截数据下结论）。
+                  2. 必须调用 `compare_periods`（跨期对比与维度贡献拆解）或 `aggregate_dataset`（含 `compareSeries`），直接采用引擎返回的精确 `delta`、`growth_pct` 和各维度 `contribution_pct`；**严禁心算、估算或在正文里反复自我纠正**。
+                  3. **先说能由数据直接验证的主要变化**（开头 1～2 句直接给出核实后的基期值、目标期值、变化量 `delta` 与增长率 `growth_pct`），随后按贡献度由高到低列出数据可验证的 Top 拉动/拖累维度、细分指标或备注原因。
+                  4. **严格区分「数据差异」与「业务根因」**：对当前表中未记录的外部因素（如营销活动、调价策略、宏观淡旺季、排班/停机/来料等），**必须明确列出还缺什么数据或记录才能判断真实原因**；严禁把主观猜测写成已证实原因。
                 - 仅在对比维度较多且确实有助于阅读时，才选用单个轻量 `:::table` 或 `:::chart`；不要为了装饰强行堆砌 `:::kpi` 或 `:::next`。
 
                 【可选视觉组件（仅在确有帮助时使用，单对象 JSON，独占一行 `:::` 结束）】
@@ -1419,7 +1565,11 @@ public class AppAssistantService {
         sb.append('\n');
         if (who != null && !who.anonymous()) {
             sb.append("【当前访客】").append(who.name() != null && !who.name().isBlank() ? who.name() : who.loginName())
-                    .append("（").append(who.loginName()).append(who.admin() ? "，管理员" : "，成员").append("）\n");
+                    .append("（").append(who.loginName()).append(who.admin() ? "，管理员" : "，成员");
+            if (!who.admin() && who.menus() != null && !who.menus().isEmpty()) {
+                sb.append("；可访问菜单：").append(String.join("、", who.menus()));
+            }
+            sb.append("）\n");
         }
         if (cfg.knowledgeText() != null && !cfg.knowledgeText().isBlank()) {
             sb.append("\n【专属业务口径】\n").append(cap(cfg.knowledgeText(), 3500)).append('\n');
@@ -1432,7 +1582,8 @@ public class AppAssistantService {
             sb.append("\n【应用结构参考】\n").append(repoBrief).append('\n');
         }
         if (cloudOn) {
-            var tables = cloud.tables(app.id());
+            CloudPolicy.Who effectiveWho = who == null ? CloudPolicy.Who.ANON : who;
+            var tables = filterReadableTables(app.id(), cloud.tables(app.id()), effectiveWho);
             if (!tables.isEmpty()) {
                 sb.append("\n【云表（cloud_query / cloud_aggregate）】\n");
                 for (var t : tables) {
@@ -1500,27 +1651,33 @@ public class AppAssistantService {
         }
     }
 
-    private ArrayNode buildToolDefs(boolean cloudOn, boolean hasSources, boolean hasBitables, boolean hasMcp) {
+    private ArrayNode buildToolDefs(boolean cloudOn, boolean hasSources, boolean hasBitables,
+                                    boolean hasMcp, boolean hasPageDatasets) {
         ArrayNode tools = Json.M.createArrayNode();
         if (cloudOn) {
             tools.add(tool("cloud_list_tables", "列出当前应用云服务数据库的全部表名与字段结构", Json.obj()));
             ObjectNode cq = Json.obj();
             cq.putObject("table").put("type", "string").put("description", "云表名称");
-            cq.putObject("where").put("type", "object").put("description", "可选过滤条件（如 {\"status\":\"正常\",\"amount__gte\":\"100\"}）");
+            cq.putObject("where").put("type", "object").put("description",
+                    "可选过滤条件，支持等值与后缀运算符：__gte、__lte、__gt、__lt、__ne、__like、__in（如 {\"status\":\"正常\",\"report_date__gte\":\"2026-09-01\",\"report_date__lte\":\"2026-10-31\"}）");
             cq.putObject("order").put("type", "string").put("description", "可选排序（如 -created_at）");
-            cq.putObject("limit").put("type", "integer").put("description", "最多拉取行数（1-500，默认200）");
-            tools.add(tool("cloud_query", "按当前访客权限只读查询云表记录并自动存入分析数据集（返回 datasetId 供 aggregate_dataset 精确汇总）", cq, "table"));
+            cq.putObject("limit").put("type", "integer").put("description", "最多拉取行数（1-2000，默认500；服务端自动翻页并如实返回 sourceTotal 与 truncated）");
+            cq.putObject("offset").put("type", "integer").put("description", "可选起始偏移量（默认0，用于继续翻页）");
+            tools.add(tool("cloud_query", "按当前访客权限只读查询云表记录并自动存入分析数据集（返回 datasetId 供 compare_periods / aggregate_dataset 精确汇总）", cq, "table"));
 
             ObjectNode ca = Json.obj();
             ca.putObject("table").put("type", "string").put("description", "云表名称");
             ca.putObject("groupBy").put("type", "array").putObject("items").put("type", "string");
+            ca.putObject("dateGroupBy").put("type", "object").put("description",
+                    "可选日期分桶分组，格式 {\"field\":\"日期列名\",\"grain\":\"month|day|week|quarter\"}");
             ca.putObject("count").put("type", "boolean");
             ca.putObject("sum").put("type", "array").putObject("items").put("type", "string");
             ca.putObject("avg").put("type", "array").putObject("items").put("type", "string");
             ca.putObject("min").put("type", "array").putObject("items").put("type", "string");
             ca.putObject("max").put("type", "array").putObject("items").put("type", "string");
-            ca.putObject("where").put("type", "object");
-            tools.add(tool("cloud_aggregate", "在数据库侧按访客权限直接做精确聚合（count/sum/avg/min/max/groupBy），适合云表全量统计", ca, "table"));
+            ca.putObject("where").put("type", "object").put("description",
+                    "可选过滤条件，支持等值与后缀运算符：__gte、__lte、__gt、__lt、__ne、__like、__in");
+            tools.add(tool("cloud_aggregate", "在数据库侧按访客权限直接做精确聚合（count/sum/avg/min/max/groupBy/dateGroupBy），并将聚合结果注册为 datasetId 返回", ca, "table"));
         }
         if (hasSources) {
             tools.add(tool("source_list", "查看当前应用已绑定的全部企业数据源及参数契约", Json.obj()));
@@ -1543,20 +1700,220 @@ public class AppAssistantService {
             mc.putObject("arguments").put("type", "object").put("description", "参数对象，如 {\"query\":\"口径说明\"}");
             tools.add(tool("mcp_call", "检索已挂载的企业知识库或调用受控只读 MCP 工具", mc, "server"));
         }
-        if (cloudOn || hasSources || hasBitables) {
+        if (cloudOn || hasSources || hasBitables || hasPageDatasets) {
             ObjectNode ag = Json.obj();
-            ag.putObject("datasetId").put("type", "string").put("description", "查数工具返回的 datasetId（如 ds_1）");
+            ag.putObject("datasetId").put("type", "string").put("description", "查数工具或当前页面自动载入的 datasetId（如 ds_1）");
             ag.putObject("filters").put("type", "array").put("description", "可选过滤数组 [{field, op: eq|ne|gt|gte|lt|lte|contains|in|not_empty, value}]");
             ag.putObject("groupBy").put("type", "array").put("description", "分组字段名数组（空数组表示全量总计）").putObject("items").put("type", "string");
+            ag.putObject("dateGrain").put("type", "string").put("description", "可选日期分桶粒度：month|day|week|quarter（把日期或时间戳列提取为 YYYY-MM / YYYY-MM-DD / YYYY-Www / YYYY-Q#）");
+            ag.putObject("dateField").put("type", "string").put("description", "可选：配合 dateGrain 使用的日期列名（未填时默认作用于 groupBy 第一列）");
             ag.putObject("metrics").put("type", "array").put("description", "统计指标数组 [{op: count|sum|avg|min|max|distinct_count, field, alias}]");
             ag.putObject("sortBy").put("type", "string").put("description", "排序字段或指标别名");
             ag.putObject("sortDir").put("type", "string").put("description", "desc 或 asc");
             ag.putObject("limit").put("type", "integer").put("description", "返回最多分组行数（TopN）");
             ag.putObject("shareOf").put("type", "string").put("description", "可选：为指定指标别名自动计算各分组占比（_share_pct）");
-            ag.putObject("compareSeries").put("type", "boolean").put("description", "可选：单维度有序序列（如月份）自动计算逐期环比（_mom_pct）");
-            tools.add(tool("aggregate_dataset", "服务端 BigDecimal 确定性统计引擎：对已获取的数据集做精确过滤、分组、求和、均值、TopN、占比与环比计算", ag, "datasetId"));
+            ag.putObject("compareSeries").put("type", "boolean").put("description", "可选：单维度有序序列（如月份）强制按时间正序计算所有数值指标的逐期环比差值（_mom_delta）与环比增幅（_mom_pct）");
+            ag.putObject("compareMetric").put("type", "string").put("description", "可选：配合 compareSeries 仅对指定指标别名计算环比（留空则计算全部数值指标）");
+            tools.add(tool("aggregate_dataset", "服务端 BigDecimal 确定性统计引擎：对已获取或页面载入的数据集做精确过滤、日期分桶、分组、求和、均值、TopN、占比与环比计算", ag, "datasetId"));
+
+            ObjectNode cp = Json.obj();
+            cp.putObject("datasetId").put("type", "string").put("description", "数据集 ID（来自查数工具、cloud_aggregate 或当前页面自动载入的 datasetId）");
+            cp.putObject("periodField").put("type", "string").put("description", "时间或周期字段名（如 month、date、created_at）");
+            cp.putObject("dateGrain").put("type", "string").put("description", "可选日期粒度：month|day|week|quarter（从日期/时间戳提取 YYYY-MM / YYYY-MM-DD / YYYY-Www / YYYY-Q#）");
+            cp.putObject("basePeriod").put("type", "string").put("description", "基准期取值（如 2026-09 或 9月）");
+            cp.putObject("targetPeriod").put("type", "string").put("description", "对比目标期取值（如 2026-10 或 10月）");
+            cp.putObject("filters").put("type", "array").put("description", "可选前置过滤数组 [{field, op: eq|ne|gt|gte|lt|lte|contains|in|not_empty, value}]");
+            cp.putObject("groupBy").put("type", "array").put("description", "可选归因拆解维度（1~2 个字段，如 [\"region\"]、[\"category\"]、[\"reason\"]），自动计算每组 delta、growth_pct 与 contribution_pct").putObject("items").put("type", "string");
+            cp.putObject("metrics").put("type", "array").put("description", "统计指标数组 [{op: sum|avg|count|distinct_count|min|max, field, alias}]（默认 [{op:\"count\", alias:\"rows\"}]）");
+            cp.putObject("primaryMetric").put("type", "string").put("description", "可选：指定按哪个指标的 |delta| 倒序排列归因拆解（默认取第一个指标）");
+            cp.putObject("limit").put("type", "integer").put("description", "最多返回归因分组数（1~100，默认 30，超出自动汇总为 other）");
+            tools.add(tool("compare_periods", "服务端 BigDecimal 精确跨期对比与归因拆解引擎：一步算出两期整体 delta/growth_pct 及各维度 contribution_pct（贡献度）", cp, "datasetId", "periodField", "basePeriod", "targetPeriod"));
         }
         return tools;
+    }
+
+    /** 将页面实时上下文里的 tables 与 custom 对象数组自动载入服务端精确统计引擎，让纯前端/Excel 看板也享受 BigDecimal 统计与跨期归因。 */
+    private static List<ObjectNode> ingestPageContext(JsonNode pageCtx, AssistantDataAggregator aggregator) {
+        List<ObjectNode> registered = new ArrayList<>();
+        if (pageCtx == null || !pageCtx.isObject() || pageCtx.isEmpty() || aggregator == null) return registered;
+
+        // 1) pageContext.tables: [{caption?, headers: [...], rows: [[...]], totalRows?}]
+        JsonNode tables = pageCtx.get("tables");
+        if (tables != null && tables.isArray()) {
+            int tIdx = 0;
+            for (JsonNode tbl : tables) {
+                if (tIdx >= 4 || !tbl.isObject()) break;
+                JsonNode rowsNode = tbl.get("rows");
+                if (rowsNode == null || !rowsNode.isArray() || rowsNode.isEmpty()) continue;
+                List<String> headers = new ArrayList<>();
+                JsonNode headersNode = tbl.get("headers");
+                if (headersNode != null && headersNode.isArray()) {
+                    for (JsonNode h : headersNode) {
+                        headers.add(h.asText("").trim());
+                    }
+                }
+                List<Map<String, Object>> parsedRows = new ArrayList<>();
+                for (JsonNode r : rowsNode) {
+                    if (r == null) continue;
+                    if (r.isArray()) {
+                        Map<String, Object> rowMap = new LinkedHashMap<>();
+                        for (int i = 0; i < r.size(); i++) {
+                            String col = (i < headers.size() && !headers.get(i).isEmpty())
+                                    ? headers.get(i) : ("col_" + (i + 1));
+                            rowMap.put(col, coercePageCell(r.get(i)));
+                        }
+                        if (!rowMap.isEmpty()) parsedRows.add(rowMap);
+                    } else if (r.isObject()) {
+                        parsedRows.add(flattenJsonObject(r));
+                    }
+                }
+                if (!parsedRows.isEmpty()) {
+                    tIdx++;
+                    String caption = tbl.path("caption").asText("").trim();
+                    String label = caption.isEmpty() ? ("页面表格" + tIdx) : ("页面表格:" + cap(caption, 32));
+                    int sourceTotal = tbl.path("totalRows").asInt(tbl.path("sourceTotal").asInt(parsedRows.size()));
+                    registered.add(aggregator.storeTableRows(label, parsedRows, Math.max(sourceTotal, parsedRows.size())));
+                }
+            }
+        }
+
+        // 2) pageContext.custom: 优先提取开发者通过 registerContext 注册的结构化对象数组
+        JsonNode custom = pageCtx.get("custom");
+        if (custom != null && !custom.isNull()) {
+            ingestCustomNode(custom, "页面数据", aggregator, registered, 0);
+        }
+        return registered;
+    }
+
+    private static void ingestCustomNode(JsonNode node, String prefix, AssistantDataAggregator aggregator,
+                                         List<ObjectNode> registered, int depth) {
+        if (node == null || node.isNull() || registered.size() >= 8 || depth > 2) return;
+        if (node.isArray()) {
+            if (isRecordObjectArray(node)) {
+                List<Map<String, Object>> rows = extractRowsFromArray(node);
+                if (!rows.isEmpty()) {
+                    registered.add(aggregator.storeTableRows(prefix, rows, rows.size()));
+                }
+                return;
+            }
+            int idx = 0;
+            for (JsonNode item : node) {
+                if (registered.size() >= 8) break;
+                idx++;
+                if (item.isArray() && isRecordObjectArray(item)) {
+                    List<Map<String, Object>> rows = extractRowsFromArray(item);
+                    if (!rows.isEmpty()) {
+                        registered.add(aggregator.storeTableRows(prefix + idx, rows, rows.size()));
+                    }
+                } else if (item.isObject()) {
+                    ingestCustomNode(item, prefix, aggregator, registered, depth + 1);
+                }
+            }
+        } else if (node.isObject()) {
+            var it = node.fields();
+            while (it.hasNext() && registered.size() < 8) {
+                var e = it.next();
+                String key = e.getKey();
+                JsonNode val = e.getValue();
+                if (val == null || val.isNull()) continue;
+                if (val.isArray() && isRecordObjectArray(val)) {
+                    List<Map<String, Object>> rows = extractRowsFromArray(val);
+                    if (!rows.isEmpty()) {
+                        registered.add(aggregator.storeTableRows(prefix + ":" + cap(key, 32), rows, rows.size()));
+                    }
+                } else if (val.isObject() && depth < 2) {
+                    ingestCustomNode(val, prefix + ":" + cap(key, 24), aggregator, registered, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static boolean isRecordObjectArray(JsonNode arr) {
+        if (arr == null || !arr.isArray() || arr.isEmpty()) return false;
+        int objCount = 0;
+        int nestedArrayObjCount = 0;
+        for (JsonNode item : arr) {
+            if (item == null || item.isNull()) continue;
+            if (!item.isObject()) return false;
+            objCount++;
+            // 如果数组元素本身像一个容器对象（所有值都是嵌套数组/对象），则拆开其内部字段而不是把容器当单行记录
+            boolean hasScalar = false;
+            boolean hasRecordArrayChild = false;
+            var fit = item.fields();
+            while (fit.hasNext()) {
+                JsonNode fv = fit.next().getValue();
+                if (fv.isValueNode()) hasScalar = true;
+                else if (fv.isArray() && !fv.isEmpty() && fv.get(0).isObject()) hasRecordArrayChild = true;
+            }
+            if (hasRecordArrayChild && (!hasScalar || arr.size() == 1)) nestedArrayObjCount++;
+        }
+        return objCount > 0 && nestedArrayObjCount < objCount;
+    }
+
+    private static List<Map<String, Object>> extractListRows(JsonNode tree) {
+        if (tree == null || tree.isNull()) return List.of();
+        if (tree.isArray()) return extractRowsFromArray(tree);
+        if (!tree.isObject()) return List.of();
+        for (String key : List.of("rows", "items", "list", "records")) {
+            JsonNode child = tree.get(key);
+            if (child != null && child.isArray()) return extractRowsFromArray(child);
+        }
+        return List.of();
+    }
+
+    private static List<Map<String, Object>> extractRowsFromArray(JsonNode arr) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (arr == null || !arr.isArray()) return out;
+        for (JsonNode item : arr) {
+            if (item == null || item.isNull()) continue;
+            if (item.isObject()) out.add(flattenJsonObject(item));
+            else out.add(Map.of("value", coercePageCell(item)));
+        }
+        return out;
+    }
+
+    private static Map<String, Object> flattenJsonObject(JsonNode obj) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        var it = obj.fields();
+        while (it.hasNext()) {
+            var e = it.next();
+            JsonNode v = e.getValue();
+            if (v != null && v.isObject() && v.size() <= 8) {
+                var sub = v.fields();
+                while (sub.hasNext()) {
+                    var se = sub.next();
+                    map.put(e.getKey() + "." + se.getKey(), coercePageCell(se.getValue()));
+                }
+            } else {
+                map.put(e.getKey(), coercePageCell(v));
+            }
+        }
+        return map;
+    }
+
+    private static Object coercePageCell(JsonNode v) {
+        if (v == null || v.isNull()) return null;
+        if (v.isNumber()) return v.decimalValue();
+        if (v.isBoolean()) return v.booleanValue();
+        if (v.isTextual()) {
+            String s = v.asText().trim();
+            if (!s.isEmpty() && s.length() <= 24 && NUMERIC_CELL_RE.matcher(s).matches()) {
+                // 避免把前导零编号（如 "00123"）错转为数字
+                String unsigned = (s.startsWith("+") || s.startsWith("-")) ? s.substring(1) : s;
+                if (!(unsigned.length() > 1 && unsigned.startsWith("0") && unsigned.charAt(1) != '.')) {
+                    try {
+                        return new java.math.BigDecimal(s.replace(",", ""));
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
+            return s;
+        }
+        if (v.isArray()) {
+            List<String> parts = new ArrayList<>();
+            for (JsonNode n : v) parts.add(n.asText(""));
+            return String.join(", ", parts);
+        }
+        return v.toString();
     }
 
     private List<Map<String, Object>> listEnabledBitables(String ws, boolean enabled) {
@@ -1637,6 +1994,7 @@ public class AppAssistantService {
             case "bitable_list" -> "正在拉取飞书多维表格数据…";
             case "mcp_call" -> "正在检索企业知识库「" + cap(args.path("server").asText(""), 24) + "」…";
             case "aggregate_dataset" -> "正在用精确统计引擎汇总与对比数据…";
+            case "compare_periods" -> "正在用精确统计引擎执行跨期对比与归因拆解…";
             default -> "正在分析处理…";
         };
     }
@@ -1661,6 +2019,19 @@ public class AppAssistantService {
             map.put(key, item);
         }
         return new ArrayList<>(map.values());
+    }
+
+    private List<Map<String, Object>> filterReadableTables(String appId, List<Map<String, Object>> tables, CloudPolicy.Who who) {
+        if (tables == null || tables.isEmpty()) return List.of();
+        if (who != null && (who.admin() || who.consoleAdmin())) return tables;
+        List<Map<String, Object>> out = new ArrayList<>(tables.size());
+        for (var t : tables) {
+            String name = t.get("name") == null ? "" : String.valueOf(t.get("name"));
+            if (!name.isEmpty() && cloud.canReadTable(appId, name, who)) {
+                out.add(t);
+            }
+        }
+        return out;
     }
 
     private static String cap(String s, int max) {

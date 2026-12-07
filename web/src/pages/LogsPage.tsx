@@ -560,7 +560,7 @@ function TaskLogsWorkbench({ onJumpSandboxes }: { onJumpSandboxes?: () => void }
         offset,
       }),
     placeholderData: keepPreviousData,
-    refetchInterval: autoRefreshList ? 4000 : false,
+    refetchInterval: autoRefreshList ? () => (typeof document !== 'undefined' && document.hidden ? false : 4000) : false,
   });
 
   const clearCustomDate = () => {
@@ -947,7 +947,7 @@ function TaskDiagnosticPane({
     if (!task?.active || !liveFollow) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
-      if (cancelled) return;
+      if (cancelled || (typeof document !== 'undefined' && document.hidden)) return;
       try {
         const [delta, rlog] = await Promise.all([
           api.opsTaskEvents(taskId, lastSeqRef.current),

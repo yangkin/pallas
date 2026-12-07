@@ -331,7 +331,6 @@ public class HelpService {
         Stream s = p.stream();
         StringBuilder text = new StringBuilder();
         String error = null;
-        JsonNode lastUsage = null;
         com.tcl.csot.zhiye.service.llm.LlmRoute route = p.route();
         long t0 = System.currentTimeMillis();
         try {
@@ -341,6 +340,7 @@ public class HelpService {
             boolean imagesStripped = false;
             boolean lengthRetried = false;
             for (int attempt = 0; attempt < 3; attempt++) {
+                JsonNode roundUsage = null;
                 HttpResponse<InputStream> res = callUpstreamWithThinkingFallback(route, reqBytes);
                 try (InputStream in = res.body()) {
                     s.in = in;
@@ -427,7 +427,7 @@ public class HelpService {
                             break;
                         }
                         JsonNode u = UsageService.findUsage(n);
-                        if (u != null) lastUsage = u;
+                        if (u != null) roundUsage = u;
                         JsonNode choice0 = n.path("choices").path(0);
                         String fr = choice0.path("finish_reason").asText("");
                         if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
@@ -478,6 +478,10 @@ public class HelpService {
                         error = "回答在生成过程中连接中断，以上内容可能不完整，请重试。";
                     }
                     break;
+                } finally {
+                    if (roundUsage != null) {
+                        try { usage.record(null, s.ws, null, s.conversationId, null, "help", route.provider(), route.model(), roundUsage); } catch (Exception ignored) { }
+                    }
                 }
             }
         } catch (Exception e) {
@@ -490,9 +494,6 @@ public class HelpService {
             }
         } finally {
             active.remove(s.conversationId, s);
-            if (lastUsage != null) {
-                try { usage.record(null, route.provider(), route.model(), lastUsage); } catch (Exception ignored) { }
-            }
         }
         String status = s.cancelled() ? "stopped" : error != null ? "error" : "done";
         HelpRepository.Message saved = null;

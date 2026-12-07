@@ -68,16 +68,21 @@ class SitePreviewHostTest extends IntegrationTest {
         JsonNode app = c.ok(c.get("/api/apps/" + appId));
         String previewUrl = app.path("previewUrl").asText();
         assertThat(previewUrl).startsWith("https://zhiye.example.com/p/");
-        String buildId = previewUrl.replaceAll(".*/p/([^/]+)/index.html", "$1");
+        String signedSeg = previewUrl.replaceAll(".*/p/([^/]+)/index.html", "$1");
+        String rawBuildId = signedSeg.split("\\.")[0];
 
-        // 主站同源 + /p/{buildId}/index.html：200，仍带 data-loc，并用 CSP sandbox 隔离主站登录态
+        // 未签名裸 /p/{buildId}/index.html 必须 401 拦截（双域名均生效）
+        assertThat(getWithHost(local("https://zhiye.example.com/p/" + rawBuildId + "/index.html"), "zhiye.example.com").status()).isEqualTo(401);
+        assertThat(getWithHost(local("http://preview.localhost:8083/p/" + rawBuildId + "/index.html"), "preview.localhost:8083").status()).isEqualTo(401);
+
+        // 主站同源 + /p/{signedSeg}/index.html：200，仍带 data-loc，并用 CSP sandbox 隔离主站登录态
         Res preview = getWithHost(local(previewUrl), "zhiye.example.com");
         assertThat(preview.status()).as(preview.body()).isEqualTo(200);
         assertThat(preview.body()).contains("data-loc=\"src/App.tsx:");
         assertThat(preview.csp()).contains("sandbox").doesNotContain("allow-same-origin");
 
         // 原预览域名仍能直接服务预览（供尚未切换的部署平滑回退）
-        Res legacy = getWithHost(local("http://preview.localhost:8083/p/" + buildId + "/index.html"), "preview.localhost:8083");
+        Res legacy = getWithHost(local("http://preview.localhost:8083/p/" + signedSeg + "/index.html"), "preview.localhost:8083");
         assertThat(legacy.status()).as(legacy.body()).isEqualTo(200);
         assertThat(legacy.body()).contains("data-loc=\"src/App.tsx:");
         assertThat(legacy.csp()).contains("sandbox").doesNotContain("allow-same-origin");

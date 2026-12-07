@@ -62,18 +62,18 @@ public class CloudConsoleController {
     private CloudService.Cloud c(String appId) { return cloud.forOwner(principal.workspaceId(), appId); }
     private CloudService.Cloud sc(String appId) { return storage.forOwner(principal.workspaceId(), appId); }
 
-    private CloudPolicy.Who admin(String appId) { return access.previewWho(appId, "admin"); }
+    private CloudPolicy.Who admin(String appId) { return access.previewWho(appId, "admin").asConsoleAdmin(); }
 
     // ---------- 访问设置 ----------
-    public record AccessBody(String level, List<String> members, List<String> admins) {}
+    public record AccessBody(String level, List<String> members, List<String> admins, AccessService.RbacConfig rbac) {}
 
-    @GetMapping("/access")
+    @GetMapping({"/access", "/cloud/console/access"})
     public Map<String, Object> getAccess(@PathVariable String appId) { return access.view(app(appId)); }
 
-    @PutMapping("/access")
+    @PutMapping({"/access", "/cloud/console/access"})
     public Map<String, Object> putAccess(@PathVariable String appId, @RequestBody AccessBody body) {
         AppRow a = app(appId);
-        access.update(a, body.level(), body.members(), body.admins());
+        access.update(a, body.level(), body.members(), body.admins(), body.rbac());
         return access.view(a);
     }
 

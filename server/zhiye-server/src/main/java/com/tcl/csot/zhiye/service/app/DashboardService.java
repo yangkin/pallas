@@ -520,17 +520,18 @@ public class DashboardService {
         m.put("buildsTotal", count("select count(*) from build b join app a on a.id = b.app_id where " + aPred + " and a.deleted_at is null and b.created_at >= ? and b.created_at < ?",
                 concat(ctx.wsParams(), new Object[]{ctx.startTs, ctx.endTs})));
 
+        String muWsPred = ctx.wsPred("coalesce(mu.workspace_id, t.workspace_id)");
         var usageAgg = jdbc.sql("""
                 select
                   count(*) filter (where mu.created_at >= ? and mu.created_at < ?) as calls,
-                  coalesce(sum(mu.input_tokens) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as in_tok,
-                  coalesce(sum(mu.output_tokens) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as out_tok,
-                  coalesce(sum(mu.input_tokens + mu.output_tokens) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as prev_tok,
+                  coalesce(sum(mu.input_tokens::bigint) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as in_tok,
+                  coalesce(sum(mu.output_tokens::bigint) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as out_tok,
+                  coalesce(sum(mu.input_tokens::bigint + mu.output_tokens::bigint) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as prev_tok,
                   coalesce(sum(mu.cost) filter (where mu.created_at >= ? and mu.created_at < ?), 0) as cost
                 from model_usage mu
-                join task t on t.id = mu.task_id
+                left join task t on t.id = mu.task_id
                 where %s
-                """.formatted(tPred))
+                """.formatted(muWsPred))
                 .params(concat(
                         new Object[]{
                                 ctx.startTs, ctx.endTs,
@@ -743,15 +744,16 @@ public class DashboardService {
 
         Map<LocalDate, long[]> llmByDay = new HashMap<>();
         Map<LocalDate, Double> costByDay = new HashMap<>();
+        String trendMuPred = ctx.wsPred("coalesce(mu.workspace_id, t.workspace_id)");
         jdbc.sql("""
                 select (mu.created_at at time zone 'Asia/Shanghai')::date as d,
-                  coalesce(sum(mu.input_tokens + mu.output_tokens), 0) as tok,
+                  coalesce(sum(mu.input_tokens::bigint + mu.output_tokens::bigint), 0) as tok,
                   count(*) as calls,
                   coalesce(sum(mu.cost), 0) as cost
-                from model_usage mu join task t on t.id = mu.task_id
+                from model_usage mu left join task t on t.id = mu.task_id
                 where %s and mu.created_at >= ? and mu.created_at < ?
                 group by 1
-                """.formatted(tPred))
+                """.formatted(trendMuPred))
                 .params(concat(ctx.wsParams(), new Object[]{tStartTs, ctx.endTs}))
                 .query((rs, i) -> {
                     LocalDate day = rs.getObject("d", LocalDate.class);
@@ -1182,12 +1184,13 @@ public class DashboardService {
                   group by workspace_id
                 ) tc on tc.workspace_id = w.id
                 left join (
-                  select t.workspace_id,
-                    coalesce(sum(mu.input_tokens + mu.output_tokens), 0) as tokens,
+                  select coalesce(mu.workspace_id, t.workspace_id) as workspace_id,
+                    coalesce(sum(mu.input_tokens::bigint + mu.output_tokens::bigint), 0) as tokens,
                     coalesce(sum(mu.cost), 0) as cost
-                  from model_usage mu join task t on t.id = mu.task_id
+                  from model_usage mu left join task t on t.id = mu.task_id
                   where mu.created_at >= ? and mu.created_at < ?
-                  group by t.workspace_id
+                    and coalesce(mu.workspace_id, t.workspace_id) is not null
+                  group by coalesce(mu.workspace_id, t.workspace_id)
                 ) mc on mc.workspace_id = w.id
                 left join (
                   select a.workspace_id,
@@ -1559,17 +1562,17 @@ public class DashboardService {
 
     private Map<String, Object> llmSection(FilterCtx ctx, String platformToken) {
         Map<String, Object> m = new LinkedHashMap<>();
-        String tPred = ctx.wsPred("t.workspace_id");
+        String muWsPred = ctx.wsPred("coalesce(mu.workspace_id, t.workspace_id)");
         Object[] winWs = concat(ctx.wsParams(), new Object[]{ctx.startTs, ctx.endTs});
 
         var tot = jdbc.sql("""
                 select count(*) as calls,
-                  coalesce(sum(mu.input_tokens), 0) as in_tok,
-                  coalesce(sum(mu.output_tokens), 0) as out_tok,
+                  coalesce(sum(mu.input_tokens::bigint), 0) as in_tok,
+                  coalesce(sum(mu.output_tokens::bigint), 0) as out_tok,
                   coalesce(sum(mu.cost), 0) as cost
-                from model_usage mu join task t on t.id = mu.task_id
+                from model_usage mu left join task t on t.id = mu.task_id
                 where %s and mu.created_at >= ? and mu.created_at < ?
-                """.formatted(tPred)).params(winWs).query((rs, i) -> {
+                """.formatted(muWsPred)).params(winWs).query((rs, i) -> {
             long inTok = rs.getLong("in_tok");
             long outTok = rs.getLong("out_tok");
             BigDecimal cost = rs.getBigDecimal("cost");
@@ -1586,14 +1589,14 @@ public class DashboardService {
         m.put("byModel", jdbc.sql("""
                 select mu.provider, coalesce(nullif(mu.model, ''), 'default') as model,
                   count(*) as calls,
-                  coalesce(sum(mu.input_tokens), 0) as in_tok,
-                  coalesce(sum(mu.output_tokens), 0) as out_tok,
+                  coalesce(sum(mu.input_tokens::bigint), 0) as in_tok,
+                  coalesce(sum(mu.output_tokens::bigint), 0) as out_tok,
                   coalesce(sum(mu.cost), 0) as cost
-                from model_usage mu join task t on t.id = mu.task_id
+                from model_usage mu left join task t on t.id = mu.task_id
                 where %s and mu.created_at >= ? and mu.created_at < ?
                 group by mu.provider, 2
-                order by (coalesce(sum(mu.input_tokens), 0) + coalesce(sum(mu.output_tokens), 0)) desc
-                """.formatted(tPred)).params(winWs).query((rs, i) -> {
+                order by (coalesce(sum(mu.input_tokens::bigint), 0) + coalesce(sum(mu.output_tokens::bigint), 0)) desc
+                """.formatted(muWsPred)).params(winWs).query((rs, i) -> {
             long inTok = rs.getLong("in_tok");
             long outTok = rs.getLong("out_tok");
             long calls = rs.getLong("calls");
@@ -1611,16 +1614,16 @@ public class DashboardService {
         }).list());
 
         m.put("byTaskType", jdbc.sql("""
-                select t.type as task_type,
+                select coalesce(nullif(nullif(mu.stage, ''), 'unknown'), nullif(t.type, ''), 'unknown') as task_type,
                   count(*) as calls,
-                  coalesce(sum(mu.input_tokens), 0) as in_tok,
-                  coalesce(sum(mu.output_tokens), 0) as out_tok,
+                  coalesce(sum(mu.input_tokens::bigint), 0) as in_tok,
+                  coalesce(sum(mu.output_tokens::bigint), 0) as out_tok,
                   coalesce(sum(mu.cost), 0) as cost
-                from model_usage mu join task t on t.id = mu.task_id
+                from model_usage mu left join task t on t.id = mu.task_id
                 where %s and mu.created_at >= ? and mu.created_at < ?
-                group by t.type
-                order by (coalesce(sum(mu.input_tokens), 0) + coalesce(sum(mu.output_tokens), 0)) desc
-                """.formatted(tPred)).params(winWs).query((rs, i) -> {
+                group by 1
+                order by (coalesce(sum(mu.input_tokens::bigint), 0) + coalesce(sum(mu.output_tokens::bigint), 0)) desc
+                """.formatted(muWsPred)).params(winWs).query((rs, i) -> {
             long inTok = rs.getLong("in_tok");
             long outTok = rs.getLong("out_tok");
             BigDecimal cost = rs.getBigDecimal("cost");

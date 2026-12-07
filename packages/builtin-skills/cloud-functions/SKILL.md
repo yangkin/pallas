@@ -26,19 +26,29 @@ export type DbOp =
   | { op: 'update'; table: string; id: number; row: Row }
   | { op: 'remove'; table: string; id: number }
   | { op: 'increment'; table: string; id: number; column: string; delta: number; min?: number; max?: number }
+export interface FnDb {
+  list(table: string, query?: Record<string, unknown>): Promise<{ rows: Row[]; total: number }>
+  get(table: string, id: number): Promise<Row | null>
+  insert(table: string, row: Row): Promise<Row>
+  insertMany(table: string, rows: Row[]): Promise<number>
+  update(table: string, id: number, patch: Row): Promise<Row>
+  remove(table: string, id: number): Promise<void>
+  increment(table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }): Promise<Row>
+  aggregate(table: string, spec: Record<string, unknown>): Promise<Row[]>
+  transaction(ops: DbOp[]): Promise<(Row | null)[]>
+}
 export interface FnContext {
-  user: { id: string; loginName: string; name: string; admin: boolean } | null
-  db: {
-    list(table: string, query?: Record<string, unknown>): Promise<{ rows: Row[]; total: number }>
-    get(table: string, id: number): Promise<Row | null>
-    insert(table: string, row: Row): Promise<Row>
-    insertMany(table: string, rows: Row[]): Promise<number>
-    update(table: string, id: number, patch: Row): Promise<Row>
-    remove(table: string, id: number): Promise<void>
-    increment(table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }): Promise<Row>
-    aggregate(table: string, spec: Record<string, unknown>): Promise<Row[]>
-    transaction(ops: DbOp[]): Promise<(Row | null)[]>
+  user: { id: string; loginName: string; name: string; admin: boolean; roles: string[]; menus: string[] } | null
+  auth: {
+    hasMenu(key: string): boolean
+    hasRole(role: string): boolean
+    menus(): string[]
+    roles(): string[]
   }
+  /** 服务端提权访问（不受表 preset/allowMenus 限制，适合审批/跨表汇总/function_write 表） */
+  db: FnDb
+  /** 按当前调用者真实身份访问（严格执行菜单门禁与 own 行级隔离，适合个人数据模块） */
+  userDb: FnDb
   storage: { put(path: string, data: Uint8Array | string): Promise<{ path: string }>; get(path: string): Promise<Uint8Array | null> }
   source: { query(name: string, params?: Record<string, unknown>): Promise<unknown> }
   ai: { chat(req: string | { messages: { role: 'user' | 'assistant'; content: string }[]; system?: string; json?: boolean }): Promise<string> }
@@ -80,7 +90,11 @@ const updated = await window.zhiye.fn.call('approve', { id, decision: '通过' }
 
 ## 要点
 
-- `ctx.db` 不受表的权限预设限制（函数是服务端代码），所以**权限判断要写在函数里**（`ctx.user` 为 null 表示未登录，`admin` 表示管理员；注意预览模式下 `ctx.user.loginName` 为 `author`，如果页面带有演示角色切换，请结合 `ctx.user.admin` 与前端显式传入的角色参数判断）；字段规则和状态流转仍然生效。
+- **菜单与角色权限门禁**：在 `cloud/policies.json` 的顶层 `functions` 中为云函数声明门禁（如 `"functions": { "export_m1": { "allowMenus": ["menu1"] } }`），平台会在启动 Deno 前自动拦截无权调用（返回 HTTP 403 `MENU_FORBIDDEN`）。
+- **`ctx.db` vs `ctx.userDb`**：
+  - `ctx.db` 不受表的权限预设和菜单门禁限制（适合跨表事务、审批或 `function_write` 账本写入），使用前必须在函数内显式校验 `ctx.user`、`ctx.user.admin`、`ctx.auth.hasMenu(key)` 或 `ctx.auth.hasRole(role)`；
+  - `ctx.userDb` 以当前调用者真实身份执行查询和写入，自动叠加菜单门禁与 `preset: "own"` / `ownerField` 行级数据隔离（个人数据模块优先用 `ctx.userDb` 防止越权）。
+- **严禁信任前端 `args` 传入的角色/菜单/用户名参数来做鉴权**（攻击者可直接篡改请求体），一切权限判定必须以平台注入的 `ctx.user` 与 `ctx.auth` 为唯一权威来源。
 - 抛出的 `Error` 的 message 会以「云函数 xxx 出错：…」返回给页面，写成用户能看懂的中文。
 - 批量初始化或同步多行数据时，**优先用 `ctx.db.insertMany(table, rows)` 或 `ctx.db.transaction(ops)`**（整批只计 1 次写入速率，避免 `for` 循环逐行 `insert` 触发 `30 次/秒` 限流）；`seed` 类初始化函数开头务必先 `list(table, { limit: 1 })` 判断是否已有数据，做到幂等。
 - 限制：默认 10 秒超时（调用 `ctx.source` / 多维表格 / 飞书 / 组织架构等外部 I/O 自动放宽至 30 秒，调用 `ctx.ai` 自动放宽至 90 秒）、128 MB 内存、返回 1 MB；不能读写文件、读环境变量、访问外网（外部数据只能用 `ctx.source`）。

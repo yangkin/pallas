@@ -57,21 +57,31 @@ public class FnApiController {
     @PostMapping("/db/{op}")
     public Object db(@PathVariable String op, @RequestBody JsonNode b, HttpServletRequest req) {
         var t = token(req);
-        var c = cloud.forSite(t.appId());
+        return executeDb(op, b, cloud.forSite(t.appId()), t.who());
+    }
+
+    /** 以调用者真实身份（不带 viaFunction 提权）访问云数据库：严格执行菜单与行级数据隔离 */
+    @PostMapping("/userdb/{op}")
+    public Object userDb(@PathVariable String op, @RequestBody JsonNode b, HttpServletRequest req) {
+        var t = token(req);
+        return executeDb(op, b, cloud.forSite(t.appId()), t.callerWho());
+    }
+
+    private Object executeDb(String op, JsonNode b, CloudService.Cloud c, com.tcl.csot.zhiye.service.cloud.CloudPolicy.Who who) {
         return switch (op) {
             case "list" -> {
                 Map<String, String> q = new LinkedHashMap<>();
                 b.path("query").fields().forEachRemaining(e -> q.put(e.getKey(), e.getValue().isTextual() ? e.getValue().asText() : e.getValue().toString()));
-                yield cloud.list(c, table(b), q, t.who());
+                yield cloud.list(c, table(b), q, who);
             }
-            case "get" -> Collections.singletonMap("row", cloud.get(c, table(b), b.path("id").asLong(), t.who()).orElse(null));
-            case "insert" -> cloud.insert(c, table(b), b.get("row"), t.who());
-            case "insertMany" -> Map.of("inserted", cloud.insertMany(c, table(b), b.get("rows"), t.who()));
-            case "update" -> cloud.update(c, table(b), b.path("id").asLong(), b.get("row"), t.who());
-            case "remove" -> { cloud.delete(c, table(b), b.path("id").asLong(), t.who()); yield Map.of(); }
-            case "increment" -> cloud.increment(c, table(b), b.path("id").asLong(), b, t.who());
-            case "aggregate" -> Map.of("rows", cloud.aggregate(c, table(b), b.get("spec"), t.who()));
-            case "transaction" -> Collections.singletonMap("results", cloud.transaction(c, b.get("ops"), t.who()));
+            case "get" -> Collections.singletonMap("row", cloud.get(c, table(b), b.path("id").asLong(), who).orElse(null));
+            case "insert" -> cloud.insert(c, table(b), b.get("row"), who);
+            case "insertMany" -> Map.of("inserted", cloud.insertMany(c, table(b), b.get("rows"), who));
+            case "update" -> cloud.update(c, table(b), b.path("id").asLong(), b.get("row"), who);
+            case "remove" -> { cloud.delete(c, table(b), b.path("id").asLong(), who); yield Map.of(); }
+            case "increment" -> cloud.increment(c, table(b), b.path("id").asLong(), b, who);
+            case "aggregate" -> Map.of("rows", cloud.aggregate(c, table(b), b.get("spec"), who));
+            case "transaction" -> Collections.singletonMap("results", cloud.transaction(c, b.get("ops"), who));
             default -> throw ApiException.notFound("接口");
         };
     }
@@ -102,7 +112,7 @@ public class FnApiController {
     @PostMapping("/ai")
     public Map<String, Object> ai(@RequestBody JsonNode b, HttpServletRequest req) {
         var t = token(req);
-        return ai.chat(t.appId(), t.who(), b);
+        return ai.chat(t.appId(), t.who(), b, "fn_ai");
     }
 
     @PostMapping("/feishu/send-card")

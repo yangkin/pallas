@@ -158,6 +158,17 @@ class PallasDomainRoutingTest extends IntegrationTest {
         Client.Res authedSite = bob.getWithHost("/", siteHost);
         assertThat(authedSite.status()).isEqualTo(200);
         assertThat(authedSite.body()).contains("<html");
+        assertThat(authedSite.raw().headers().firstValue("cache-control")).hasValue("private, no-cache");
+
+        // 登录保护应用的静态资源绝不能被覆盖为 public 缓存，同时支持 ETag/304
+        Client.Res authedCss = bob.getWithHost("/assets/app.css", siteHost);
+        assertThat(authedCss.status()).isEqualTo(200);
+        assertThat(authedCss.raw().headers().firstValue("cache-control")).hasValue("private, no-cache");
+        String authedCssEtag = authedCss.raw().headers().firstValue("etag").orElse("");
+        assertThat(authedCssEtag).isNotBlank();
+        Client.Res authedCss304 = bob.send("GET", "/assets/app.css", null, Map.of("Host", siteHost, "If-None-Match", authedCssEtag));
+        assertThat(authedCss304.status()).isEqualTo(304);
+        assertThat(authedCss304.raw().headers().firstValue("cache-control")).hasValue("private, no-cache");
     }
 
     @Test

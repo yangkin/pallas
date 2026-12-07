@@ -46,6 +46,8 @@ public class AppAiService {
     private com.tcl.csot.zhiye.service.common.RateLimitService rateLimit;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.llm.UsageService usageService;
     private final Map<String, Deque<Long>> calls = new ConcurrentHashMap<>();
 
     public AppAiService(UpstreamClient upstream, ZhiyeProperties props, UsageHook usage, ObjectStore store) {
@@ -78,6 +80,12 @@ public class AppAiService {
 
     /** {messages:[{role, content}], system?, images?:[dataURL], maxTokens?, json?} → {content, usage} */
     public Map<String, Object> chat(String appId, CloudPolicy.Who who, JsonNode req) {
+        return chat(appId, who, req, "app_ai");
+    }
+
+    /** {messages:[{role, content}], system?, images?:[dataURL], maxTokens?, json?} → {content, usage} */
+    public Map<String, Object> chat(String appId, CloudPolicy.Who who, JsonNode req, String stage) {
+        String effStage = (stage == null || stage.isBlank()) ? "app_ai" : stage.trim();
         if (req == null || !req.isObject()) throw ApiException.validation("请求体要是 JSON 对象");
         JsonNode messages = req.get("messages");
         if (messages == null || !messages.isArray() || messages.isEmpty()) throw ApiException.validation("messages 不能为空");
@@ -230,6 +238,12 @@ public class AppAiService {
             }
 
             JsonNode n = Json.read(text);
+            JsonNode u1 = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
+            if (u1 != null && usageService != null) {
+                usageService.record(appId, ws, null, null, uid, effStage, route.provider(), route.model(), u1);
+            }
+            long totalPromptTokens = u1 == null ? 0L : Math.max(0L, u1.path("prompt_tokens").asLong(u1.path("input_tokens").asLong(0)));
+            long totalCompletionTokens = u1 == null ? 0L : Math.max(0L, u1.path("completion_tokens").asLong(u1.path("output_tokens").asLong(0)));
             JsonNode choice = n.path("choices").path(0);
             JsonNode msgNode = choice.path("message");
             String content = extractMessageText(msgNode);
@@ -252,6 +266,14 @@ public class AppAiService {
                 }
                 if (res2.statusCode() >= 200 && res2.statusCode() < 300) {
                     JsonNode n2 = Json.read(text2);
+                    JsonNode u2 = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n2);
+                    if (u2 != null && usageService != null) {
+                        usageService.record(appId, ws, null, null, uid, effStage, route.provider(), route.model(), u2);
+                    }
+                    if (u2 != null) {
+                        totalPromptTokens += Math.max(0L, u2.path("prompt_tokens").asLong(u2.path("input_tokens").asLong(0)));
+                        totalCompletionTokens += Math.max(0L, u2.path("completion_tokens").asLong(u2.path("output_tokens").asLong(0)));
+                    }
                     String content2 = extractMessageText(n2.path("choices").path(0).path("message"));
                     if (!content2.isBlank()) {
                         n = n2;
@@ -271,12 +293,11 @@ public class AppAiService {
                         Map.of("model", route.model(), "hasImages", hasImages, "finishReason", finishReason));
             }
 
-            JsonNode u = n.path("usage");
-            long tokens = u.path("prompt_tokens").asLong(0) + u.path("completion_tokens").asLong(0);
+            long tokens = totalPromptTokens + totalCompletionTokens;
             usage.after(appId, uid, "ai", tokens);
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("content", content);
-            r.put("usage", Map.of("promptTokens", u.path("prompt_tokens").asLong(0), "completionTokens", u.path("completion_tokens").asLong(0)));
+            r.put("usage", Map.of("promptTokens", totalPromptTokens, "completionTokens", totalCompletionTokens));
             return r;
         } catch (ApiException e) {
             throw e;

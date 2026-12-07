@@ -8,6 +8,7 @@ import com.tcl.csot.zhiye.entity.SsoUser;
 import com.tcl.csot.zhiye.service.cloud.AccessService;
 import com.tcl.csot.zhiye.controller.CloudDataController;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
+import com.tcl.csot.zhiye.service.cloud.PreviewGrantService;
 import com.tcl.csot.zhiye.util.ContentTypes;
 import com.tcl.csot.zhiye.util.Json;
 import com.tcl.csot.zhiye.config.ZhiyeProperties;
@@ -23,18 +24,29 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * 预览与站点网关（profile=site）：
- * - GET /p/{buildId}/** → 对象存储中的预览版（带 data-loc 和编辑桥）
+ * - GET /p/{buildId}.{exp}.{roleCode}.{sig}/** → 验签通过后返回对象存储中的预览版（带 data-loc 和编辑桥）
  * - GET /t/{templateId}/** → 织友作品的页面快照（静态，不注入令牌，看不到原应用的数据）
  * - Host 为 {slug}.localhost:8083 → 该应用线上版本的发布版
  */
@@ -42,8 +54,10 @@ import java.util.regex.Pattern;
 @Profile("site")
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class SiteFilter extends OncePerRequestFilter {
-    private static final Pattern PREVIEW = Pattern.compile("^/p/([A-Za-z0-9_\\-]+)(/.*)?$");
+    private static final Pattern PREVIEW = Pattern.compile("^/p/([^/]+)(/.*)?$");
     private static final Pattern TEMPLATE = Pattern.compile("^/t/(tpl_[a-z0-9]+)(/.*)?$");
+    private static final Pattern HASHED_ASSET = Pattern.compile(
+            "^/assets/.*-[A-Za-z0-9_-]{6,}\\.(?:js|css|woff2?|png|svg|webp)$", Pattern.CASE_INSENSITIVE);
 
     private final ObjectStore store;
     private final VersionRepository versions;
@@ -54,16 +68,20 @@ public class SiteFilter extends OncePerRequestFilter {
     private final String previewHost;
     private final PageViewRecorder pageViews;
     private final CloudService cloud;
+    private final PreviewGrantService previewGrant;
     private final com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
     private final org.springframework.jdbc.core.simple.JdbcClient jdbc;
     private final com.tcl.csot.zhiye.service.source.DataSourceService sources;
     private final AccessService access;
     private final com.tcl.csot.zhiye.service.cloud.AppAiService ai;
+    private final ConcurrentHashMap<Path, CachedScript> scriptCache = new ConcurrentHashMap<>();
     private com.tcl.csot.zhiye.service.runtime.ServiceProxyHandler serviceProxy;
     private com.tcl.csot.zhiye.service.runtime.ServiceCrypto serviceCrypto;
     private com.tcl.csot.zhiye.service.assistant.AppAssistantConfigService assistantConfigs;
     private com.tcl.csot.zhiye.service.assistant.AppAssistantService appAssistantService;
     private static final Pattern SOURCE = Pattern.compile("^/__zhiye/source/([a-z][a-z0-9_]{1,47})$");
+
+    private record CachedScript(long size, long modified, byte[] raw, byte[] gzip, String rawEtag, String gzipEtag) {}
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setServiceProxy(com.tcl.csot.zhiye.service.runtime.ServiceProxyHandler serviceProxy) {
@@ -86,13 +104,14 @@ public class SiteFilter extends OncePerRequestFilter {
     }
 
     public SiteFilter(ObjectStore store, VersionRepository versions, AppRepository apps, ZhiyeProperties props, PageViewRecorder pageViews,
-                      CloudService cloud, com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage,
+                      CloudService cloud, PreviewGrantService previewGrant, com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage,
                       org.springframework.jdbc.core.simple.JdbcClient jdbc, com.tcl.csot.zhiye.service.source.DataSourceService sources,
                       AccessService access, com.tcl.csot.zhiye.service.cloud.AppAiService ai) {
         this.access = access;
         this.ai = ai;
         this.sources = sources;
         this.cloud = cloud;
+        this.previewGrant = previewGrant;
         this.appStorage = appStorage;
         this.jdbc = jdbc;
         this.pageViews = pageViews;
@@ -113,9 +132,10 @@ public class SiteFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {
         String host = Optional.ofNullable(req.getHeader("Host")).orElse("");
+        String rawUri = req.getRequestURI();
         String uri;
         try {
-            uri = decodeUriPath(req.getRequestURI());
+            uri = decodeUriPath(rawUri);
         } catch (IllegalArgumentException badPath) {
             res.sendError(HttpServletResponse.SC_BAD_REQUEST, "请求路径包含非法百分号编码");
             return;
@@ -133,15 +153,39 @@ public class SiteFilter extends OncePerRequestFilter {
                 return;
             }
             if (!isRead(req)) { res.sendError(405); return; }
-            servePublished(slug, uri, req, res);
+            servePublished(found.orElse(null), uri, req, res);
+            return;
+        }
+        if (rawUri != null && (rawUri.equals("/p") || rawUri.equals("/p/") || rawUri.startsWith("/p;"))) {
+            if (!isRead(req)) { res.sendError(405); return; }
+            previewUnauthorized(res, "HEAD".equals(req.getMethod()));
             return;
         }
         Matcher p = PREVIEW.matcher(uri);
         if (p.matches()) {
+            boolean head = "HEAD".equals(req.getMethod());
             if (!isRead(req)) { res.sendError(405); return; }
+            if (hasUnsafePreviewPath(rawUri, uri)) {
+                previewUnauthorized(res, head);
+                return;
+            }
+            PreviewGrantService.Grant grant = previewGrant.verify(p.group(1));
+            if (grant == null) {
+                previewUnauthorized(res, head);
+                return;
+            }
             String as = req.getParameter("__as");
-            servePreview(p.group(1), p.group(2) == null ? "/" : p.group(2), res, "HEAD".equals(req.getMethod()),
-                    as != null && CloudService.ROLES.contains(as) ? as : "admin");
+            String effectiveRole;
+            if (as != null && !as.isBlank()) {
+                if (!PreviewGrantService.isAllowedEffectiveRole(as, grant.maxRole())) {
+                    previewForbidden(res, head);
+                    return;
+                }
+                effectiveRole = as;
+            } else {
+                effectiveRole = grant.maxRole();
+            }
+            servePreview(grant, p.group(2) == null ? "/" : p.group(2), req, res, head, effectiveRole);
             return;
         }
         Matcher t = TEMPLATE.matcher(uri);
@@ -150,7 +194,7 @@ public class SiteFilter extends OncePerRequestFilter {
             String prefix = jdbc.sql("select preview_prefix from template where id = ? and preview_prefix is not null").param(t.group(1)).query(String.class).optional().orElse(null);
             if (prefix == null) { notFound(res, "这个作品没有页面预览"); return; }
             res.setHeader("Content-Security-Policy", PREVIEW_SANDBOX);
-            serve(prefix, null, t.group(2) == null ? "/" : t.group(2), res, "HEAD".equals(req.getMethod()), false, null, null);
+            serve(prefix, null, t.group(2) == null ? "/" : t.group(2), req, res, "HEAD".equals(req.getMethod()), false, false, null, null);
             return;
         }
         if (uri.equals("/") && !uri.startsWith("/api")) {
@@ -164,23 +208,71 @@ public class SiteFilter extends OncePerRequestFilter {
 
     private static boolean isRead(HttpServletRequest req) { return "GET".equals(req.getMethod()) || "HEAD".equals(req.getMethod()); }
 
+    private static boolean hasUnsafePreviewPath(String rawUri, String decodedUri) {
+        if (rawUri != null) {
+            String lower = rawUri.toLowerCase(Locale.ROOT);
+            if (lower.contains("..") || lower.contains("%2e") || lower.contains(";") || lower.contains("%3b")
+                    || lower.contains("\\") || lower.contains("%5c")) {
+                return true;
+            }
+        }
+        return decodedUri != null && (decodedUri.contains("..") || decodedUri.contains(";") || decodedUri.contains("\\"));
+    }
+
     /** 同源预览/社区快照也不能读取主站登录态或操作父页面；CSP sandbox 让文档始终处于 opaque origin。 */
     private static final String PREVIEW_SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-downloads allow-modals";
 
-    private void servePreview(String buildId, String path, HttpServletResponse res, boolean head, String role) throws IOException {
+    private static void applyPreviewSecurityHeaders(HttpServletResponse res) {
+        res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Security-Policy", PREVIEW_SANDBOX);
-        var build = versions.build(buildId);
-        if (build.isEmpty()) { notFound(res, "预览不存在或已过期"); return; }
-        // buildId 显式传入：previewPrefix 的最后一段是 "preview"，不能靠它反推
-        serve(build.get().previewPrefix(), buildId, path, res, head, true, null, role);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Access-Control-Allow-Origin", "*");
     }
 
-    private void servePublished(String slug, String path, HttpServletRequest req, HttpServletResponse res) throws IOException {
+    private static void previewUnauthorized(HttpServletResponse res, boolean head) throws IOException {
+        applyPreviewSecurityHeaders(res);
+        res.setHeader("WWW-Authenticate", "Bearer realm=\"zhiye-preview\"");
+        res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        res.setContentType("application/json; charset=utf-8");
+        if (!head) {
+            res.getOutputStream().write(Json.write(Map.of(
+                    "code", "PREVIEW_UNAUTHORIZED",
+                    "message", "预览凭证无效或已过期，请刷新工作台"
+            )).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void previewForbidden(HttpServletResponse res, boolean head) throws IOException {
+        applyPreviewSecurityHeaders(res);
+        res.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        res.setContentType("application/json; charset=utf-8");
+        if (!head) {
+            res.getOutputStream().write(Json.write(Map.of(
+                    "code", "PREVIEW_ROLE_FORBIDDEN",
+                    "message", "无权切换至更高预览身份"
+            )).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private void servePreview(PreviewGrantService.Grant grant, String path, HttpServletRequest req, HttpServletResponse res,
+                              boolean head, String role) throws IOException {
+        res.setHeader("Content-Security-Policy", PREVIEW_SANDBOX);
+        var build = versions.findActiveBuild(grant.buildId());
+        if (build.isEmpty()) {
+            applyPreviewSecurityHeaders(res);
+            notFound(res, "预览不存在或已过期", "no-store");
+            return;
+        }
+        // grant 显式携带 buildId 与 exp：previewPrefix 的最后一段是 "preview"，不能靠它反推
+        serve(build.get().previewPrefix(), grant, path, req, res, head, true, false, null, role);
+    }
+
+    private void servePublished(AppRow app, String path, HttpServletRequest req, HttpServletResponse res) throws IOException {
         boolean head = "HEAD".equals(req.getMethod());
         String userAgent = req.getHeader("User-Agent");
-        var app = apps.findBySlug(slug);
-        if (app.isEmpty() || app.get().publishedVersionId() == null) { notFound(res, "这个站点不存在或已下线"); return; }
-        String appId = app.get().id();
+        if (app == null || app.publishedVersionId() == null) { notFound(res, "这个站点不存在或已下线"); return; }
+        String appId = app.id();
         // 访问级别：员工登录 / 指定人员的应用，没有站点会话先去统一登录，回来后再看页面；静态资源也一样受保护
         AccessService.Access acc = access.get(appId);
         SsoUser user = access.siteUser(appId, req).orElse(null);
@@ -195,33 +287,39 @@ public class SiteFilter extends OncePerRequestFilter {
             message(res, 403, "没有访问权限", "这个应用只对指定人员开放，你（" + user.loginName() + "）还不在名单里，请联系应用作者添加。");
             return;
         }
-        var v = versions.find(app.get().publishedVersionId());
+        var v = versions.find(app.publishedVersionId());
         var build = v.flatMap(x -> versions.build(x.buildId()));
         if (build.isEmpty()) { notFound(res, "站点内容缺失"); return; }
-        if (acc.needsLogin()) res.setHeader("Cache-Control", "private, no-cache");
+        String publishPrefix = build.get().publishPrefix();
+        // 延迟注入：仅当实际响应 HTML 文档时才执行云服务/存储/助手/数据源/AI 查询，非 HTML 静态资源零 DB 查询
+        Supplier<String> injectSupplier = () -> buildPublishedInject(appId, publishPrefix, acc, user);
+        String served = serve(publishPrefix, null, path, req, res, head, false, acc.needsLogin(), injectSupplier, null);
+        // 只统计已发布站点的 HTML 文档（不含预览、静态资源、HEAD 和爬虫）
+        if (served != null && !head && (served.endsWith(".html") || served.endsWith(".htm")) && !PageViewRecorder.isBot(userAgent))
+            pageViews.record(app.id());
+    }
+
+    private String buildPublishedInject(String appId, String publishPrefix, AccessService.Access acc, SsoUser user) {
         // 发布站点不放令牌：云数据库、存储、数据源、飞书卡片、应用 AI 助手都走同源 /__zhiye/*，身份来自站点会话
         boolean cloudOn = cloud.isOn(appId);
         boolean storageOn = appStorage.isOn(appId);
         Map<String, Object> astCfg = assistantClientCfg(appId, false);
-        boolean needSdk = cloudOn || storageOn || user != null || acc.needsLogin() || sources.hasBindings(appId)
+        boolean hasRbacMenus = acc != null && acc.rbac() != null && !acc.rbac().menus().isEmpty();
+        boolean needSdk = cloudOn || storageOn || user != null || acc.needsLogin() || hasRbacMenus || sources.hasBindings(appId)
                 || astCfg != null
-                || ai.usesAi(build.get().publishPrefix())
-                || ai.buildUses(build.get().publishPrefix(), "zhiye.fn")
-                || ai.buildUses(build.get().publishPrefix(), "zhiye.feishu")
-                || ai.buildUses(build.get().publishPrefix(), "zhiye.bitable");
-        String inject = null;
-        if (needSdk) {
-            Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
-            cfg.put("storage", storageOn);
-            if (astCfg != null) cfg.put("assistant", astCfg);
-            inject = "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
-                    + "<script src=\"/__zhiye/sdk.js\"></script>"
-                    + (astCfg != null ? "<script src=\"/__zhiye/assistant.js\" defer></script>" : "");
-        }
-        String served = serve(build.get().publishPrefix(), null, path, res, head, false, inject, null);
-        // 只统计已发布站点的 HTML 文档（不含预览、静态资源、HEAD 和爬虫）
-        if (served != null && !head && (served.endsWith(".html") || served.endsWith(".htm")) && !PageViewRecorder.isBot(userAgent))
-            pageViews.record(app.get().id());
+                || ai.usesAi(publishPrefix)
+                || ai.buildUses(publishPrefix, "zhiye.fn")
+                || ai.buildUses(publishPrefix, "zhiye.auth")
+                || ai.buildUses(publishPrefix, "zhiye.user")
+                || ai.buildUses(publishPrefix, "zhiye.feishu")
+                || ai.buildUses(publishPrefix, "zhiye.bitable");
+        if (!needSdk) return null;
+        Map<String, Object> cfg = siteConfig(appId, cloudOn, access.userView(appId, user));
+        cfg.put("storage", storageOn);
+        if (astCfg != null) cfg.put("assistant", astCfg);
+        return "<script>window.__ZHIYE_CLOUD__=" + safeInlineJson(cfg) + ";</script>"
+                + "<script src=\"/__zhiye/sdk.js\"></script>"
+                + (astCfg != null ? "<script src=\"/__zhiye/assistant.js\" defer></script>" : "");
     }
 
     /** 发布态 / 工作台隔离域预览态单体后端应用代理：支持全部 HTTP 方法、华星 SSO 鉴权与身份头透传、闲置自动唤醒与 PV 统计。 */
@@ -344,39 +442,51 @@ public class SiteFilter extends OncePerRequestFilter {
         return next;
     }
 
-    /** 返回实际提供的文件（相对路径），404 时返回 null。inject：发布页注入的脚本；role：预览页的模拟身份 */
-    private String serve(String prefix, String buildId, String path, HttpServletResponse res, boolean head, boolean immutableBuild,
-                         String inject, String role) throws IOException {
+    /** 返回实际提供的文件（相对路径），404 时返回 null。injectSupplier：发布页 HTML 延迟注入脚本；role：预览页的模拟身份 */
+    private String serve(String prefix, PreviewGrantService.Grant grant, String path, HttpServletRequest req, HttpServletResponse res,
+                         boolean head, boolean preview, boolean privateCache, Supplier<String> injectSupplier, String role) throws IOException {
         String rel = path.replaceFirst("^/+", "");
         if (rel.contains("..")) { notFound(res, "页面不存在"); return null; }
         if (rel.isEmpty() || rel.endsWith("/")) rel = rel + "index.html";
-        Optional<InputStream> in = store.get(prefix + "/" + rel);
+        boolean html = rel.endsWith(".html") || rel.endsWith(".htm");
+        String key = prefix + "/" + rel;
+        if (!html && req != null) {
+            String etag = keyEtag(key);
+            if (matchesIfNoneMatch(req.getHeader("If-None-Match"), etag) && store.exists(key)) {
+                applyServeHeaders(res, rel, false, preview, privateCache);
+                res.setHeader("ETag", etag);
+                res.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
+                return rel;
+            }
+        }
+        Optional<InputStream> in = store.get(key);
         if (in.isEmpty() && !ContentTypes.hasExtension(rel)) {
             rel = "index.html"; // 单页应用回退
-            in = store.get(prefix + "/" + rel);
+            html = true;
+            key = prefix + "/" + rel;
+            in = store.get(key);
         }
-        if (in.isEmpty()) { notFound(res, "页面不存在"); return null; }
+        if (in.isEmpty()) { notFound(res, "页面不存在", preview ? "no-store" : "no-cache"); return null; }
         res.setStatus(200);
         res.setContentType(ContentTypes.of(rel));
-        boolean html = rel.endsWith(".html") || rel.endsWith(".htm");
-        if (html) res.setHeader("Cache-Control", "no-cache");
-        else res.setHeader("Cache-Control", immutableBuild ? "public, max-age=31536000, immutable" : "public, max-age=300");
-        res.setHeader("X-Content-Type-Options", "nosniff");
-        res.setHeader("Referrer-Policy", "no-referrer");
-        // 工作台用 sandbox iframe（无 allow-same-origin）加载预览，页面来源是 null；
-        // Vite 产物的 <script type="module" crossorigin> 需要 CORS 才能执行。内容是公开静态文件，不带凭据。
-        res.setHeader("Access-Control-Allow-Origin", "*");
+        applyServeHeaders(res, rel, html, preview, privateCache);
+        if (!html) {
+            res.setHeader("ETag", keyEtag(key));
+        }
         // 预览页注入云服务令牌与 SDK：只在预览里，发布的站点不注入（令牌有时效）
-        if (html && immutableBuild && path != null) {
+        if (html && preview && grant != null) {
             byte[] body;
             try (InputStream s = in.get()) { body = head ? new byte[0] : s.readAllBytes(); }
-            if (!head) res.getOutputStream().write(withCloud(buildId, prefix, body, role));
+            if (!head) res.getOutputStream().write(withCloud(grant, prefix, body, role));
             return rel;
         }
-        if (html && inject != null) {
+        if (html && injectSupplier != null) {
             byte[] body;
             try (InputStream s = in.get()) { body = head ? new byte[0] : s.readAllBytes(); }
-            if (!head) res.getOutputStream().write(inject(body, inject));
+            if (!head) {
+                String inject = injectSupplier.get();
+                res.getOutputStream().write(inject != null ? inject(body, inject) : body);
+            }
             return rel;
         }
         try (InputStream s = in.get()) {
@@ -385,9 +495,30 @@ public class SiteFilter extends OncePerRequestFilter {
         return rel;
     }
 
-    /** 预览页：注入应用令牌和一份极小的云服务 SDK（db + storage） */
-    private byte[] withCloud(String buildId, String prefix, byte[] body, String role) {
-        if (buildId == null) return body;
+    private static void applyServeHeaders(HttpServletResponse res, String rel, boolean html, boolean preview, boolean privateCache) {
+        if (preview) {
+            res.setHeader("Cache-Control", html ? "private, no-store" : "private, max-age=31536000, immutable");
+        } else if (privateCache) {
+            // 员工登录/指定人员站点严禁被公开缓存：HTML 与静态资源均保持 private, no-cache
+            res.setHeader("Cache-Control", "private, no-cache");
+        } else if (html) {
+            res.setHeader("Cache-Control", "no-cache");
+        } else if (HASHED_ASSET.matcher("/" + rel).matches()) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        } else {
+            res.setHeader("Cache-Control", "public, max-age=300");
+        }
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        // 工作台用 sandbox iframe（无 allow-same-origin）加载预览，页面来源是 null；
+        // Vite 产物的 <script type="module" crossorigin> 需要 CORS 才能执行。内容是公开静态文件，不带凭据。
+        res.setHeader("Access-Control-Allow-Origin", "*");
+    }
+
+    /** 预览页：注入应用令牌和一份极小的云服务 SDK（db + storage），令牌有效期不超过预览凭证剩余时间 */
+    private byte[] withCloud(PreviewGrantService.Grant grant, String prefix, byte[] body, String role) {
+        if (grant == null || grant.buildId() == null) return body;
+        String buildId = grant.buildId();
         // 注意：不能用 query(...).stream()——那个 Stream 不关闭会一直占着连接，预览请求一多就把池子耗干
         // 构建按应用隔离：只认 build.app_id，旧数据里共用的构建不注入（避免拿到别的应用的令牌）
         String appId = versions.buildApp(buildId).orElse(null);
@@ -396,14 +527,17 @@ public class SiteFilter extends OncePerRequestFilter {
                 .params(appId).query(Long.class).single() > 0;
         boolean storageOn = appStorage.isOn(appId);
         Map<String, Object> astCfg = assistantClientCfg(appId, true);
-        if (!enabled && !storageOn && astCfg == null && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu") && !ai.buildUses(prefix, "zhiye.bitable")) return body;
+        var acc = access.get(appId);
+        boolean hasRbacMenus = acc != null && acc.rbac() != null && !acc.rbac().menus().isEmpty();
+        if (!enabled && !storageOn && astCfg == null && !hasRbacMenus && !sources.hasBindings(appId) && !ai.usesAi(prefix) && !ai.buildUses(prefix, "zhiye.fn") && !ai.buildUses(prefix, "zhiye.feishu") && !ai.buildUses(prefix, "zhiye.bitable") && !ai.buildUses(prefix, "zhiye.auth") && !ai.buildUses(prefix, "zhiye.user")) return body;
         // publicBaseUrl 结尾可能有斜杠，统一去掉；预览页在站点域，/cloud/* 在 api 域，必须用绝对地址
         String base = props.publicBaseUrl().replaceAll("/+$", "");
+        long ttl = Math.min(1800L, Math.max(1L, grant.exp() - Instant.now().getEpochSecond()));
         // /cloud/sdk.js 在加载时读取 window.__ZHIYE_CLOUD__，所以配置脚本必须排在它前面
         Map<String, Object> cfg = new java.util.LinkedHashMap<>();
         cfg.put("appId", appId);
         cfg.put("api", base + "/cloud/" + appId);
-        cfg.put("token", cloud.mint(appId, 1800, role));
+        cfg.put("token", cloud.mint(appId, ttl, role));
         cfg.put("cloud", enabled);
         cfg.put("storage", storageOn);
         cfg.put("preview", role);
@@ -499,11 +633,23 @@ public class SiteFilter extends OncePerRequestFilter {
         res.setHeader("X-Content-Type-Options", "nosniff");
         if ((uri.equals("/__zhiye/sdk.js") || uri.equals("/__zhiye/assistant.js")) && isRead(req)) {
             String fileName = uri.endsWith("assistant.js") ? "cloud/assistant.js" : "cloud/sdk.js";
-            var f = props.webDistPath().resolve(fileName);
-            if (!java.nio.file.Files.isRegularFile(f)) { res.sendError(404); return; }
-            res.setContentType("text/javascript; charset=utf-8");
+            Path f = props.webDistPath().resolve(fileName);
+            if (!Files.isRegularFile(f)) { scriptCache.remove(f); res.sendError(404); return; }
+            CachedScript cached = loadCachedScript(f);
+            boolean useGzip = cached.gzip().length < cached.raw().length && acceptsGzip(req.getHeader("Accept-Encoding"));
+            String etag = useGzip ? cached.gzipEtag() : cached.rawEtag();
             res.setHeader("Cache-Control", "public, max-age=300");
-            if (!"HEAD".equals(req.getMethod())) java.nio.file.Files.copy(f, res.getOutputStream());
+            res.setHeader("ETag", etag);
+            res.setHeader("Vary", "Accept-Encoding");
+            if (matchesIfNoneMatch(req.getHeader("If-None-Match"), etag)) {
+                res.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
+                return;
+            }
+            byte[] body = useGzip ? cached.gzip() : cached.raw();
+            res.setContentType("text/javascript; charset=utf-8");
+            if (useGzip) res.setHeader("Content-Encoding", "gzip");
+            res.setContentLength(body.length);
+            if (!"HEAD".equals(req.getMethod())) res.getOutputStream().write(body);
             return;
         }
         Optional<AppRow> app = apps.findBySlug(slug).filter(a -> a.publishedVersionId() != null);
@@ -600,10 +746,79 @@ public class SiteFilter extends OncePerRequestFilter {
                 .getBytes(StandardCharsets.UTF_8));
     }
 
+    private CachedScript loadCachedScript(Path path) throws IOException {
+        try {
+            return scriptCache.compute(path, (p, old) -> {
+                try {
+                    long size = Files.size(p);
+                    long modified = Files.getLastModifiedTime(p).toMillis();
+                    if (old != null && old.size() == size && old.modified() == modified) return old;
+                    byte[] raw = Files.readAllBytes(p);
+                    byte[] gzip = gzipBytes(raw);
+                    String hex = shortSha256(raw);
+                    return new CachedScript(size, modified, raw, gzip, "\"" + hex + "\"", "\"" + hex + "-gz\"");
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
+    }
+
+    private static byte[] gzipBytes(byte[] raw) throws IOException {
+        if (raw.length < 1024) return raw;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, raw.length / 3));
+        try (GZIPOutputStream gz = new GZIPOutputStream(out)) { gz.write(raw); }
+        return out.toByteArray();
+    }
+
+    private static boolean acceptsGzip(String header) {
+        if (header == null) return false;
+        for (String part : header.toLowerCase(Locale.ROOT).split(",")) {
+            String coding = part.trim();
+            if ((coding.startsWith("gzip") || coding.startsWith("*")) && !coding.contains("q=0")) return true;
+        }
+        return false;
+    }
+
+    private static String keyEtag(String key) {
+        return "\"" + shortSha256(key.getBytes(StandardCharsets.UTF_8)) + "\"";
+    }
+
+    private static String shortSha256(byte[] data) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean matchesIfNoneMatch(String header, String etag) {
+        if (header == null || header.isBlank() || etag == null) return false;
+        String target = stripWeak(etag);
+        for (String part : header.split(",")) {
+            String token = part.trim();
+            if ("*".equals(token)) return true;
+            if (target.equals(stripWeak(token))) return true;
+        }
+        return false;
+    }
+
+    private static String stripWeak(String tag) {
+        String t = tag.trim();
+        return (t.startsWith("W/") || t.startsWith("w/")) ? t.substring(2).trim() : t;
+    }
+
     private void notFound(HttpServletResponse res, String message) throws IOException {
+        notFound(res, message, "no-cache");
+    }
+
+    private void notFound(HttpServletResponse res, String message, String cacheControl) throws IOException {
         res.setStatus(404);
         res.setContentType("text/html; charset=utf-8");
-        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Cache-Control", cacheControl);
         res.getOutputStream().write(("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>页面不存在</title>"
                 + "<style>body{font-family:system-ui;display:grid;place-items:center;min-height:90vh;color:#3b3550;background:#f7f5fc}"
                 + "h1{font-size:28px;margin:0 0 8px}p{color:#8a84a3}</style></head><body><div><h1>404</h1><p>" + message

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, api, errorMessage, type AccessLevel } from '../api/client';
+import { ApiError, api, errorMessage, type AccessLevel, type AppMenuDef, type SiteAccess } from '../api/client';
 import { qk, useInvalidateApp, useMeta } from '../api/queries';
 import { waitForTask } from '../api/sse';
 import {
@@ -27,15 +27,23 @@ export function formatChineseDate(iso: string | null | undefined): string {
   return `${m[1]} 年 ${Number(m[2])} 月 ${Number(m[3])} 日`;
 }
 
-/** 展示发布审核单的「指定访问人员 / 管理员」完整名单（管理员审批抽屉与申请人待审态共用） */
-export function PublishAccessSummaryCard({ item }: { item: PublishRequestItem }) {
+/** 展示发布审核单的「指定访问人员 / 管理员 / 菜单权限」完整名单（管理员审批抽屉与申请人待审态共用） */
+export function PublishAccessSummaryCard({ item, access }: { item: PublishRequestItem; access?: SiteAccess | null }) {
   const members: PublishAccessMember[] = item.accessMemberDetails?.length
     ? item.accessMemberDetails
     : (item.accessMembers ?? []).map((loginName) => ({ loginName }));
   const admins: PublishAccessMember[] = item.accessAdminDetails?.length
     ? item.accessAdminDetails
     : (item.accessAdmins ?? []).map((loginName) => ({ loginName }));
-  const show = item.accessLevel === 'members' || members.length > 0 || admins.length > 0;
+  const rbac = access?.rbac ?? item.accessRbac ?? null;
+  const declaredMenus = access?.declaredMenus ?? item.accessDeclaredMenus ?? [];
+  const menuMap = new Map<string, AppMenuDef>();
+  for (const m of declaredMenus) menuMap.set(m.key, m);
+  for (const m of rbac?.menus ?? []) menuMap.set(m.key, m);
+  const allMenus = [...menuMap.values()];
+  const memberGrants = rbac?.memberGrants ?? {};
+  const grantEntries = Object.entries(memberGrants).filter(([, g]) => (g.menus?.length ?? 0) > 0 || (g.roles?.length ?? 0) > 0);
+  const show = item.accessLevel === 'members' || members.length > 0 || admins.length > 0 || allMenus.length > 0;
   if (!show) return null;
 
   return (
@@ -91,6 +99,32 @@ export function PublishAccessSummaryCard({ item }: { item: PublishRequestItem })
                 ) : null}
               </span>
             ))}
+          </div>
+        </div>
+      ) : null}
+      {allMenus.length > 0 ? (
+        <div className="review-access-group">
+          <span className="review-access-group-label">
+            菜单权限配置（共 {allMenus.length} 个菜单 · {grantEntries.length} 位成员已分配）
+          </span>
+          <div className="review-access-chips">
+            {grantEntries.length ? (
+              grantEntries.map(([login, g]) => {
+                const labels = (g.menus ?? []).map((k) => menuMap.get(k)?.label ?? k);
+                const roleLabels = (g.roles ?? []).map((rk) => `角色:${rk}`);
+                const summary = [...labels, ...roleLabels].join('、');
+                return (
+                  <span key={login} className="review-access-chip">
+                    <code>{login}</code>
+                    <span style={{ opacity: 0.85 }}>→ {summary}</span>
+                  </span>
+                );
+              })
+            ) : (
+              <span className="review-access-empty">
+                已声明菜单：{allMenus.map((m) => m.label).join('、')}（管理员默认拥有全部菜单）
+              </span>
+            )}
           </div>
         </div>
       ) : null}
@@ -216,6 +250,10 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
   const reviewQ = useQuery({
     queryKey: ['publish-requests', app.id],
     queryFn: () => api.publishRequests(app.id),
+  });
+  const accessQ = useQuery({
+    queryKey: ['access', app.id],
+    queryFn: () => api.access(app.id),
   });
   const reviewRequired = reviewQ.data?.reviewRequired ?? meta?.publishReviewRequired ?? true;
   const currentPending = reviewQ.data?.currentPending ?? null;
@@ -497,7 +535,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
             {error}
           </p>
         ) : null}
-        <PublishAccessSummaryCard item={activePending} />
+        <PublishAccessSummaryCard item={activePending} access={accessQ.data} />
         <VibeRegistrationReadonlyTable item={activePending} />
       </Modal>
     );

@@ -33,6 +33,7 @@ export function useTaskStream(
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let lastSeq = 0;
+    let lastSseEventAt = 0;
     let finishedFired = false;
 
     const finish = async () => {
@@ -127,9 +128,13 @@ export function useTaskStream(
     const open = () => {
       es?.close();
       es = new EventSource(api.taskEventsUrl(taskId, lastSeq > 0 ? lastSeq : undefined), { withCredentials: true });
-      es.onopen = () => !closed && setState((s) => ({ ...s, connected: true }));
+      es.onopen = () => {
+        lastSseEventAt = Date.now();
+        if (!closed) setState((s) => ({ ...s, connected: true }));
+      };
       es.addEventListener('task', (ev) => {
         if (closed) return;
+        lastSseEventAt = Date.now();
         let event: TaskEvent;
         try {
           event = JSON.parse((ev as MessageEvent).data);
@@ -156,7 +161,7 @@ export function useTaskStream(
       };
     };
     open();
-    const reconcile = window.setInterval(() => {
+    const pollOnce = () => {
       if (closed || finishedFired) return;
       api
         .getTask(taskId)
@@ -171,11 +176,26 @@ export function useTaskStream(
           if (isTerminal(task.status)) void finish();
         })
         .catch(() => undefined);
+    };
+    const reconcile = window.setInterval(() => {
+      if (closed || finishedFired) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (es && es.readyState === EventSource.OPEN && lastSseEventAt > 0 && Date.now() - lastSseEventAt < 8000) return;
+      pollOnce();
     }, 3000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && !closed && !finishedFired) {
+        if (!es || es.readyState !== EventSource.OPEN || Date.now() - lastSseEventAt >= 8000) {
+          pollOnce();
+        }
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
     return () => {
       closed = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.clearInterval(reconcile);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       es?.close();
     };
   }, [taskId, historical]);
@@ -188,6 +208,7 @@ export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): P
   return new Promise((resolve, reject) => {
     let done = false;
     let lastSeq = 0;
+    let lastSseEventAt = 0;
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
 
@@ -197,6 +218,7 @@ export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): P
         reconnectTimer = null;
       }
       window.clearInterval(reconcile);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       es?.close();
     };
 
@@ -215,8 +237,12 @@ export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): P
       if (done) return;
       es?.close();
       es = new EventSource(api.taskEventsUrl(taskId, lastSeq > 0 ? lastSeq : undefined), { withCredentials: true });
+      es.onopen = () => {
+        lastSseEventAt = Date.now();
+      };
       es.addEventListener('task', (ev) => {
         if (done) return;
+        lastSseEventAt = Date.now();
         try {
           const event: TaskEvent = JSON.parse((ev as MessageEvent).data);
           if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
@@ -252,7 +278,7 @@ export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): P
       };
     };
 
-    const reconcile = window.setInterval(() => {
+    const pollOnce = () => {
       if (done) return;
       api
         .getTask(taskId)
@@ -260,7 +286,23 @@ export function waitForTask(taskId: string, onEvent?: (e: TaskEvent) => void): P
           if (!done && isTerminal(t.status)) void settle(t);
         })
         .catch(() => undefined);
+    };
+
+    const reconcile = window.setInterval(() => {
+      if (done) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (es && es.readyState === EventSource.OPEN && lastSseEventAt > 0 && Date.now() - lastSseEventAt < 8000) return;
+      pollOnce();
     }, 3000);
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && !done) {
+        if (!es || es.readyState !== EventSource.OPEN || Date.now() - lastSseEventAt >= 8000) {
+          pollOnce();
+        }
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
     open();
   });

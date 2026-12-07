@@ -287,7 +287,7 @@ public class GatewayController {
             streamErr = e.getMessage();
             log.info("网关流中断（任务 {}，clientAbort={}）：{}", tid, clientAbort, e.getMessage());
         } finally {
-            if (lastUsage != null) usage.record(tid, route.provider(), model, lastUsage);
+            if (lastUsage != null) usage.record(null, null, tid, null, null, null, route.provider(), model, lastUsage);
             if (platformLogs != null) {
                 int ms = (int) Math.max(0L, System.currentTimeMillis() - t0);
                 boolean ok = respStatus < 400 && streamErr == null;

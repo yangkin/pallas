@@ -122,8 +122,10 @@ public class AskController {
     public Map<String, Object> intent(@RequestBody JsonNode body) {
         checkRateLimit(principal.workspaceId());
         try {
+            String appId = body == null ? null : body.path("appId").asText(null);
+            if (appId != null && appId.isBlank()) appId = null;
             return Map.of("intent", ask.intent(principal.workspaceId(), body == null ? "" : body.path("content").asText(""), body != null && body.path("hasElement").asBoolean(false),
-                    body == null ? null : body.path("appName").asText(null), body == null ? null : body.path("appBrief").asText(null)));
+                    body == null ? null : body.path("appName").asText(null), body == null ? null : body.path("appBrief").asText(null), appId));
         } catch (com.tcl.csot.zhiye.exception.LlmException e) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "INTENT_FAILED", userFacing(e) ? e.getMessage() : "暂时无法判断意图");
         }

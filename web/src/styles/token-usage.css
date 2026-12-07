@@ -1,0 +1,324 @@
+/* 管理侧：单应用全生命周期 Token 消耗统计面板 */
+.tok-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tok-kpi-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #165dff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.tok-kpi-top-btn:hover {
+  text-decoration: underline;
+}
+
+.tok-legend-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #f8f9fb;
+  border: 1px solid #edeff3;
+  font-size: 12px;
+  color: #526176;
+}
+.tok-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tok-legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.tok-legend-item b {
+  color: #141d2f;
+  font-variant-numeric: tabular-nums;
+}
+
+.tok-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: #f1f4f9;
+  color: #475569;
+}
+.tok-rank-badge.rank-1 {
+  background: #fef3c7;
+  color: #b45309;
+}
+.tok-rank-badge.rank-2 {
+  background: #e2e8f0;
+  color: #334155;
+}
+.tok-rank-badge.rank-3 {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.tok-row-clickable {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.tok-row-clickable:hover {
+  background: #f6f9ff;
+}
+
+.tok-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tok-sort-btn:hover {
+  color: #165dff;
+}
+.tok-sort-btn.is-active {
+  color: #165dff;
+}
+
+.tok-total-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+.tok-total-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.tok-total-head strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: #141d2f;
+}
+.tok-total-head span {
+  font-size: 11px;
+  color: #64748b;
+}
+.tok-share-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #edf1f7;
+  overflow: hidden;
+}
+.tok-share-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #165dff, #4c82ff);
+}
+
+.tok-stage-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 210px;
+}
+.tok-stage-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #eef1f6;
+  gap: 1px;
+}
+.tok-stage-bar i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+.tok-stage-mini {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.tok-stage-mini b {
+  color: #334155;
+  font-weight: 600;
+}
+
+.tok-split-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tok-split-cell span {
+  color: #64748b;
+}
+.tok-split-cell b {
+  color: #141d2f;
+  font-weight: 600;
+}
+
+.tok-deleted-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #fdecef;
+  color: #c63649;
+}
+
+.tok-group-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tok-group-pill.is-planning {
+  background: #f3e8ff;
+  color: #6d28d9;
+}
+.tok-group-pill.is-building {
+  background: #e8f0fd;
+  color: #165dff;
+}
+.tok-group-pill.is-runtime {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.tok-drawer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tok-drawer-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.tok-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tok-drawer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tok-drawer-section-head h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #141d2f;
+}
+.tok-drawer-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: #f1f4f9;
+  padding: 3px;
+  border-radius: 8px;
+}
+.tok-drawer-tabs button {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #526176;
+  cursor: pointer;
+}
+.tok-drawer-tabs button.active {
+  background: #fff;
+  color: #141d2f;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* 概览页顶部 Token 消耗摘要条 */
+.tok-overview-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid #e5ecf9;
+  background: linear-gradient(90deg, #f8faff 0%, #ffffff 100%);
+  margin-top: 12px;
+}
+.tok-overview-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.tok-overview-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #e8f0fd;
+  color: #165dff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tok-overview-val {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.tok-overview-val strong {
+  font-size: 22px;
+  font-weight: 700;
+  color: #141d2f;
+}
+.tok-overview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: #5d6d83;
+  font-variant-numeric: tabular-nums;
+}
+.tok-overview-meta b {
+  color: #1e293b;
+}

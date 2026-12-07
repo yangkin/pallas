@@ -2,7 +2,15 @@
 // 从 stdin 读 { codeB64, name, args, user, api, token, checkOnly }，执行 functions/{name}.ts 的默认导出，结果写到 stdout（一行 JSON）。
 // 运行权限由平台给出：不能读写文件、读环境变量、起子进程，网络只允许访问织页自己的内部接口（--allow-net=127.0.0.1:端口）。
 type Json = unknown;
-interface Input { codeB64: string; name: string; args: Record<string, Json>; user: Json; api: string; token: string; checkOnly?: boolean }
+interface UserInfo {
+  id?: string;
+  loginName?: string;
+  name?: string;
+  admin?: boolean;
+  roles?: string[];
+  menus?: string[];
+}
+interface Input { codeB64: string; name: string; args: Record<string, Json>; user: UserInfo | null; api: string; token: string; checkOnly?: boolean }
 
 const logs: string[] = [];
 const fmt = (a: unknown[]) => a.map((x) => (typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) } catch { return String(x) } })())).join(' ').slice(0, 2000);
@@ -35,20 +43,46 @@ async function call(path: string, body: unknown) {
 
 const b64 = (u8: Uint8Array) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s) };
 
+const normalizedUser: UserInfo | null = input.user && typeof input.user === 'object'
+  ? {
+      ...input.user,
+      roles: Array.isArray(input.user.roles) ? input.user.roles.map(String) : [],
+      menus: Array.isArray(input.user.menus) ? input.user.menus.map(String) : [],
+    }
+  : null;
+
+const makeDb = (prefix: '/db' | '/userdb') => ({
+  list: (table: string, query?: Record<string, Json>) => call(`${prefix}/list`, { table, query: query ?? {} }),
+  get: async (table: string, id: number) => (await call(`${prefix}/get`, { table, id })).row ?? null,
+  insert: (table: string, row: Record<string, Json>) => call(`${prefix}/insert`, { table, row }),
+  insertMany: async (table: string, rows: Record<string, Json>[]) => (await call(`${prefix}/insertMany`, { table, rows })).inserted ?? 0,
+  update: (table: string, id: number, patch: Record<string, Json>) => call(`${prefix}/update`, { table, id, row: patch }),
+  remove: async (table: string, id: number) => { await call(`${prefix}/remove`, { table, id }) },
+  increment: (table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }) =>
+    call(`${prefix}/increment`, { table, id, column: field, delta, ...(opts ?? {}) }),
+  aggregate: async (table: string, spec: Json) => (await call(`${prefix}/aggregate`, { table, spec })).rows,
+  transaction: async (ops: Json[]) => (await call(`${prefix}/transaction`, { ops })).results,
+});
+
 const ctx = {
-  user: input.user,
-  db: {
-    list: (table: string, query?: Record<string, Json>) => call('/db/list', { table, query: query ?? {} }),
-    get: async (table: string, id: number) => (await call('/db/get', { table, id })).row ?? null,
-    insert: (table: string, row: Record<string, Json>) => call('/db/insert', { table, row }),
-    insertMany: async (table: string, rows: Record<string, Json>[]) => (await call('/db/insertMany', { table, rows })).inserted ?? 0,
-    update: (table: string, id: number, patch: Record<string, Json>) => call('/db/update', { table, id, row: patch }),
-    remove: async (table: string, id: number) => { await call('/db/remove', { table, id }) },
-    increment: (table: string, id: number, field: string, delta: number, opts?: { min?: number; max?: number }) =>
-      call('/db/increment', { table, id, column: field, delta, ...(opts ?? {}) }),
-    aggregate: async (table: string, spec: Json) => (await call('/db/aggregate', { table, spec })).rows,
-    transaction: async (ops: Json[]) => (await call('/db/transaction', { ops })).results,
+  user: normalizedUser,
+  auth: {
+    hasMenu: (key: string) => {
+      if (!normalizedUser || !key) return false;
+      if (normalizedUser.admin) return true;
+      const ms = normalizedUser.menus ?? [];
+      return ms.includes('*') || ms.includes(key);
+    },
+    hasRole: (role: string) => {
+      if (!normalizedUser || !role) return false;
+      if (normalizedUser.admin) return true;
+      return (normalizedUser.roles ?? []).includes(role);
+    },
+    menus: () => [...(normalizedUser?.menus ?? [])],
+    roles: () => [...(normalizedUser?.roles ?? [])],
   },
+  db: makeDb('/db'),
+  userDb: makeDb('/userdb'),
   storage: {
     put: (path: string, data: Uint8Array | string) =>
       call('/storage/put', { path, dataB64: b64(typeof data === 'string' ? new TextEncoder().encode(data) : data) }),

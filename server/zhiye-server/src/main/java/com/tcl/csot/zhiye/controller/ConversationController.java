@@ -105,7 +105,7 @@ public class ConversationController {
         Threads.start("conv-ask", () -> {
             try {
                 ask.answer(ws, p.content(), p.skillAppIds(), null, p.history(), p.type(), p.assets(), java.util.List.of(), p.sourceContext(),
-                        modelRef, billingType,
+                        modelRef, billingType, null, id,
                         () -> run.stop().get(),
                         (reply) -> {
                             if (run.stop().get() || remoteStopped(id, startedAt)) {

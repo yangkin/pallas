@@ -166,7 +166,9 @@ class PipelineTest extends IntegrationTest {
         JsonNode published = null, v1row = null;
         for (JsonNode v : versions) { if (v.path("isPublished").asBoolean()) published = v; if (v.path("number").asInt() == 1) v1row = v; }
         assertThat(published.path("number").asInt()).isEqualTo(3);
-        assertThat(restored.path("previewUrl").asText()).isEqualTo(v1row.path("previewUrl").asText());
+        String restoredBuildId = restored.path("previewUrl").asText().replaceAll(".*/p/([^./]+).*", "$1");
+        String v1BuildId = v1row.path("previewUrl").asText().replaceAll(".*/p/([^./]+).*", "$1");
+        assertThat(restoredBuildId).isNotBlank().isEqualTo(v1BuildId);
         assertThat(c.getWithHost("/", host).body()).contains("灵感在这里发生");
         assertThat(c.get("/api/versions/" + restored.path("id").asText() + "/file?path=src/App.tsx").body()).doesNotContain("灵感在这里发生");
 
@@ -247,5 +249,22 @@ class PipelineTest extends IntegrationTest {
         }
         Client.Res again = c.send("GET", path, null, Map.of("Accept-Encoding", "gzip"));
         assertThat(again.raw().body()).isEqualTo(zipped.raw().body());
+
+        // SpaController ETag + If-None-Match -> 304（index.html、/cloud/sdk.js 与 /assets/*）
+        Client.Res homeRes = c.get("/create");
+        String homeEtag = homeRes.raw().headers().firstValue("etag").orElse("");
+        assertThat(homeEtag).isNotBlank();
+        assertThat(c.send("GET", "/create", null, Map.of("If-None-Match", homeEtag)).status()).isEqualTo(304);
+
+        Client.Res sdkRes = c.get("/cloud/sdk.js");
+        if (sdkRes.status() == 200) {
+            String sdkEtag = sdkRes.raw().headers().firstValue("etag").orElse("");
+            assertThat(sdkEtag).isNotBlank();
+            assertThat(c.send("GET", "/cloud/sdk.js", null, Map.of("If-None-Match", sdkEtag)).status()).isEqualTo(304);
+        }
+
+        String assetEtag = zipped.raw().headers().firstValue("etag").orElse("");
+        assertThat(assetEtag).isNotBlank();
+        assertThat(c.send("GET", path, null, Map.of("Accept-Encoding", "gzip", "If-None-Match", assetEtag)).status()).isEqualTo(304);
     }
 }

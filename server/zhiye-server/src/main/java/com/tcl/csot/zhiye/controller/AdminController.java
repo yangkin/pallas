@@ -35,6 +35,8 @@ public class AdminController {
     private com.tcl.csot.zhiye.service.app.PublishReviewService publishReviews;
     @Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.DatabaseQuotaService dbQuota;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.admin.AdminTokenUsageService tokenUsage;
 
     public AdminController(AdminService admin, CurrentPrincipal principal) {
         this.admin = admin;
@@ -180,6 +182,39 @@ public class AdminController {
                                                 HttpServletRequest req) {
         String actor = admin.requireActor(req, principal.workspaceId());
         return admin.updateAppDbQuota(id, body == null ? Json.obj() : body, actor);
+    }
+
+    // ---------- 单应用全生命周期 Token 消耗统计（从头到尾） ----------
+    @GetMapping("/token-usage/apps")
+    public Map<String, Object> appTokenUsage(
+            @RequestParam(required = false, defaultValue = "all") String range,
+            @RequestParam(required = false) String startDate,
+            @RequestParam(required = false) String endDate,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String workspaceId,
+            @RequestParam(required = false, defaultValue = "active") String status,
+            @RequestParam(required = false, defaultValue = "all") String stage,
+            @RequestParam(required = false, defaultValue = "totalTokens") String sortBy,
+            @RequestParam(required = false, defaultValue = "desc") String sortDir,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int pageSize,
+            HttpServletRequest req) {
+        admin.requireActor(req, principal.workspaceId());
+        return tokenUsage == null
+                ? Map.of("items", java.util.List.of(), "summary", Map.of(),
+                         "pagination", Map.of("page", page, "pageSize", pageSize, "total", 0, "totalPages", 0))
+                : tokenUsage.listAppTokenUsage(range, startDate, endDate, q, workspaceId, status, stage, sortBy, sortDir, page, pageSize);
+    }
+
+    @GetMapping("/token-usage/apps/{appId}")
+    public Map<String, Object> appTokenDetail(
+            @PathVariable String appId,
+            @RequestParam(required = false, defaultValue = "all") String range,
+            @RequestParam(required = false) String startDate,
+            @RequestParam(required = false) String endDate,
+            HttpServletRequest req) {
+        admin.requireActor(req, principal.workspaceId());
+        return tokenUsage == null ? Map.of() : tokenUsage.appTokenDetail(appId, range, startDate, endDate);
     }
 
     @GetMapping("/cluster")

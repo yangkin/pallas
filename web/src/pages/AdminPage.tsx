@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import { qk, useMeta } from '../api/queries';
@@ -13,10 +13,14 @@ import {
 
 export function AdminPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const qc = useQueryClient();
   const metaQ = useMeta();
   const isAdmin = Boolean(metaQ.data?.auth?.admin);
   const [quotaTarget, setQuotaTarget] = useState<QuotaModalTarget | null>(null);
+  const rawTab = searchParams.get('tab');
+  // 仅「配额与运行（ops）」标签展示运行中任务列表，避免其他 7 个治理标签无条件拉取高开销的 30 天全平台看板快照
+  const needsDashboard = rawTab === 'ops' || rawTab === 'quota' || rawTab === 'quotas';
 
   const adminQ = useQuery({
     queryKey: qk.adminOverview,
@@ -27,7 +31,8 @@ export function AdminPage() {
   const dashQ = useQuery({
     queryKey: qk.dashboard({ scope: 'platform', range: '30d' }),
     queryFn: () => api.dashboard({ scope: 'platform', range: '30d' }),
-    enabled: isAdmin,
+    enabled: isAdmin && needsDashboard,
+    staleTime: 60_000,
   });
 
   const refreshAll = async () => {

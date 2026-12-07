@@ -49,13 +49,16 @@ const CodePane = retryableLazy(() => import('./CodePane').then((m) => ({ default
 
 type Tab = 'code' | 'preview' | 'run' | 'files' | 'cloud' | 'service';
 
-/** 预览地址能不能打开：同源时看状态码（区分 401 令牌过期）；跨域时只能确认网络可达 */
+/** 预览地址能不能打开：同源或 /p/ 静态预览网关时看真实状态码（区分 401 令牌过期）；其他跨域仅确认网络可达 */
 async function probePreviewDetail(src: string): Promise<'ok' | 'auth_expired' | 'error'> {
   try {
     const url = new URL(src, window.location.href);
     const sameOrigin = url.origin === window.location.origin;
-    const res = await fetch(url, { cache: 'no-store', credentials: 'include', ...(sameOrigin ? {} : { mode: 'no-cors' as const }) });
-    if (!sameOrigin) return 'ok';
+    const isStaticPreview = url.pathname.startsWith('/p/');
+    const res = isStaticPreview
+      ? await fetch(url, { cache: 'no-store', credentials: 'omit' })
+      : await fetch(url, { cache: 'no-store', credentials: 'include', ...(sameOrigin ? {} : { mode: 'no-cors' as const }) });
+    if (!sameOrigin && !isStaticPreview) return 'ok';
     if (res.status === 401) return 'auth_expired';
     return res.ok ? 'ok' : 'error';
   } catch {
@@ -159,7 +162,11 @@ function Workbench({ id }: { id: string }) {
     window.addEventListener('mouseup', onUp);
   };
   const [editMode, setEditMode] = useState<null | 'chat' | 'manual'>(null);
-  const [previewVersion, setPreviewVersion] = useState<Version | null>(null);
+  const [previewVersionId, setPreviewVersionId] = useState<string | null>(null);
+  const previewVersion = useMemo(
+    () => (previewVersionId ? versions.find((v) => v.id === previewVersionId) ?? null : null),
+    [previewVersionId, versions],
+  );
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [previewAuthExpired, setPreviewAuthExpired] = useState(false);
@@ -167,8 +174,8 @@ function Workbench({ id }: { id: string }) {
     setRefreshNonce(Date.now());
     setRefreshKey((k) => k + 1);
   }, []);
-  /** 预览身份：作者（管理员）/ 普通员工 / 未登录，用来试数据权限 */
-  const [previewAs, setPreviewAs] = useState<'admin' | 'member' | 'anon'>('admin');
+  /** 预览身份：作者（管理员）/ 普通员工 / 未登录 / 指定成员（member:<loginName>），用来试菜单与数据权限 */
+  const [previewAs, setPreviewAs] = useState<string>('admin');
   const [modal, setModal] = useState<ModalKind>(null);
   const [restoreTarget, setRestoreTarget] = useState<Version | null>(null);
   const [trackedId, setTrackedId] = useState<string | null>(null);
@@ -229,6 +236,40 @@ function Workbench({ id }: { id: string }) {
   const cloudQ = useQuery({ queryKey: ['cloud', id], queryFn: () => api.cloudStatus(id!), enabled: !!id && !!app && !isSkillApp(app) });
   const cloudOn = cloudQ.data?.enabled ?? false;
   const storageOn = cloudQ.data?.storageEnabled ?? cloudOn;
+  const accessQ = useQuery({
+    queryKey: ['access', id],
+    queryFn: () => api.access(id!),
+    enabled: !!id && !!app && !isSkillApp(app) && !isScriptApp(app),
+    staleTime: 30_000,
+  });
+  const hasRbacMenus = (accessQ.data?.declaredMenus?.length ?? 0) + (accessQ.data?.rbac?.menus?.length ?? 0) > 0;
+  const showIdentityPicker = cloudOn || hasRbacMenus;
+  const previewIdentityOptions = useMemo(() => {
+    const base: { value: string; label: string; hint: string }[] = [
+      { value: 'admin', label: '作者', hint: '以管理员身份预览（全部菜单与数据）' },
+      { value: 'member', label: '员工', hint: '以普通员工视角预览数据权限效果' },
+      { value: 'anon', label: '未登录', hint: '以未登录访客视角预览' },
+    ];
+    const acc = accessQ.data;
+    if (!acc) return base;
+    const grants = acc.rbac?.memberGrants ?? {};
+    const menuLabelMap = new Map<string, string>();
+    for (const m of acc.declaredMenus ?? []) menuLabelMap.set(m.key, m.label);
+    for (const m of acc.rbac?.menus ?? []) menuLabelMap.set(m.key, m.label);
+    const logins = [...new Set([...(acc.members ?? []), ...Object.keys(grants)])];
+    for (const login of logins) {
+      const g = grants[login];
+      const ms = (g?.menus ?? []).map((k) => menuLabelMap.get(k) ?? k);
+      const rs = g?.roles ?? [];
+      const summary = [...ms, ...rs.map((r) => `角色:${r}`)].join('、');
+      base.push({
+        value: `member:${login}`,
+        label: `以成员预览：${login}`,
+        hint: summary ? `权限：${summary}` : '未分配菜单权限（仅基础访问）',
+      });
+    }
+    return base;
+  }, [accessQ.data]);
   const serviceStatusQ = useQuery({
     queryKey: ['service-status', id],
     queryFn: () => api.serviceStatus(id!),
@@ -236,7 +277,7 @@ function Workbench({ id }: { id: string }) {
     refetchInterval: (q) => (q.state.data?.status === 'building' || q.state.data?.previewStatus === 'building' ? 4000 : 15000),
   });
   const baseFrameSrc = previewVersion ? previewVersion.previewUrl : (app?.previewUrl ?? null);
-  const frameSrc = baseFrameSrc && cloudOn && previewAs !== 'admin' ? appendQueryParam(baseFrameSrc, '__as', previewAs) : baseFrameSrc;
+  const frameSrc = baseFrameSrc && showIdentityPicker && previewAs !== 'admin' ? appendQueryParam(baseFrameSrc, '__as', previewAs) : baseFrameSrc;
   // 单体服务从 building 切换为 running / previewReady 时自动刷新右侧预览 iframe（并刷新应用预览令牌）
   const prevServiceStateRef = useRef<{ status?: string | null; previewStatus?: string | null } | null>(null);
   useEffect(() => {
@@ -307,7 +348,10 @@ function Workbench({ id }: { id: string }) {
           if (probeRes === 'auth_expired') {
             authExpiredHit = true;
             setPreviewAuthExpired(true);
-            await qc.refetchQueries({ queryKey: qk.app(id) });
+            await Promise.all([
+              qc.refetchQueries({ queryKey: qk.app(id) }),
+              qc.refetchQueries({ queryKey: qk.versions(id) }),
+            ]);
             setPreviewAuthExpired(false);
             bumpPreviewFrame();
             toast('预览访问令牌已过期（HTTP 401，有效期 30 分钟），已自动重新签发并刷新预览。');
@@ -486,7 +530,7 @@ function Workbench({ id }: { id: string }) {
           await qc.refetchQueries({ queryKey: qk.app(id) });
           void editorRef.current.reloadDraft({ silent: true });
         }
-        setPreviewVersion(null);
+        setPreviewVersionId(null);
       } else if (task.status === 'FAILED') {
         toast(task.error?.message || '任务没有完成，可以重试。', 'error');
       } else if (task.status === 'CANCELLED') {
@@ -736,7 +780,7 @@ function Workbench({ id }: { id: string }) {
     const m = /^(.*?):(\d+)(?::\d+)?$/.exec(sel.loc);
     const path = (m ? m[1] : sel.loc).replace(/^\.?\//, '');
     const line = m ? Number(m[2]) : 1;
-    setPreviewVersion(null);
+    setPreviewVersionId(null);
     useCode.getState().openFile(path, line);
     setTab('code');
   };
@@ -970,7 +1014,7 @@ function Workbench({ id }: { id: string }) {
           onFocusPreview={() => {
             setPreviewCollapsed(false);
             setTab(mainTab);
-            setPreviewVersion(null);
+            setPreviewVersionId(null);
           }}
           onAssistantChanged={bumpPreviewFrame}
           onClearElementSelection={editor.clearSelection}
@@ -1087,16 +1131,12 @@ function Workbench({ id }: { id: string }) {
                       <Icon name="down" />
                     </button>
                   )}
-                  {cloudOn ? (
+                  {showIdentityPicker ? (
                     <Select
                       className="studio-identity-picker"
                       ariaLabel="预览身份"
                       value={previewAs}
-                      options={[
-                        { value: 'admin', label: '作者', hint: '以管理员身份预览' },
-                        { value: 'member', label: '员工', hint: '以普通员工视角预览数据权限效果' },
-                        { value: 'anon', label: '未登录', hint: '以未登录访客视角预览' },
-                      ]}
+                      options={previewIdentityOptions}
                       onChange={setPreviewAs}
                     />
                   ) : null}
@@ -1145,7 +1185,7 @@ function Workbench({ id }: { id: string }) {
               {previewVersion ? (
                 <div className="old-version-banner">
                   正在预览历史版本 V{previewVersion.number}
-                  <button onClick={() => setPreviewVersion(null)}>返回当前版本</button>
+                  <button onClick={() => setPreviewVersionId(null)}>返回当前版本</button>
                 </div>
               ) : null}
               {(previewErrors.length > 0 || previewAuthExpired) && !previewVersion ? (() => {
@@ -1173,7 +1213,10 @@ function Workbench({ id }: { id: string }) {
                           className="preview-error-refresh"
                           disabled={refreshing}
                           onClick={async () => {
-                            await qc.refetchQueries({ queryKey: qk.app(id) });
+                            await Promise.all([
+                              qc.refetchQueries({ queryKey: qk.app(id) }),
+                              qc.refetchQueries({ queryKey: qk.versions(id) }),
+                            ]);
                             dismissPreviewErrors();
                             bumpPreviewFrame();
                             toast('已重新获取预览令牌并刷新预览。');
@@ -1490,7 +1533,7 @@ function Workbench({ id }: { id: string }) {
           loading={versionsQ.isLoading}
           onClose={() => setModal(null)}
           onPreview={(v) => {
-            setPreviewVersion(v.isCurrent ? null : v);
+            setPreviewVersionId(v.isCurrent ? null : v.id);
             setTab(mainTab);
             setModal(null);
           }}
@@ -1503,7 +1546,7 @@ function Workbench({ id }: { id: string }) {
           appName={app.name}
           version={restoreTarget}
           onClose={() => setRestoreTarget(null)}
-          onDone={() => setPreviewVersion(null)}
+          onDone={() => setPreviewVersionId(null)}
         />
       ) : null}
       {modal === 'skillhub' ? (

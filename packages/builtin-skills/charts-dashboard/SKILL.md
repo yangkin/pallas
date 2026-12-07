@@ -36,3 +36,17 @@ import { ResponsiveContainer, LineChart, Line, BarChart, Bar, PieChart, Pie, Cel
 - 没有真实数据源时，用一份**结构真实**的示例数据（字段名和业务一致、数量 20～60 条），放在 `src/data/sample.ts`，界面上标注「示例数据」。
 - 汇总逻辑（分组、求和、占比）写成纯函数放 `src/lib/stats.ts`，图表只负责展示。
 - 空数据要有空状态（「暂无数据」），不要渲染空白图表。
+
+## 对接应用内 AI 助手上下文
+- 为确保未开云数据库的前端看板也能在应用内 AI 助手中进行精确 `BigDecimal` 环比与归因拆解，请在看板组件中注册当前筛选器、周期汇总和维度拆解数据（可选链调用，未开助手时无副作用）：
+```tsx
+useEffect(() => {
+  const dispose = window.zhiye?.assistant?.registerContext?.(() => ({
+    filters,
+    monthlySummary,
+    breakdown,
+  }));
+  return () => { if (typeof dispose === 'function') dispose(); };
+}, [filters, monthlySummary, breakdown]);
+```
+- 建议在图表卡片容器上标注 `data-chart-title="图表名称"`，在自定义下拉筛选器上标注 `data-filter-label="筛选项名称"`。

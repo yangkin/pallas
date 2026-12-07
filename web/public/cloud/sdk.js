@@ -43,10 +43,18 @@
     return s ? '?' + s : '';
   }
 
+  function normalizeUser(u) {
+    if (!u || typeof u !== 'object') return null;
+    return Object.assign({}, u, {
+      roles: Array.isArray(u.roles) ? u.roles.slice() : [],
+      menus: Array.isArray(u.menus) ? u.menus.slice() : [],
+    });
+  }
+
   window.zhiye = window.zhiye || {};
-  /* 当前用户：{id, loginName, name, email, admin}；内网公开且没登录时为 null。
-     预览里是工作台选择的模拟身份（作者 / 普通员工 / 未登录）。 */
-  window.zhiye.user = cfg.user || null;
+  /* 当前用户：{id, loginName, name, email, admin, roles, menus}；内网公开且没登录时为 null。
+     预览里是工作台选择的模拟身份（作者 / 普通员工 / 指定成员 / 未登录）。 */
+  window.zhiye.user = normalizeUser(cfg.user);
   window.zhiye.auth = {
     login: function () {
       if (!site) return console.info('[Pallas] 预览里请用工作台的「预览身份」切换登录状态');
@@ -55,6 +63,33 @@
     logout: function () {
       if (!site) return console.info('[Pallas] 预览里请用工作台的「预览身份」切换登录状态');
       location.href = '/__zhiye/auth/logout';
+    },
+    hasMenu: function (key) {
+      var u = window.zhiye.user;
+      if (!u || !key) return false;
+      if (u.admin === true) return true;
+      var ms = Array.isArray(u.menus) ? u.menus : [];
+      return ms.indexOf('*') >= 0 || ms.indexOf(key) >= 0;
+    },
+    hasRole: function (role) {
+      var u = window.zhiye.user;
+      if (!u || !role) return false;
+      if (u.admin === true) return true;
+      var rs = Array.isArray(u.roles) ? u.roles : [];
+      return rs.indexOf(role) >= 0;
+    },
+    menus: function () {
+      var u = window.zhiye.user;
+      return u && Array.isArray(u.menus) ? u.menus.slice() : [];
+    },
+    roles: function () {
+      var u = window.zhiye.user;
+      return u && Array.isArray(u.roles) ? u.roles.slice() : [];
+    },
+    me: async function () {
+      var out = await call('GET', '/me');
+      window.zhiye.user = normalizeUser(out && out.user);
+      return window.zhiye.user;
     },
   };
   /* 数据源：平台代理调用已绑定的只读接口，返回接口原始 JSON。 */
@@ -190,6 +225,7 @@
     db: {
       /** 列表：{limit, offset, order: 'id'|'-col'|多列（逗号分隔、每列可加 '-' 前缀，如 '-report_date,line'）, after, 字段: 值, 字段__gte/__lte/__gt/__lt/__ne/__like/__in} → {rows, total, next} */
       list: function (table, params) { return call('GET', '/db/' + encodeURIComponent(table) + qs(params)); },
+      get: function (table, id) { return call('GET', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id)); },
       insert: function (table, row) { return call('POST', '/db/' + encodeURIComponent(table), row); },
       update: function (table, id, row) { return call('PATCH', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id), row); },
       remove: function (table, id) { return call('DELETE', '/db/' + encodeURIComponent(table) + '/' + encodeURIComponent(id)); },

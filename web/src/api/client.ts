@@ -60,6 +60,11 @@ import type {
   Workspace,
   LlmModels,
   LlmQuota,
+  AppMenuDef,
+  AppRoleDef,
+  AppMemberGrant,
+  AppRbacConfig,
+  TablePolicySummary,
 } from './types';
 
 export class ApiError extends Error {
@@ -180,19 +185,37 @@ const qs = (params: Record<string, string | number | boolean | undefined | null>
 
 const enc = encodeURIComponent;
 
+export type { AppMenuDef, AppRoleDef, AppMemberGrant, AppRbacConfig, TablePolicySummary };
 export type AccessLevel = 'public' | 'login' | 'members';
 export interface CloudPreset { id: string; label: string; needsLogin: boolean }
 export interface SiteAccess {
   level: AccessLevel;
   members: string[];
   admins: string[];
+  rbac?: AppRbacConfig;
+  declaredMenus?: AppMenuDef[];
+  declaredRoles?: AppRoleDef[];
+  tablePolicies?: TablePolicySummary[];
   ssoAvailable: boolean;
   author: { id: string; loginName: string; realName: string; email?: string } | null;
   tablesNeedingLogin: string[];
   sourcesNeedingLogin?: string[];
   presets: CloudPreset[];
 }
-export interface CloudTableInfo { name: string; description?: string; columns: Record<string, string>; policy: { preset?: string; fields?: Record<string, unknown> } | null }
+export interface CloudTableInfo {
+  name: string;
+  description?: string;
+  columns: Record<string, string>;
+  policy: {
+    preset?: string;
+    allowMenus?: string[];
+    allowRoles?: string[];
+    readMenus?: string[];
+    writeMenus?: string[];
+    ownerField?: string;
+    fields?: Record<string, unknown>;
+  } | null;
+}
 export interface ConsoleOverview {
   tables: CloudTableInfo[];
   counts: Record<string, number>;
@@ -311,7 +334,7 @@ export const api = {
   cloudToken: (appId: string) => request<{ token: string; expiresIn: number }>(`/api/apps/${enc(appId)}/cloud/token`, { method: 'POST' }),
   // 发布访问设置与数据控制台
   access: (appId: string) => request<SiteAccess>(`/api/apps/${enc(appId)}/access`),
-  saveAccess: (appId: string, body: { level: AccessLevel; members: string[]; admins: string[] }) =>
+  saveAccess: (appId: string, body: { level: AccessLevel; members: string[]; admins: string[]; rbac?: AppRbacConfig }) =>
     request<SiteAccess>(`/api/apps/${enc(appId)}/access`, { method: 'PUT', body }),
   consoleOverview: (appId: string) => request<ConsoleOverview>(`/api/apps/${enc(appId)}/cloud/console`),
   consoleRows: (appId: string, table: string, params: Record<string, string>) =>

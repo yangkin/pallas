@@ -1,6 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errorMessage, type AccessLevel, type CloudPreset, type CloudRow, type CloudTableInfo, type SiteAccess } from '../api/client';
+import {
+  api,
+  errorMessage,
+  type AccessLevel,
+  type AppMenuDef,
+  type AppRbacConfig,
+  type AppRoleDef,
+  type CloudPreset,
+  type CloudRow,
+  type CloudTableInfo,
+  type SiteAccess,
+  type TablePolicySummary,
+} from '../api/client';
 import { describeSiteGate, describeTablePolicy } from '../lib/cloudPolicyDisplay';
 import { copyText } from '../lib/format';
 import { Icon, type IconName } from '../lib/icons';
@@ -31,6 +43,61 @@ const splitLogins = (s: string) =>
     .split(/[\s,，;；、]+/)
     .map((x) => x.trim())
     .filter(Boolean);
+
+const EMPTY_RBAC: AppRbacConfig = { menus: [], roles: [], memberGrants: {} };
+const MENU_KEY_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+
+const ROW_SCOPE_LABEL: Record<string, string> = {
+  own: '仅本人数据',
+  own_admin_read: '管理员可读全部',
+  shared: '共享',
+  admin_write: '仅管理员可写',
+  anon_submit: '免登录提交',
+  function_write: '仅云函数写入',
+};
+
+function normalizeRbac(raw?: AppRbacConfig | null): AppRbacConfig {
+  if (!raw) return EMPTY_RBAC;
+  const menus = Array.isArray(raw.menus)
+    ? raw.menus.map((m) => ({
+        key: (m.key ?? '').trim(),
+        label: (m.label ?? '').trim(),
+        ...(m.path ? { path: m.path.trim() } : {}),
+        ...(m.description ? { description: m.description.trim() } : {}),
+      }))
+    : [];
+  const roles = Array.isArray(raw.roles)
+    ? raw.roles.map((r) => ({
+        key: (r.key ?? '').trim(),
+        label: (r.label ?? '').trim(),
+        menus: Array.isArray(r.menus) ? [...new Set(r.menus)] : [],
+      }))
+    : [];
+  const grants: AppRbacConfig['memberGrants'] = {};
+  if (raw.memberGrants && typeof raw.memberGrants === 'object') {
+    for (const login of Object.keys(raw.memberGrants).sort()) {
+      const g = raw.memberGrants[login];
+      const gm = Array.isArray(g?.menus) ? [...new Set(g.menus)].sort() : [];
+      const gr = Array.isArray(g?.roles) ? [...new Set(g.roles)].sort() : [];
+      if (gm.length || gr.length) grants[login] = { menus: gm, roles: gr };
+    }
+  }
+  return { menus, roles, memberGrants: grants };
+}
+
+function mergeMenus(declared: AppMenuDef[] | undefined, custom: AppMenuDef[] | undefined): AppMenuDef[] {
+  const map = new Map<string, AppMenuDef>();
+  for (const m of declared ?? []) map.set(m.key, m);
+  for (const m of custom ?? []) map.set(m.key, m);
+  return [...map.values()];
+}
+
+function mergeRoles(declared: AppRoleDef[] | undefined, custom: AppRoleDef[] | undefined): AppRoleDef[] {
+  const map = new Map<string, AppRoleDef>();
+  for (const r of declared ?? []) map.set(r.key, r);
+  for (const r of custom ?? []) map.set(r.key, r);
+  return [...map.values()];
+}
 
 export interface AccessFormState {
   loading: boolean;
@@ -63,6 +130,15 @@ export function AccessForm({
   const [level, setLevel] = useState<AccessLevel>('public');
   const [members, setMembers] = useState('');
   const [admins, setAdmins] = useState('');
+  const [rbac, setRbac] = useState<AppRbacConfig>(EMPTY_RBAC);
+  const [newMenuKey, setNewMenuKey] = useState('');
+  const [newMenuLabel, setNewMenuLabel] = useState('');
+  const [newMenuPath, setNewMenuPath] = useState('');
+  const [showRoles, setShowRoles] = useState(false);
+  const [newRoleKey, setNewRoleKey] = useState('');
+  const [newRoleLabel, setNewRoleLabel] = useState('');
+  const [extraGrantLogin, setExtraGrantLogin] = useState('');
+  const [rbacErr, setRbacErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -70,20 +146,183 @@ export function AccessForm({
     setLevel(q.data.level);
     setMembers(q.data.members.join('\n'));
     setAdmins(q.data.admins.join('\n'));
+    const nextRbac = normalizeRbac(q.data.rbac);
+    setRbac(nextRbac);
+    if (nextRbac.roles.length > 0 || (q.data.declaredRoles?.length ?? 0) > 0) setShowRoles(true);
   }, [q.data]);
 
   const a = q.data as SiteAccess | undefined;
-  const dirty = Boolean(a && (level !== a.level || members !== a.members.join('\n') || admins !== a.admins.join('\n')));
+  const rbacDirty = Boolean(a && JSON.stringify(normalizeRbac(rbac)) !== JSON.stringify(normalizeRbac(a.rbac)));
+  const dirty = Boolean(a && (level !== a.level || members !== a.members.join('\n') || admins !== a.admins.join('\n') || rbacDirty));
   const memberList = useMemo(() => splitLogins(members), [members]);
+  const adminList = useMemo(() => splitLogins(admins), [admins]);
+  const declaredMenus = useMemo(() => a?.declaredMenus ?? [], [a?.declaredMenus]);
+  const declaredMenuKeys = useMemo(() => new Set(declaredMenus.map((m) => m.key)), [declaredMenus]);
+  const allMenus = useMemo(() => mergeMenus(declaredMenus, rbac.menus), [declaredMenus, rbac.menus]);
+  const declaredRoles = useMemo(() => a?.declaredRoles ?? [], [a?.declaredRoles]);
+  const declaredRoleKeys = useMemo(() => new Set(declaredRoles.map((r) => r.key)), [declaredRoles]);
+  const allRoles = useMemo(() => mergeRoles(declaredRoles, rbac.roles), [declaredRoles, rbac.roles]);
+  const tablePolicies: TablePolicySummary[] = useMemo(() => a?.tablePolicies ?? [], [a?.tablePolicies]);
+
+  const matrixLogins = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of memberList) set.add(m);
+    for (const k of Object.keys(rbac.memberGrants)) set.add(k);
+    return [...set];
+  }, [memberList, rbac.memberGrants]);
+
+  const menuLabelOf = (key: string) => allMenus.find((m) => m.key === key)?.label ?? key;
+
+  const toggleMemberMenu = (login: string, menuKey: string) => {
+    setRbac((prev) => {
+      const cur = prev.memberGrants[login] ?? { menus: [], roles: [] };
+      const has = cur.menus.includes(menuKey);
+      const nextMenus = has ? cur.menus.filter((k) => k !== menuKey) : [...cur.menus, menuKey];
+      const nextGrants = { ...prev.memberGrants };
+      if (nextMenus.length || cur.roles.length) nextGrants[login] = { menus: nextMenus, roles: cur.roles };
+      else delete nextGrants[login];
+      return { ...prev, memberGrants: nextGrants };
+    });
+  };
+
+  const toggleMemberRole = (login: string, roleKey: string) => {
+    setRbac((prev) => {
+      const cur = prev.memberGrants[login] ?? { menus: [], roles: [] };
+      const has = cur.roles.includes(roleKey);
+      const nextRoles = has ? cur.roles.filter((k) => k !== roleKey) : [...cur.roles, roleKey];
+      const nextGrants = { ...prev.memberGrants };
+      if (cur.menus.length || nextRoles.length) nextGrants[login] = { menus: cur.menus, roles: nextRoles };
+      else delete nextGrants[login];
+      return { ...prev, memberGrants: nextGrants };
+    });
+  };
+
+  const setMemberAllMenus = (login: string, grantAll: boolean) => {
+    setRbac((prev) => {
+      const cur = prev.memberGrants[login] ?? { menus: [], roles: [] };
+      const nextMenus = grantAll ? allMenus.map((m) => m.key) : [];
+      const nextGrants = { ...prev.memberGrants };
+      if (nextMenus.length || cur.roles.length) nextGrants[login] = { menus: nextMenus, roles: cur.roles };
+      else delete nextGrants[login];
+      return { ...prev, memberGrants: nextGrants };
+    });
+  };
+
+  const addCustomMenu = () => {
+    const key = newMenuKey.trim();
+    const label = newMenuLabel.trim() || key;
+    const path = newMenuPath.trim();
+    if (!MENU_KEY_RE.test(key)) {
+      setRbacErr('菜单标识需小写字母开头，仅含小写字母、数字、_ 或 -（如 menu1）');
+      return;
+    }
+    if (allMenus.some((m) => m.key === key)) {
+      setRbacErr(`菜单标识「${key}」已存在`);
+      return;
+    }
+    setRbacErr('');
+    setRbac((prev) => ({
+      ...prev,
+      menus: [...prev.menus, { key, label, ...(path ? { path } : {}) }],
+    }));
+    setNewMenuKey('');
+    setNewMenuLabel('');
+    setNewMenuPath('');
+  };
+
+  const removeCustomMenu = (key: string) => {
+    setRbac((prev) => {
+      const nextGrants: AppRbacConfig['memberGrants'] = {};
+      for (const [login, g] of Object.entries(prev.memberGrants)) {
+        const nextMenus = g.menus.filter((k) => k !== key);
+        if (nextMenus.length || g.roles.length) nextGrants[login] = { menus: nextMenus, roles: g.roles };
+      }
+      return {
+        menus: prev.menus.filter((m) => m.key !== key),
+        roles: prev.roles.map((r) => ({ ...r, menus: r.menus.filter((k) => k !== key) })),
+        memberGrants: nextGrants,
+      };
+    });
+  };
+
+  const addCustomRole = () => {
+    const key = newRoleKey.trim();
+    const label = newRoleLabel.trim() || key;
+    if (!MENU_KEY_RE.test(key)) {
+      setRbacErr('角色标识需小写字母开头，仅含小写字母、数字、_ 或 -（如 ops）');
+      return;
+    }
+    if (allRoles.some((r) => r.key === key)) {
+      setRbacErr(`角色标识「${key}」已存在`);
+      return;
+    }
+    setRbacErr('');
+    setRbac((prev) => ({
+      ...prev,
+      roles: [...prev.roles, { key, label, menus: [] }],
+    }));
+    setNewRoleKey('');
+    setNewRoleLabel('');
+  };
+
+  const toggleRoleMenu = (roleKey: string, menuKey: string) => {
+    setRbac((prev) => {
+      const existsCustom = prev.roles.some((r) => r.key === roleKey);
+      const baseRole = allRoles.find((r) => r.key === roleKey);
+      if (!baseRole) return prev;
+      const nextMenus = baseRole.menus.includes(menuKey)
+        ? baseRole.menus.filter((m) => m !== menuKey)
+        : [...baseRole.menus, menuKey];
+      const nextRole: AppRoleDef = { ...baseRole, menus: nextMenus };
+      return {
+        ...prev,
+        roles: existsCustom ? prev.roles.map((r) => (r.key === roleKey ? nextRole : r)) : [...prev.roles, nextRole],
+      };
+    });
+  };
+
+  const removeCustomRole = (roleKey: string) => {
+    setRbac((prev) => {
+      const nextGrants: AppRbacConfig['memberGrants'] = {};
+      for (const [login, g] of Object.entries(prev.memberGrants)) {
+        const nextRoles = g.roles.filter((k) => k !== roleKey);
+        if (g.menus.length || nextRoles.length) nextGrants[login] = { menus: g.menus, roles: nextRoles };
+      }
+      return {
+        ...prev,
+        roles: prev.roles.filter((r) => r.key !== roleKey),
+        memberGrants: nextGrants,
+      };
+    });
+  };
+
+  const addExtraGrantMember = () => {
+    const login = extraGrantLogin.trim();
+    if (!login) return;
+    if (!/^[A-Za-z0-9._@-]{1,64}$/.test(login)) {
+      setRbacErr('成员登录名格式不合法（仅允许字母、数字、. _ - @）');
+      return;
+    }
+    setRbacErr('');
+    if (!memberList.includes(login)) {
+      setMembers((prev) => (prev.trim() ? `${prev.trim()}\n${login}` : login));
+    }
+    setExtraGrantLogin('');
+  };
 
   const save = async (): Promise<SiteAccess> => {
     setBusy(true);
     setErr('');
     try {
-      const next = await api.saveAccess(appId, { level, members: splitLogins(members), admins: splitLogins(admins) });
+      const next = await api.saveAccess(appId, {
+        level,
+        members: splitLogins(members),
+        admins: splitLogins(admins),
+        rbac: normalizeRbac(rbac),
+      });
       qc.setQueryData(accessKey(appId), next);
       void qc.invalidateQueries({ queryKey: consoleKey(appId) });
-      if (!compact) toast('访问设置已保存，线上站点立即生效。');
+      if (!compact) toast('访问与权限设置已保存，线上站点与预览立即生效。');
       return next;
     } catch (e) {
       setErr(errorMessage(e));
@@ -112,6 +351,7 @@ export function AccessForm({
   const mismatchTables = level === 'public' && a.tablesNeedingLogin.length > 0;
   const mismatchSources = level === 'public' && sourcesNeedingLogin.length > 0;
   const mismatch = mismatchTables || mismatchSources;
+  const grantedMemberCount = Object.values(rbac.memberGrants).filter((g) => g.menus.length > 0 || g.roles.length > 0).length;
   return (
     <>
     <BlockedReport
@@ -154,11 +394,442 @@ export function AccessForm({
           <small className="cc-hint">支持选择未开通 Pallas 创作平台权限的公司员工；对方通过公司统一认证后仅可访问本应用，无法进入 Pallas 创作平台。</small>
         </div>
       ) : null}
+      {!compact || level !== 'public' ? (
+        <div className="cc-field">
+          <span>应用管理员（默认拥有全部菜单和数据管理权限）</span>
+          <EmployeePicker value={adminList} onChange={(next) => setAdmins(next.join('\n'))} disabled={busy} />
+          <small className="cc-hint">
+            {a.author
+              ? `应用作者 ${a.author.realName ? `${a.author.realName}（${a.author.loginName}）` : a.author.loginName} 默认为管理员；此处可额外添加协作管理员。`
+              : '应用作者默认为管理员；此处可额外添加协作管理员。'}
+          </small>
+        </div>
+      ) : null}
+      {compact && (allMenus.length > 0 || grantedMemberCount > 0) ? (
+        <p className="cc-hint" style={{ marginTop: 2 }}>
+          <Icon name="lock" /> 已配置 {allMenus.length} 个功能菜单 · {grantedMemberCount} 位成员菜单授权（可在「云服务 → 访问与登录」细调成员×菜单矩阵）。
+        </p>
+      ) : null}
+      {!compact ? (
+        <div
+          style={{
+            marginTop: 8,
+            padding: 14,
+            borderRadius: 10,
+            border: '1px solid var(--st-line)',
+            background: 'var(--st-raised)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Icon name="lock" />
+              <b style={{ fontSize: 13, color: 'var(--st-ink)' }}>菜单与数据权限</b>
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  background: 'var(--st-accent-softer)',
+                  color: 'var(--st-accent-ink)',
+                }}
+              >
+                {allMenus.length} 个菜单
+              </span>
+            </div>
+            <button
+              type="button"
+              className="subtle-button"
+              style={{ fontSize: 11, padding: '3px 8px' }}
+              onClick={() => setShowRoles((v) => !v)}
+            >
+              {showRoles ? '收起角色组' : `角色组（${allRoles.length}）`}
+            </button>
+          </div>
+          <p className="cc-hint" style={{ margin: 0 }}>
+            按成员精细控制每个功能菜单的可见性与对应表/云函数的接口访问权限（未勾选的菜单默认拒绝访问；作者与管理员自动拥有全部菜单）。
+          </p>
+
+          {/* 菜单定义列表 + 添加自定义菜单 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>应用菜单清单</span>
+            {allMenus.length ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {allMenus.map((m) => {
+                  const isDeclared = declaredMenuKeys.has(m.key);
+                  return (
+                    <span
+                      key={m.key}
+                      title={m.description || m.path || m.key}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 8px',
+                        borderRadius: 8,
+                        border: '1px solid var(--st-line)',
+                        background: 'var(--st-bg)',
+                        fontSize: 12,
+                        color: 'var(--st-ink-2)',
+                      }}
+                    >
+                      <b>{m.label}</b>
+                      <code style={{ fontSize: 11, color: 'var(--st-muted)' }}>{m.key}</code>
+                      {m.path ? <small style={{ fontSize: 11, color: 'var(--st-faint)' }}>{m.path}</small> : null}
+                      {isDeclared ? (
+                        <small
+                          style={{
+                            fontSize: 10,
+                            padding: '0 5px',
+                            borderRadius: 4,
+                            background: 'var(--st-accent-softer)',
+                            color: 'var(--st-accent-ink)',
+                          }}
+                        >
+                          代码声明
+                        </small>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`删除自定义菜单 ${m.label}`}
+                          disabled={busy}
+                          onClick={() => removeCustomMenu(m.key)}
+                          style={{ fontSize: 12, color: 'var(--st-muted)', padding: '0 2px', lineHeight: 1 }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="cc-hint" style={{ margin: 0 }}>
+                暂未检测到菜单声明。可以让 AI 在 <code>cloud/policies.json</code> 中自动声明菜单，或直接在下方手动添加自定义菜单。
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
+              <input
+                aria-label="自定义菜单标识"
+                placeholder="标识（如 menu1）"
+                value={newMenuKey}
+                disabled={busy}
+                onChange={(e) => setNewMenuKey(e.target.value)}
+                style={{ width: 130, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+              />
+              <input
+                aria-label="自定义菜单名称"
+                placeholder="名称（如 菜单1）"
+                value={newMenuLabel}
+                disabled={busy}
+                onChange={(e) => setNewMenuLabel(e.target.value)}
+                style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+              />
+              <input
+                aria-label="自定义菜单路径"
+                placeholder="路径选填（如 /menu1）"
+                value={newMenuPath}
+                disabled={busy}
+                onChange={(e) => setNewMenuPath(e.target.value)}
+                style={{ width: 150, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+              />
+              <button type="button" className="subtle-button" disabled={busy || !newMenuKey.trim()} onClick={addCustomMenu}>
+                <Icon name="plus" /> 添加菜单
+              </button>
+            </div>
+          </div>
+
+          {/* 可选角色组配置 */}
+          {showRoles ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px dashed var(--st-line)' }}>
+              <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>可选角色组（批量授予一组菜单）</span>
+              {allRoles.map((r) => {
+                const isCustom = !declaredRoleKeys.has(r.key);
+                return (
+                  <div
+                    key={r.key}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      background: 'var(--st-bg)',
+                      border: '1px solid var(--st-line)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <b>{r.label}</b>
+                    <code style={{ fontSize: 11, color: 'var(--st-muted)' }}>{r.key}</code>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: 1 }}>
+                      {allMenus.map((m) => (
+                        <label key={m.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: 11.5 }}>
+                          <input
+                            type="checkbox"
+                            disabled={busy}
+                            checked={r.menus.includes(m.key)}
+                            onChange={() => toggleRoleMenu(r.key, m.key)}
+                          />
+                          {m.label}
+                        </label>
+                      ))}
+                    </div>
+                    {isCustom ? (
+                      <button type="button" className="cc-link" disabled={busy} onClick={() => removeCustomRole(r.key)}>
+                        删除
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  aria-label="自定义角色标识"
+                  placeholder="角色 key（如 ops）"
+                  value={newRoleKey}
+                  disabled={busy}
+                  onChange={(e) => setNewRoleKey(e.target.value)}
+                  style={{ width: 140, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                />
+                <input
+                  aria-label="自定义角色名称"
+                  placeholder="角色名称（如 运营专员）"
+                  value={newRoleLabel}
+                  disabled={busy}
+                  onChange={(e) => setNewRoleLabel(e.target.value)}
+                  style={{ width: 160, border: '1px solid var(--st-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                />
+                <button type="button" className="subtle-button" disabled={busy || !newRoleKey.trim()} onClick={addCustomRole}>
+                  <Icon name="plus" /> 添加角色
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {rbacErr ? (
+            <p className="inline-error" role="alert" style={{ margin: 0 }}>
+              {rbacErr}
+            </p>
+          ) : null}
+
+          {/* 成员 × 菜单 权限矩阵 */}
+          {allMenus.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px dashed var(--st-line)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>成员 × 菜单授权矩阵</span>
+                {level !== 'members' ? (
+                  <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      aria-label="添加待授权员工登录名"
+                      placeholder="输入员工登录名（如 zhangsan）"
+                      value={extraGrantLogin}
+                      disabled={busy}
+                      onChange={(e) => setExtraGrantLogin(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addExtraGrantMember();
+                        }
+                      }}
+                      style={{ width: 190, border: '1px solid var(--st-line)', borderRadius: 7, padding: '4px 8px', fontSize: 11.5, background: 'var(--st-bg)', color: 'var(--st-ink)' }}
+                    />
+                    <button type="button" className="subtle-button" style={{ fontSize: 11, padding: '4px 8px' }} disabled={busy || !extraGrantLogin.trim()} onClick={addExtraGrantMember}>
+                      添加成员
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              {matrixLogins.length > 0 ? (
+                <div style={{ overflowX: 'auto', border: '1px solid var(--st-line)', borderRadius: 8, background: 'var(--st-bg)' }}>
+                  <table className="cc-grid" aria-label="成员菜单权限矩阵">
+                    <thead>
+                      <tr>
+                        <th>成员</th>
+                        {allMenus.map((m) => (
+                          <th key={m.key} style={{ textAlign: 'center' }}>
+                            <div>{m.label}</div>
+                            <small style={{ fontWeight: 400, color: 'var(--st-faint)' }}>{m.key}</small>
+                          </th>
+                        ))}
+                        {allRoles.length > 0 ? <th>角色</th> : null}
+                        <th style={{ textAlign: 'right' }}>快捷</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matrixLogins.map((login) => {
+                        const grant = rbac.memberGrants[login] ?? { menus: [], roles: [] };
+                        const inheritedMenus = new Set<string>();
+                        for (const rk of grant.roles) {
+                          const rd = allRoles.find((r) => r.key === rk);
+                          for (const mk of rd?.menus ?? []) inheritedMenus.add(mk);
+                        }
+                        const isAdminMember = adminList.some((x) => x.toLowerCase() === login.toLowerCase());
+                        const allChecked = allMenus.every((m) => grant.menus.includes(m.key));
+                        return (
+                          <tr key={login}>
+                            <td>
+                              <code>{login}</code>
+                              {isAdminMember ? (
+                                <small
+                                  style={{
+                                    marginLeft: 6,
+                                    fontSize: 10,
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    background: 'var(--st-accent-softer)',
+                                    color: 'var(--st-accent-ink)',
+                                  }}
+                                >
+                                  管理员（全部）
+                                </small>
+                              ) : null}
+                            </td>
+                            {allMenus.map((m) => {
+                              const direct = grant.menus.includes(m.key);
+                              const viaRole = !direct && inheritedMenus.has(m.key);
+                              return (
+                                <td key={m.key} style={{ textAlign: 'center' }}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`${login} - ${m.label}`}
+                                    disabled={busy || isAdminMember}
+                                    checked={isAdminMember || direct || viaRole}
+                                    title={isAdminMember ? '管理员默认拥有全部菜单' : viaRole ? '已通过角色继承该菜单' : undefined}
+                                    onChange={() => toggleMemberMenu(login, m.key)}
+                                  />
+                                </td>
+                              );
+                            })}
+                            {allRoles.length > 0 ? (
+                              <td>
+                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                  {allRoles.map((r) => {
+                                    const active = grant.roles.includes(r.key);
+                                    return (
+                                      <button
+                                        key={r.key}
+                                        type="button"
+                                        disabled={busy || isAdminMember}
+                                        onClick={() => toggleMemberRole(login, r.key)}
+                                        style={{
+                                          fontSize: 11,
+                                          padding: '1px 6px',
+                                          borderRadius: 999,
+                                          border: '1px solid ' + (active ? 'var(--st-accent)' : 'var(--st-line)'),
+                                          background: active ? 'var(--st-accent-softer)' : 'transparent',
+                                          color: active ? 'var(--st-accent-ink)' : 'var(--st-muted)',
+                                        }}
+                                      >
+                                        {r.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                            ) : null}
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              {!isAdminMember ? (
+                                <button
+                                  type="button"
+                                  className="cc-link"
+                                  style={{ padding: '2px 6px' }}
+                                  disabled={busy}
+                                  onClick={() => setMemberAllMenus(login, !allChecked)}
+                                >
+                                  {allChecked ? '清空' : '全选'}
+                                </button>
+                              ) : (
+                                <small style={{ color: 'var(--st-faint)' }}>默认全部</small>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="cc-hint" style={{ margin: 0 }}>
+                  {level === 'members'
+                    ? '先在上方「可以打开的人」添加成员（如 zhangsan、lisi），即可在此勾选每人可访问的菜单。'
+                    : '在右上角输入员工登录名后，即可为其配置单独的菜单权限（并在顶部「预览身份」里逐一切换预览验证）。'}
+                </p>
+              )}
+            </div>
+          ) : null}
+
+          {/* 数据表菜单门禁 + 行级隔离摘要 */}
+          {tablePolicies.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px dashed var(--st-line)' }}>
+              <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--st-muted)' }}>数据表菜单门禁与行级范围（服务端接口层强制执行）</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {tablePolicies.map((tp) => {
+                  const gates = [...new Set([...(tp.allowMenus ?? []), ...(tp.readMenus ?? []), ...(tp.writeMenus ?? [])])];
+                  const scopeText = ROW_SCOPE_LABEL[tp.preset] ?? tp.preset;
+                  return (
+                    <div
+                      key={tp.table}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '6px 10px',
+                        borderRadius: 8,
+                        background: 'var(--st-bg)',
+                        border: '1px solid var(--st-line)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <code style={{ fontWeight: 600, color: 'var(--st-ink)' }}>{tp.table}</code>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {gates.length ? (
+                          <span
+                            style={{
+                              fontSize: 11,
+                              padding: '1px 7px',
+                              borderRadius: 999,
+                              background: 'var(--st-accent-softer)',
+                              color: 'var(--st-accent-ink)',
+                            }}
+                          >
+                            菜单：{gates.map(menuLabelOf).join('、')}
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: 11, color: 'var(--st-faint)' }}>不限菜单</span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: 11,
+                            padding: '1px 7px',
+                            borderRadius: 999,
+                            background: tp.preset === 'own' || tp.preset === 'own_admin_read' ? '#fff4e5' : '#f1f5f9',
+                            color: tp.preset === 'own' || tp.preset === 'own_admin_read' ? '#b45309' : '#475569',
+                          }}
+                        >
+                          {scopeText}
+                        </span>
+                        {tp.ownerField ? (
+                          <span style={{ fontSize: 11, color: 'var(--st-muted)' }}>归属字段：{tp.ownerField}</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {mismatch && !compact ? (
         <p className="cc-warn" role="alert">
           <Icon name="alert" />
           {mismatchTables
-            ? `数据表 ${a.tablesNeedingLogin.join('、')} 需要知道是谁在用，「内网公开」时无法发布。请改成「员工登录」，或在数据控制台调整这些表的权限。`
+            ? `数据表 ${a.tablesNeedingLogin.join('、')} 需要知道是谁在用，「内网公开」时无法发布。请改成「员工登录」或「指定人员」，或在数据控制台调整这些表的权限。`
             : ''}
           {mismatchTables && mismatchSources ? ' ' : ''}
           {mismatchSources
@@ -174,7 +845,7 @@ export function AccessForm({
       {dirty && !compact ? (
         <div className="cc-access-save">
           <button className="primary-button" disabled={busy} onClick={() => void save().catch(() => undefined)}>
-            {busy ? '正在保存…' : '保存访问设置'}
+            {busy ? '正在保存…' : '保存访问与权限设置'}
           </button>
         </div>
       ) : null}
@@ -427,11 +1098,31 @@ function PresetRow({
   accessLevel?: AccessLevel;
 }) {
   const effective = describeTablePolicy(table.policy?.preset, presets, accessLevel);
+  const menuGates = [
+    ...new Set([
+      ...(table.policy?.allowMenus ?? []),
+      ...(table.policy?.readMenus ?? []),
+      ...(table.policy?.writeMenus ?? []),
+    ]),
+  ];
   return (
     <div className="cc-preset-row is-readonly">
       <div className="cc-preset-name">
         <code>{table.name}</code>
         {table.description ? <span>{table.description}</span> : null}
+        {menuGates.length ? (
+          <small
+            style={{
+              fontSize: 11,
+              padding: '1px 6px',
+              borderRadius: 999,
+              background: 'var(--st-accent-softer)',
+              color: 'var(--st-accent-ink)',
+            }}
+          >
+            菜单：{menuGates.join('、')}
+          </small>
+        ) : null}
       </div>
       <div className="cc-preset-badge" title={effective.tooltip} aria-label={`${table.name} 的当前数据权限：${effective.label}（${effective.loginTag}）`}>
         <Icon name="lock" />

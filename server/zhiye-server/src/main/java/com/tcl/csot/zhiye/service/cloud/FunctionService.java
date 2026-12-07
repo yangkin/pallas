@@ -126,8 +126,18 @@ public class FunctionService {
 
     public boolean exists(String appId, String versionId, String name) { return source(appId, versionId, name).isPresent(); }
 
+    /** 校验 cloud/policies.json 中 functions.{name}.allowMenus / allowRoles 权限门禁 */
+    public void checkAccess(String appId, String versionId, String name, CloudPolicy.Who caller) {
+        CloudPolicy.ParsedPolicies policies = cloud.readPoliciesMeta(appId, versionId);
+        CloudPolicy.FunctionPolicy fp = policies.functions().get(name);
+        if (fp != null) {
+            fp.checkInvoke(caller, name);
+        }
+    }
+
     public Result call(String appId, String versionId, String name, JsonNode args, CloudPolicy.Who caller) {
         String code = source(appId, versionId, name).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "FN_NOT_FOUND", "没有这个云函数：" + name));
+        checkAccess(appId, versionId, name, caller);
         String uid = caller == null ? null : caller.userId();
         usage.before(appId, uid, "fn");
         long t0 = System.currentTimeMillis();
@@ -238,7 +248,12 @@ public class FunctionService {
 
     // ---------- 临时令牌：只在本次调用里有效，代表「某应用的某个函数，替某个调用者」 ----------
 
-    public record FnToken(String appId, String fn, CloudPolicy.Who who) {}
+    public record FnToken(String appId, String fn, CloudPolicy.Who who) {
+        /** 剥离 viaFunction 标记，用于 ctx.userDb 严格按调用者真实行级与菜单权限查询 */
+        public CloudPolicy.Who callerWho() {
+            return who == null ? CloudPolicy.Who.ANON : who.withoutFunction();
+        }
+    }
 
     String mint(String appId, String fn, CloudPolicy.Who caller) {
         return mint(appId, fn, caller, TOKEN_TTL);
@@ -254,6 +269,14 @@ public class FunctionService {
             t.put("l", caller.loginName());
             t.put("n", caller.name());
             t.put("ad", caller.admin());
+            if (!caller.roles().isEmpty()) {
+                var rArr = t.putArray("r");
+                for (String role : caller.roles()) rArr.add(role);
+            }
+            if (!caller.menus().isEmpty()) {
+                var mArr = t.putArray("m");
+                for (String menu : caller.menus()) mArr.add(menu);
+            }
         }
         String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(Json.write(t).getBytes(StandardCharsets.UTF_8));
         return "zf." + payload + "." + cloud.sign("fn:" + payload);
@@ -268,9 +291,17 @@ public class FunctionService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "FN_TOKEN_INVALID", "云函数令牌无效");
         JsonNode t = Json.read(new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8));
         if (t.path("e").asLong() < System.currentTimeMillis() / 1000) throw new ApiException(HttpStatus.UNAUTHORIZED, "FN_TOKEN_EXPIRED", "云函数令牌已过期");
-        CloudPolicy.Who who = t.hasNonNull("u")
-                ? new CloudPolicy.Who(t.get("u").asText(), t.path("l").asText(null), t.path("n").asText(null), t.path("ad").asBoolean(false))
-                : CloudPolicy.Who.ANON;
+        CloudPolicy.Who who;
+        if (t.hasNonNull("u")) {
+            Set<String> roles = new LinkedHashSet<>();
+            if (t.path("r").isArray()) t.get("r").forEach(x -> { if (x.isTextual()) roles.add(x.asText()); });
+            Set<String> menus = new LinkedHashSet<>();
+            if (t.path("m").isArray()) t.get("m").forEach(x -> { if (x.isTextual()) menus.add(x.asText()); });
+            who = new CloudPolicy.Who(t.get("u").asText(), t.path("l").asText(null), t.path("n").asText(null), t.path("ad").asBoolean(false))
+                    .withGrants(roles, menus);
+        } else {
+            who = CloudPolicy.Who.ANON;
+        }
         return new FnToken(t.path("a").asText(), t.path("f").asText(), who.viaFunction(t.path("f").asText()));
     }
 

@@ -2,6 +2,7 @@ package com.tcl.csot.zhiye.service.ops;
 
 import com.tcl.csot.zhiye.util.Json;
 import com.tcl.csot.zhiye.util.LogRedactor;
+import com.tcl.csot.zhiye.util.Threads;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -26,6 +28,7 @@ public class PlatformLogService {
 
     private final JdbcClient jdbc;
     private final AtomicInteger ops = new AtomicInteger();
+    private final AtomicBoolean cleaning = new AtomicBoolean(false);
 
     public PlatformLogService(@Autowired(required = false) JdbcClient jdbc) {
         this.jdbc = jdbc;
@@ -99,8 +102,16 @@ public class PlatformLogService {
                             safeDetail,
                             metaJson)
                     .update();
-            if ((ops.incrementAndGet() & 255) == 0) {
-                jdbc.sql("delete from platform_event_log where created_at < now() - interval '30 days'").update();
+            if ((ops.incrementAndGet() & 255) == 0 && cleaning.compareAndSet(false, true)) {
+                Threads.start("platform-log-cleanup", () -> {
+                    try {
+                        jdbc.sql("delete from platform_event_log where created_at < now() - interval '30 days'").update();
+                    } catch (Exception ex) {
+                        log.debug("异步清理过期平台事件日志失败：{}", ex.getMessage());
+                    } finally {
+                        cleaning.set(false);
+                    }
+                });
             }
         } catch (Exception e) {
             log.debug("写入平台事件日志失败（不影响主流程）：{}", e.getMessage());

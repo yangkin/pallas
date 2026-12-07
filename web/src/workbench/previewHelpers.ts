@@ -36,10 +36,16 @@ export function withCacheBust(url: string | null, nonce: number): string | null 
   return appendQueryParam(url, '_r', String(nonce));
 }
 
+function formatPreviewRoleLabel(role: string): string {
+  if (role in PREVIEW_ROLE_LABELS) return PREVIEW_ROLE_LABELS[role as 'admin' | 'member' | 'anon'];
+  if (role.startsWith('member:')) return `指定成员（${role.slice('member:'.length)}）`;
+  return role;
+}
+
 /** 构造「一键交给 AI 修复」诊断提示词（包含完整 URL、状态码、响应片段、路由与预览身份） */
 export function buildPreviewErrorFixPrompt(
   errors: PreviewRuntimeError[],
-  opts: { previewAs?: 'admin' | 'member' | 'anon'; cloudOn?: boolean } = {},
+  opts: { previewAs?: string; cloudOn?: boolean } = {},
 ): string {
   const lines = errors.map((err, idx) => {
     const loc = err.source ? `（${err.source}${err.line ? ':' + err.line : ''}）` : '';
@@ -64,7 +70,7 @@ export function buildPreviewErrorFixPrompt(
     return `${idx + 1}. [${err.kind.toUpperCase()}] ${err.message}${loc}${extra}`;
   });
   const roleLine = opts.previewAs
-    ? `\n当前预览身份：${PREVIEW_ROLE_LABELS[opts.previewAs]}${opts.cloudOn ? '（已启用云服务权限校验）' : ''}`
+    ? `\n当前预览身份：${formatPreviewRoleLabel(opts.previewAs)}${opts.cloudOn ? '（已启用云服务权限校验）' : ''}`
     : '';
   return `预览页面在运行时出现以下 ${errors.length} 处异常，请定位根因并彻底修复：${roleLine}\n\n${lines.join('\n')}\n\n修完后请调用 verify_app 自检确认不再报错。`;
 }

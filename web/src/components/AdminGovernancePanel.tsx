@@ -21,13 +21,14 @@ import { WorkspaceProfileDrawer } from './WorkspaceProfileDrawer';
 import { Icon, type IconName } from '../lib/icons';
 import { fmtTime } from '../lib/format';
 import { toast } from '../lib/store';
-import { DashEmptyBox, DashPanelHead, fmtCompact, fmtNum } from './DashboardCharts';
+import { DashEmptyBox, DashPanelHead, fmtCompact, fmtNum, fmtTokens } from './DashboardCharts';
 import { AdminKnowledgePanel } from './AdminKnowledgePanel';
 import { AdminLoginAllowlistPanel } from './AdminLoginAllowlistPanel';
 import { AdminMcpPanel } from './AdminMcpPanel';
 import { AdminFeishuConnectorPanel } from './AdminFeishuConnectorPanel';
 import { AdminPublishReviewPanel } from './AdminPublishReviewPanel';
 import { AdminDatabaseQuotaPanel } from './AdminDatabaseQuotaPanel';
+import { AdminAppTokenUsagePanel } from './AdminAppTokenUsagePanel';
 
 export type GovTab = 'reviews' | 'handover' | 'sites' | 'feedback' | 'trash' | 'ops' | 'knowledge' | 'users';
 
@@ -1316,6 +1317,7 @@ export function AdminGovernancePanel({
                         <th scope="col">归属人（姓名 / 账号）</th>
                         <th scope="col">发布与云服务状态</th>
                         <th scope="col">版本 / 累计 PV</th>
+                        <th scope="col">累计 Token</th>
                         <th scope="col">最近更新</th>
                         <th scope="col">治理操作</th>
                       </tr>
@@ -1351,6 +1353,12 @@ export function AdminGovernancePanel({
                           </td>
                           <td>
                             V{app.versionCount} · PV <b>{fmtNum(app.totalPv)}</b>
+                          </td>
+                          <td
+                            className="dash-nowrap"
+                            title={`${fmtNum((app as AdminAppItem & { totalTokens?: number }).totalTokens ?? 0)} tokens`}
+                          >
+                            <b>{fmtTokens((app as AdminAppItem & { totalTokens?: number }).totalTokens ?? 0)}</b>
                           </td>
                           <td className="dash-nowrap">{fmtTime(app.updatedAt)}</td>
                           <td className="dash-nowrap">
@@ -2175,6 +2183,7 @@ export function AdminGovernancePanel({
          ==================================================================== */}
       {govTab === 'ops' ? (
         <div className="gov-stack">
+          <AdminAppTokenUsagePanel />
           <AdminDatabaseQuotaPanel />
 
           <div className="dash-panel">

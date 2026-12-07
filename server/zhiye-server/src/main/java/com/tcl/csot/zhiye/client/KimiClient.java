@@ -84,7 +84,7 @@ public class KimiClient {
                 }
                 JsonNode n = Json.read(text);
                 JsonNode used = UsageService.findUsage(n);
-                usage.record(taskId, route.provider(), route.model(), used);
+                usage.record(null, null, taskId, null, null, "plan", route.provider(), route.model(), used);
                 JsonNode choice = n.path("choices").path(0);
                 JsonNode content = choice.path("message").path("content");
                 if (content.isMissingNode() || content.isNull() || content.asText().isBlank()) {

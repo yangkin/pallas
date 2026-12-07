@@ -86,6 +86,13 @@ public class CloudDataController {
         return cloud.list(c.cloud(), table, query, c.who());
     }
 
+    @GetMapping("/db/{table}/{id}")
+    public Map<String, Object> getOne(@PathVariable(required = false) String appId, @PathVariable String table,
+                                      @PathVariable long id, HttpServletRequest req) {
+        Ctx c = ctx(appId, req);
+        return cloud.get(c.cloud(), table, id, c.who()).orElseThrow(() -> ApiException.notFound("这条记录"));
+    }
+
     @PostMapping("/db/{table}")
     public Map<String, Object> insert(@PathVariable(required = false) String appId, @PathVariable String table,
                                       @RequestBody JsonNode body, HttpServletRequest req) {

@@ -1,6 +1,8 @@
 package com.tcl.csot.zhiye.service.runtime;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Cipher;
@@ -18,16 +20,38 @@ import java.util.Base64;
 public class ServiceCrypto {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ServiceCrypto.class);
     private static final String DEFAULT_DEV_SECRET = "zhiye-dev-cloud-secret-change-me";
+    private static final String LEGACY_CLOUD_DEV_SECRET = "zhiye-cloud-dev-secret";
     private static final SecureRandom RNG = new SecureRandom();
     private final String baseSecret;
     private final SecretKeySpec key;
     private final SecretKeySpec hmacKey;
 
-    public ServiceCrypto(@Value("${zhiye.cloud.secret:" + DEFAULT_DEV_SECRET + "}") String secret) {
+    @Autowired
+    public ServiceCrypto(@Value("${zhiye.cloud.secret:" + DEFAULT_DEV_SECRET + "}") String secret, Environment env) {
+        this(secret, env, isProdOrK8s(env));
+    }
+
+    public ServiceCrypto(String secret) {
+        this(secret, null, isProdOrK8s(null));
+    }
+
+    private ServiceCrypto(String secret, Environment env, boolean prodStrict) {
         try {
-            String base = secret == null || secret.isBlank() ? "dev" : secret;
+            String raw = secret;
+            if ((raw == null || raw.isBlank()) && env == null) {
+                String envSecret = System.getenv("ZHIYE_CLOUD_SECRET");
+                if (envSecret != null && !envSecret.isBlank()) raw = envSecret;
+            }
+            boolean isDefault = raw == null || raw.isBlank()
+                    || DEFAULT_DEV_SECRET.equals(raw)
+                    || LEGACY_CLOUD_DEV_SECRET.equals(raw)
+                    || "dev".equals(raw);
+            if (isDefault && prodStrict) {
+                throw new IllegalStateException("生产环境必须设置 ZHIYE_CLOUD_SECRET（zhiye.cloud.secret），禁止使用默认开发密钥");
+            }
+            String base = raw == null || raw.isBlank() ? "dev" : raw;
             this.baseSecret = base;
-            if (DEFAULT_DEV_SECRET.equals(base) || "dev".equals(base)) {
+            if (isDefault) {
                 log.warn("ServiceCrypto 正在使用默认开发密钥 zhiye.cloud.secret；生产环境请务必通过环境变量 ZHIYE_CLOUD_SECRET 配置独立强密钥");
             }
             byte[] hash = MessageDigest.getInstance("SHA-256")
@@ -36,9 +60,26 @@ public class ServiceCrypto {
             byte[] macHash = MessageDigest.getInstance("SHA-256")
                     .digest(("zhiye-service-preview:" + base).getBytes(StandardCharsets.UTF_8));
             this.hmacKey = new SecretKeySpec(macHash, "HmacSHA256");
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static boolean isProdOrK8s(Environment env) {
+        if (env != null) {
+            for (String p : env.getActiveProfiles()) {
+                if ("prod".equalsIgnoreCase(p) || "k8s".equalsIgnoreCase(p)) return true;
+            }
+            return false;
+        }
+        String profiles = System.getenv().getOrDefault("SPRING_PROFILES_ACTIVE", "");
+        for (String p : profiles.split(",")) {
+            String t = p.trim();
+            if ("prod".equalsIgnoreCase(t) || "k8s".equalsIgnoreCase(t)) return true;
+        }
+        return false;
     }
 
     /** 基于平台主密钥按业务域派生独立 HMAC 密钥，避免子服务硬编码默认密钥。 */

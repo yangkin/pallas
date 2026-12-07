@@ -24,6 +24,20 @@ description: 用户上传 Excel (.xlsx) 或 CSV (.csv) 文件一键生成真实�
 - **明细表与报表导出**：提供搜索、列排序、分页，并支持用 `write-excel-file/browser` 将当前筛选结果一键导出为标准 `.xlsx` 报表（保留中文列名与数值格式）；
 - **多 Sheet 支持**：若上传的 `.xlsx` 包含多个 Sheet，提供顶部 Sheet 切换 Tab 或将主表与明细表做关联分析。
 
-## 4. 编码前必检清单
+## 4. 对接应用内 AI 助手结构化上下文（纯前端看板必配）
+- 为使访客随时能在悬浮 AI 助手里做精确跨期对比与归因问答（如「10 月比 9 月增长多少、原因是什么」），在看板主组件中通过 `useEffect` 向助手注册当前筛选条件与结构化汇总数组（使用可选链，未开启助手时零副作用）：
+```tsx
+useEffect(() => {
+  const dispose = window.zhiye?.assistant?.registerContext?.(() => ({
+    filters,          // 当前筛选器状态（如时间范围、厂区、产线）
+    monthlySummary,   // 按周期汇总的结构化数组（如 [{ month: '2026-09', revenue: 1200, orders: 45 }, ...]）
+    breakdown,        // 周期 × 核心维度拆解数组（供助手精确算各维度贡献度）
+  }));
+  return () => { if (typeof dispose === 'function') dispose(); };
+}, [filters, monthlySummary, breakdown]);
+```
+- 给自定义筛选控件加上 `data-filter-label="维度名"`、给图表卡片加上 `data-chart-title="图表标题"`，便于助手精准识别页面状态。
+
+## 5. 编码前必检清单
 - 处理中文表头前后空格、BOM 头（`\uFEFF`）、千分位逗号（`"1,234.5"`）、百分号（`"98.6%"`）和 Excel 序列日期数字；
 - 校验 `dataset.json` 非空且行数与原始上传文件一致，避免静默解析失败。

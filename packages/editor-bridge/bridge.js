@@ -32,7 +32,7 @@
     try {
       var p = (window.location && window.location.pathname) || '/'
       var h = (window.location && window.location.hash) || ''
-      return (p + h).slice(0, 200)
+      return sanitizeText(p + h).slice(0, 200)
     } catch (e) {
       return '/'
     }
@@ -65,6 +65,7 @@
       .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
       .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
       .replace(/([?&"']?(?:access_?token|refresh_?token|auth_?token|api_?key|secret|password|token|_zhiye_preview)\s*[:=]\s*["']?)([^&"'\s,}]+)/gi, '$1[REDACTED]')
+      .replace(/(\/p\/[A-Za-z0-9_-]+)\.\d+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?=[/?#\s"'`),]|$)/g, '$1')
   }
 
   function sanitizeUrl(raw) {

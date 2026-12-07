@@ -25,6 +25,7 @@ import {
 import { formatOwnerIdentity } from '../components/OwnerPicker';
 import { WorkspaceProfileDrawer } from '../components/WorkspaceProfileDrawer';
 import { ClusterSandboxPanel } from '../components/ClusterSandboxPanel';
+import { AdminAppTokenUsagePanel } from '../components/AdminAppTokenUsagePanel';
 import { ErrorState, LoadingState } from '../components/EmptyState';
 import {
   BreakdownBars,
@@ -40,11 +41,12 @@ import {
   fmtCompact,
   fmtDurationMs,
   fmtNum,
+  fmtTokens,
   type DonutSlice,
   type SeriesPoint,
 } from '../components/DashboardCharts';
 
-type SectionTab = 'all' | 'cluster' | 'growth' | 'apps' | 'agent' | 'infra' | 'admin';
+type SectionTab = 'all' | 'tokens' | 'cluster' | 'growth' | 'apps' | 'agent' | 'infra' | 'admin';
 type TrendMetric = 'tasks' | 'pv' | 'apps' | 'versions' | 'activity' | 'calls';
 
 const RANGES: [Exclude<DashboardRange, 'custom'>, string][] = [
@@ -57,6 +59,7 @@ const RANGES: [Exclude<DashboardRange, 'custom'>, string][] = [
 
 const SECTION_TABS: [SectionTab, string][] = [
   ['all', '概览'],
+  ['tokens', 'Token 消耗'],
   ['cluster', '集群与沙箱'],
   ['growth', '增长与排行'],
   ['apps', '应用与流量'],
@@ -598,11 +601,11 @@ export function DashboardPage() {
         role="tablist"
         aria-label="管理维度分组"
         onKeyDown={(e) => {
-          const visibleIds = SECTION_TABS.filter(([id]) => isAdmin || (id !== 'admin' && id !== 'cluster')).map(([id]) => id);
+          const visibleIds = SECTION_TABS.filter(([id]) => isAdmin || (id !== 'admin' && id !== 'cluster' && id !== 'tokens')).map(([id]) => id);
           handleTabListKeyDown(e, visibleIds, section, setSection);
         }}
       >
-        {SECTION_TABS.filter(([id]) => isAdmin || (id !== 'admin' && id !== 'cluster')).map(([id, label]) => (
+        {SECTION_TABS.filter(([id]) => isAdmin || (id !== 'admin' && id !== 'cluster' && id !== 'tokens')).map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -773,6 +776,45 @@ export function DashboardPage() {
                 ]}
               />
               </div>
+              <div
+                className="tok-overview-strip"
+                title={`精确模型消耗：${fmtNum(data.overview.tokensTotal)} tokens（输入 ${fmtNum(data.overview.tokensInput)} / 输出 ${fmtNum(data.overview.tokensOutput)}）`}
+              >
+                <div className="tok-overview-main">
+                  <span className="tok-overview-icon" aria-hidden="true">
+                    <Icon name="spark" />
+                  </span>
+                  <div>
+                    <div className="tok-overview-val">
+                      <span>模型累计 Token</span>
+                      <strong>{fmtTokens(data.overview.tokensTotal)}</strong>
+                      {range !== 'all' && calcDelta(data.overview.tokensRange, data.overview.tokensPrevRange) ? (
+                        <span className={`dash-delta ${calcDelta(data.overview.tokensRange, data.overview.tokensPrevRange)!.tone}`}>
+                          {calcDelta(data.overview.tokensRange, data.overview.tokensPrevRange)!.text}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="tok-overview-meta">
+                      <span>输入 <b>{fmtTokens(data.overview.tokensInput)}</b></span>
+                      <span>输出 <b>{fmtTokens(data.overview.tokensOutput)}</b></span>
+                      <span>调用 <b>{fmtNum(data.overview.modelCallsTotal)}</b> 次</span>
+                      <span>估算成本 <b>${(data.overview.costTotal ?? 0).toFixed(4)}</b></span>
+                    </div>
+                  </div>
+                </div>
+                {isAdmin ? (
+                  <button type="button" className="subtle-button dash-compact-btn" onClick={() => setSection('tokens')}>
+                    <span>单应用从头到尾 Token 排行</span>
+                    <Icon name="chevron" />
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
+          {isAdmin && section === 'tokens' ? (
+            <section className="dash-section" aria-label="单应用 Token 消耗统计">
+              <AdminAppTokenUsagePanel workspaceId={filterWorkspaceId || undefined} />
             </section>
           ) : null}
 

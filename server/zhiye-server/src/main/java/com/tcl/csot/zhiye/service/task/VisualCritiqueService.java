@@ -77,7 +77,10 @@ public class VisualCritiqueService {
             }
             JsonNode root = Json.M.readTree(raw);
             JsonNode u = UsageService.findUsage(root);
-            if (u != null) usage.record(taskId, route.provider(), route.model(), u);
+            if (u != null) {
+                usage.record(app == null ? null : app.id(), app == null ? null : app.workspaceId(),
+                        taskId, null, null, "visual_critique", route.provider(), route.model(), u);
+            }
             String reply = root.path("choices").path(0).path("message").path("content").asText("");
             return parseCritique(reply);
         } catch (Exception e) {

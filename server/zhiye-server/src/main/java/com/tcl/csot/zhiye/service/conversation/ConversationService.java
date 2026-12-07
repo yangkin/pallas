@@ -45,6 +45,8 @@ public class ConversationService {
     private final ConversationFileService files;
     @org.springframework.beans.factory.annotation.Autowired
     private com.tcl.csot.zhiye.service.source.DataSourceService dataSources;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.llm.UsageService usageService;
 
     public ConversationService(ConversationRepository repo, AskService ask, AppService apps, AskAttachments attachments,
                                org.springframework.jdbc.core.simple.JdbcClient jdbc, ConversationFileService files) {
@@ -395,9 +397,12 @@ public class ConversationService {
         Map<String, Object> app = apps.create(ws, create, idemKey);
         Object appId = app.get("id");
         if (appId != null) {
-            // 记下来源会话：工作台据此把对话和应用显示在一起
+            // 记下来源会话：工作台据此把对话和应用显示在一起，并把建前对话 token 归属回填给新应用
             jdbc.sql("insert into app_conversation (app_id, conversation_id) values (?, ?) on conflict (app_id) do nothing")
                     .params(String.valueOf(appId), id).update();
+            if (usageService != null) {
+                usageService.backfillConversationApp(id, String.valueOf(appId));
+            }
         }
         return app;
     }

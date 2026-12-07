@@ -293,7 +293,7 @@ public class PublishReviewService {
             if ("service".equals(kind)) {
                 previewUrl = "/apps/" + appId;
             } else if (buildId != null && !buildId.isBlank()) {
-                previewUrl = views.previewUrl(buildId);
+                previewUrl = views.previewUrl(buildId, "member");
             }
             m.put("previewUrl", previewUrl);
             m.put("ownerLogin", rs.getString("owner_login"));

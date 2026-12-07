@@ -449,6 +449,14 @@ public class AdminService {
 
     private List<Map<String, Object>> queryAllApps() {
         return jdbc.sql("""
+                with app_tok as (
+                  select coalesce(mu.app_id, t.app_id) as app_id,
+                         coalesce(sum(mu.input_tokens::bigint + mu.output_tokens::bigint), 0) as total_tokens
+                  from model_usage mu
+                  left join task t on t.id = mu.task_id
+                  where coalesce(mu.app_id, t.app_id) is not null
+                  group by coalesce(mu.app_id, t.app_id)
+                )
                 select a.id, a.workspace_id, a.name, a.slug, a.type, a.project_kind, a.phase,
                        a.published_version_id, a.updated_at, a.created_at,
                        coalesce(sa.level, 'public') as access_level,
@@ -456,11 +464,13 @@ public class AdminService {
                        (select count(*) from version v where v.app_id = a.id) as version_count,
                        exists(select 1 from app_cloud ac where ac.app_id = a.id) as cloud_enabled,
                        coalesce((select sum(pv) from app_pageview_daily p where p.app_id = a.id), 0) as total_pv,
-                       coalesce((select sum(pv) from app_pageview_daily p where p.app_id = a.id and p.day = current_date), 0) as today_pv
+                       coalesce((select sum(pv) from app_pageview_daily p where p.app_id = a.id and p.day = current_date), 0) as today_pv,
+                       coalesce(tok.total_tokens, 0) as total_tokens
                 from app a
                 left join workspace w on w.id = a.workspace_id
                 left join app_user u on u.id = w.owner_user_id
                 left join app_site_access sa on sa.app_id = a.id
+                left join app_tok tok on tok.app_id = a.id
                 where a.deleted_at is null
                 order by a.updated_at desc
                 limit 2000
@@ -486,6 +496,7 @@ public class AdminService {
             m.put("cloudEnabled", rs.getBoolean("cloud_enabled"));
             m.put("totalPv", rs.getLong("total_pv"));
             m.put("todayPv", rs.getLong("today_pv"));
+            m.put("totalTokens", rs.getLong("total_tokens"));
             m.put("updatedAt", Db.iso(Db.ts(rs, "updated_at")));
             m.put("createdAt", Db.iso(Db.ts(rs, "created_at")));
             return m;
@@ -787,7 +798,9 @@ public class AdminService {
     }
 
     private List<Map<String, Object>> queryMonolithServices() {
-        return jdbc.sql("""
+        record RawServiceRow(String appId, String slug, String status, String prevEp, Map<String, Object> view) {}
+        String providerName = monolithService == null ? "local" : monolithService.providerName();
+        List<RawServiceRow> rows = jdbc.sql("""
                 select s.app_id, a.name, a.slug, a.workspace_id, a.published_version_id,
                        s.runtime, s.framework, s.status, s.preview_endpoint_url, s.port, s.memory_mb, s.cpu_millicores,
                        s.idle_sleep_min, s.pg_enabled, s.pg_schema, s.pvc_enabled, s.pvc_size_gi,
@@ -806,9 +819,6 @@ public class AdminService {
             String slug = rs.getString("slug");
             String status = rs.getString("status");
             String prevEp = rs.getString("preview_endpoint_url");
-            if ("running".equals(status) && monolithService != null && !monolithService.isEffectivelyRunning(appId, slug, prevEp)) {
-                status = "sleeping";
-            }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("appId", appId);
             m.put("name", rs.getString("name"));
@@ -822,7 +832,7 @@ public class AdminService {
             m.put("ownerName", displayName(real, login, rs.getString("workspace_id")));
             m.put("runtime", rs.getString("runtime"));
             m.put("framework", rs.getString("framework"));
-            m.put("provider", monolithService == null ? "local" : monolithService.providerName());
+            m.put("provider", providerName);
             m.put("status", status);
             m.put("port", rs.getInt("port"));
             m.put("memoryMb", rs.getInt("memory_mb"));
@@ -836,8 +846,18 @@ public class AdminService {
             m.put("lastStartedAt", Db.iso(Db.ts(rs, "last_started_at")));
             m.put("lastError", rs.getString("last_error"));
             m.put("updatedAt", Db.iso(Db.ts(rs, "updated_at")));
-            return m;
+            return new RawServiceRow(appId, slug, status, prevEp, m);
         }).list();
+        // JDBC 连接释放后再做运行态探活，避免在 ResultSet 回调里长时间占用数据库连接池
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (RawServiceRow r : rows) {
+            if ("running".equals(r.status()) && monolithService != null
+                    && !monolithService.isEffectivelyRunning(r.appId(), r.slug(), r.prevEp())) {
+                r.view().put("status", "sleeping");
+            }
+            out.add(r.view());
+        }
+        return out;
     }
 
     /** 从回收站恢复被软删除的应用 */
@@ -1475,7 +1495,18 @@ public class AdminService {
         jdbc.sql("delete from task_event where task_id in (select id from task where app_id = ?)").param(id).update();
         jdbc.sql("delete from checkpoint where task_id in (select id from task where app_id = ?)").param(id).update();
         jdbc.sql("delete from task_token where task_id in (select id from task where app_id = ?)").param(id).update();
-        jdbc.sql("delete from model_usage where task_id in (select id from task where app_id = ?)").param(id).update();
+        // 保留 model_usage 历史账本（删除 task 前补全 app_id / workspace_id / stage），确保平台累计 Token 账单准确无损
+        jdbc.sql("""
+                update model_usage mu
+                set app_id = coalesce(mu.app_id, t.app_id),
+                    workspace_id = coalesce(mu.workspace_id, t.workspace_id),
+                    stage = case when mu.stage is null or mu.stage = '' or mu.stage = 'unknown'
+                                 then coalesce(nullif(t.type, ''), 'unknown')
+                                 else mu.stage end
+                from task t
+                where mu.task_id = t.id and t.app_id = ?
+                  and (mu.app_id is null or mu.workspace_id is null or mu.stage = 'unknown')
+                """).param(id).update();
         jdbc.sql("delete from deployment where app_id = ?").param(id).update();
         jdbc.sql("delete from version where app_id = ?").param(id).update();
         jdbc.sql("delete from task where app_id = ?").param(id).update();

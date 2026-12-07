@@ -125,25 +125,29 @@ export const CLOUD_USAGE = `- 页面里已经注入了 \`window.zhiye.cloud\`（
     （过滤：等值、__gte/__lte/__gt/__lt/__ne、__like 包含、__in 逗号分隔；分页用 limit/offset）
   - \`await window.zhiye.cloud.db.update('表名', id, { 字段: 值 })\`、\`await window.zhiye.cloud.db.remove('表名', id)\`
   - 库存/计数用原子加减：\`await window.zhiye.cloud.db.increment('表名', id, '字段', -2, { min: 0 })\`（不会扣成负数）
-  - 统计用聚合，不要把全表拉到前端算：\`await window.zhiye.cloud.db.aggregate('表名', { groupBy: ['line'], count: true, sum: ['qty'] })\` → \`[{ line, count, sum_qty }]\`
+  - 统计用聚合，不要把全表拉到前端算：\`await window.zhiye.cloud.db.aggregate('表名', { groupBy: ['line'], dateGroupBy: { report_date: 'month' }, count: true, sum: ['qty'] })\` → \`[{ line, report_date, count, sum_qty }]\`（\`dateGroupBy\` 支持 \`day/week/month/quarter/year\`）
   - 每张表自动带 id、created_by（提交人 id）、created_by_name（提交人姓名）、created_at、updated_at、updated_by，不用自己声明，也不要让用户填「提交人」。
-- 当前用户：\`window.zhiye.user\` = \`{ id, loginName, name, email, admin }\`，没登录时是 null。登录由平台按发布设置处理，页面只负责显示（例如右上角显示姓名，admin 为 true 时显示管理入口）。
+- 当前用户与菜单权限：\`window.zhiye.user\` = \`{ id, loginName, name, email, admin, roles, menus }\`，没登录时是 null；平台提供 \`window.zhiye.auth.hasMenu(key)\` / \`hasRole(role)\` / \`menus()\` / \`roles()\` / \`me()\`。
+  - **多模块按人分权（RBAC）**：当需求涉及「不同菜单给不同人看」「某菜单大家都能看但只看自己的数据」时：
+    1. 在 \`cloud/policies.json\` 顶层声明 \`menus\`（\`[{ key, label, path, description }]\`，key 为小写标识如 \`menu1\`）、可选 \`roles\` 与 \`functions\` 门禁；每张表通过 \`allowMenus\`（或 \`readMenus\`/\`writeMenus\`）绑定菜单，配合 \`preset: "own"\`（每人仅看/改自己数据）或 \`ownerField\`（按登录名列隔离）；
+    2. 前端侧边栏与路由统一用 \`window.zhiye.auth.hasMenu(key)\` 过滤显示（**严禁在前端代码里硬编码具体人名/工号判断权限**），根路径 \`/\` 自动跳转到第一个有权限的菜单，直接访问无权限路由时展示清晰的 403「暂无访问权限」提示卡；
+    3. 在总结里提醒用户在工作台「云服务 → 访问与登录」勾选每个成员对应的菜单权限，并可用预览栏「预览身份 → 以成员预览」直接切换验证。
 - 上传文件：\`await window.zhiye.cloud.storage.upload('docs/xxx.png', blob)\`；读取用 \`storage.download(path)\` 得到 blob URL。**严禁把图片 Base64、PDF 或大段二进制内容直接存入数据库 text/jsonb 字段**（单条记录上限 256 KB、单字段上限 128 KB、单表上限 5 万行、单应用默认 200 MB），图片/附件必须上传到 \`/storage\` 后仅在数据库里保存文件路径。
 - 表在 cloud/schema.sql 里声明（只允许 create table / alter table add column / create index；类型用 text/int/bigint/real/numeric/boolean/date/timestamp/timestamptz/jsonb，varchar 等会按 text 处理）。每个 create table 上面紧挨着写一行 \`-- 中文说明\`（这张表存什么，20 字以内），数据控制台会显示成表的描述。
   改了这个文件后，任务成功时平台会自动补建新表和新列；已有的列不会被删除或改类型。
-- 谁能看、谁能改写在 cloud/policies.json，由平台在接口层执行（页面只做提示，不要自己在前端过滤别人的数据）：
-  \`{ "tables": { "表名": { "preset": "own_admin_read", "fields": { "qty": { "required": true, "min": 0 }, "code": { "unique": true }, "status": { "enum": ["待审","通过","驳回"] }, "remark": { "maxLength": 200 } }, "transitions": { "status": [ { "from": "待审", "to": ["通过","驳回"], "by": "admin" } ] } } } }\`
+- 谁能看、谁能改写在 cloud/policies.json，由平台在接口层强制执行（页面只做隐藏与提示，绝不能只靠前端过滤数据）：
+  \`{ "menus": [ { "key": "menu1", "label": "菜单1", "path": "/menu1" } ], "functions": { "approve": { "allowMenus": ["menu1"] } }, "tables": { "表名": { "preset": "own_admin_read", "allowMenus": ["menu1"], "fields": { "qty": { "required": true, "min": 0 }, "code": { "unique": true }, "status": { "enum": ["待审","通过","驳回"] }, "remark": { "maxLength": 200 } }, "transitions": { "status": [ { "from": "待审", "to": ["通过","驳回"], "by": "admin" } ] } } } }\`
   - preset：shared 所有人可看可改（默认）/ admin_write 所有人可看、管理员可改 / own 每人只看和改自己的 / own_admin_read 自己提交、管理员看全部 / anon_submit 免登录可提交、管理员查看 / function_write 所有人可看、前端禁止增删改，只能由云函数写入（适合流水账本、审计日志）
-  - transitions 的 by：anyone / admin / owner（提交人本人）；新记录的状态只能是流程的起点
-  - 除 shared、anon_submit、function_write 外的预设都需要员工登录，在总结里提醒用户发布时把访问设置改成「员工登录」
-- 表名/字段名只用小写字母、数字、下划线。未知字段、类型不符、违反规则的写入会被拒绝（返回中文说明，错误对象有 code 和 status），页面要把 error.message 提示给用户；
+  - transitions 的 by：anyone / admin / owner（提交人本人）/ function / menu:<key> / role:<key>；新记录的状态只能是流程的起点
+  - 除无 allowMenus 的 shared、anon_submit、function_write 外都需要员工登录，在总结里提醒用户发布时把访问设置改成「员工登录」或「指定人员」
+- 表名/字段名只用小写字母、数字、下划线。未知字段、类型不符、违反规则或无菜单权限的请求会被拒绝（返回中文说明，错误对象有 code 和 status，菜单无权返回 403 \`MENU_FORBIDDEN\`），页面要把 error.message 提示给用户；
   status 为 401 表示需要登录，403 表示没有权限。
 - 云函数（服务端逻辑）：业务规则校验、审批等状态流转、多表一起写（事务）、组合调用数据源或企业飞书连接器时，写 \`functions/{name}.ts\`（默认导出 \`async (args, ctx) => 返回值\`），
-  页面**必须真实通过 \`await window.zhiye.fn.call('name', { ... })\` 调用它们**，不能只写云函数文件却在前端算完直写 db；简单增删改查才直接用 zhiye.cloud.db。函数可使用 \`ctx\` 全部平台能力（\`ctx.db\`（含批量 \`insertMany(table, rows)\` 与原子 \`transaction(ops)\`，初始化/导入务必批量写入且先检查表是否已有数据再幂等跳过，禁止每次页面刷新反复逐条 \`insert\`）/ \`ctx.storage\` / \`ctx.source\` / \`ctx.ai\` / \`ctx.feishu.sendCard\` / \`ctx.bitable.list|create|update\` / \`ctx.org.searchEmployees\` / \`ctx.log\` / \`ctx.user\`），密钥由平台托管、不进沙箱，普通函数 10 秒超时（调用 \`ctx.source/bitable/feishu/org\` 自动放宽至 30 秒，调用 \`ctx.ai\` 自动放宽至 90 秒）。
+  页面**必须真实通过 \`await window.zhiye.fn.call('name', { ... })\` 调用它们**，不能只写云函数文件却在前端算完直写 db；简单增删改查才直接用 zhiye.cloud.db。函数可使用 \`ctx\` 全部平台能力（\`ctx.db\`（管理员视角，含批量 \`insertMany\` 与原子 \`transaction\`）/ \`ctx.userDb\`（按当前调用者菜单与行级权限过滤，适合个人数据模块）/ \`ctx.auth\`（\`hasMenu(k)\` / \`hasRole(r)\`）/ \`ctx.storage\` / \`ctx.source\` / \`ctx.ai\` / \`ctx.feishu.sendCard\` / \`ctx.bitable.list|create|update\` / \`ctx.org.searchEmployees\` / \`ctx.log\` / \`ctx.user\`），密钥由平台托管、不进沙箱，普通函数 10 秒超时（调用 \`ctx.source/bitable/feishu/org\` 自动放宽至 30 秒，调用 \`ctx.ai\` 自动放宽至 90 秒）。
   - 发飞书卡片：\`await ctx.feishu.sendCard({ connectorId, title, content, templateColor: 'blue'|'green'|'orange'|'red', fields: [{ label, value }] })\`（自定义机器人已绑定目标飞书群，无需传 groupId / FEISHU_GROUP_ID）
   - 飞书多维表格 CRUD：\`await ctx.bitable.list(connectorId)\` / \`await ctx.bitable.create(connectorId, fields)\` / \`await ctx.bitable.update(connectorId, recordId, fields)\`
   - 组织员工检索：\`await ctx.org.searchEmployees(keyword)\`（查看 \`.zhiye/connectors.json\` 获取已启用连接器 ID）
-  云函数里不要假设 \`ctx.user.loginName\` 有特定前缀（预览身份下为 author），若演示角色切换需要做角色校验，请结合 \`ctx.user.admin\` 与显式传入的角色参数判断。
+  **严禁信任前端 \`args\` 里传入的角色、菜单或用户名参数来做鉴权**；必须以平台注入的 \`ctx.user\` / \`ctx.auth.hasMenu(key)\` / \`ctx.auth.hasRole(role)\` 及 \`cloud/policies.json\` 中的 \`functions.{name}.allowMenus\` 为唯一权威依据，涉及个人数据隔离的查询请使用 \`ctx.userDb\`。
   只允许函数做的状态变更在 policies.json 的 transitions 里写 \`"by": "function"\`，这样页面绕过函数直接改会被拒绝。写函数前先读内置技能 cloud-functions。
 - 首次演示数据播种（seed）必须幂等并覆盖全部主表与关联业务表（或放在初始化云函数里按表补齐），不要只判断某一张表为空就跳过其余表，避免半途失败后页面长期空白。`
 
@@ -197,7 +201,7 @@ const SERVICE = `
   2. 前端请求后端接口统一使用相对路径 \`/api/...\`，不写死 \`localhost\`；
   3. 持久化数据写入 \`DATA_DIR\`（默认 \`.data/\`）或在 \`DATABASE_URL\` / \`JDBC_DATABASE_URL\` 存在时使用托管 PostgreSQL；
   4. **企业连接器免密直连**：平台在预览与线上运行态自动注入 \`ZHIYE_CONNECTOR_API\`、\`ZHIYE_CONNECTOR_TOKEN\` 与默认 \`ZHIYE_FEISHU_BOT_ID\`（查看 \`.zhiye/connectors.json\` 获取连接器 ID），后端带 \`Authorization: Bearer \${ZHIYE_CONNECTOR_TOKEN}\` 调用 \`/feishu/send-card\`、\`/bitable/list|create|update\`、\`/org/employees\` 即可，无需硬编码飞书密钥。**飞书群自定义机器人（\`feishu_bot\`）已直接绑定到目标飞书群，发卡片只需 \`connectorId\`（可选）+\`title\`+\`content\`，严禁索要 \`FEISHU_GROUP_ID\` / \`groupId\` / \`chat_id\` 或显示「未配置目标群」阻塞发送**（注：离线构建沙箱的 \`test_endpoint\` 无连接器地址，运行态部署会自动注入）；
-  5. 平台网关透传华星 SSO 请求头（\`X-Zhiye-User-Id/Login/Name/Admin\`）；排查线上或预发运行日志时可调用 \`service_runtime_inspect\`；验证前端页面视觉与交互时可直接调用 \`screenshot\` 或 \`browser_test\`。`
+  5. 平台网关透传华星 SSO 与 RBAC 权限请求头（\`X-Zhiye-User-Id/Login/Name/Email/Admin/Roles/Menus\`，后两项为逗号分隔列表，管理员 \`Menus\` 含 \`*\`）；排查线上或预发运行日志时可调用 \`service_runtime_inspect\`；验证前端页面视觉与交互时可直接调用 \`screenshot\` 或 \`browser_test\`。`
 
 export const MODIFY_DISCIPLINE = `
 ## MODIFY 精确修改纪律（当前为已有项目增量修改）

@@ -50,11 +50,23 @@ async function readRenderState(target) {
       return img.complete && img.naturalWidth === 0
     }).map((img) => img.getAttribute('alt') || img.getAttribute('src') || '图片').slice(0, 3)
 
+    const overlayLayer = (el) => {
+      let cur = el
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.matches?.('[role="dialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [role="tooltip"]')) return cur
+        const cs = getComputedStyle(cur)
+        if (cs.position === 'fixed') return cur
+        cur = cur.parentElement
+      }
+      return null
+    }
     const btns = Array.from(document.querySelectorAll('nav button, header button, main button, a[role="button"]')).filter((el) => !isUi(el) && visible(el)).slice(0, 30)
+    const layers = btns.map(overlayLayer)
     const overlaps = []
     for (let i = 0; i < btns.length && overlaps.length < 2; i++) {
       const a = btns[i].getBoundingClientRect()
       for (let j = i + 1; j < btns.length; j++) {
+        if (layers[i] !== layers[j]) continue
         if (btns[i].contains(btns[j]) || btns[j].contains(btns[i])) continue
         const b = btns[j].getBoundingClientRect()
         const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)

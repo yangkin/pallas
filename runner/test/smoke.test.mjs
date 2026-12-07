@@ -268,3 +268,23 @@ test('smokeTest 能检出切换下拉筛选框后的运行时崩溃，runLiveFlo
     rmSync(semiFake, { recursive: true, force: true })
   }
 })
+
+test('smokeTest 弹出 fixed/dialog 模态框遮盖底层页面按钮时不应误报控件位置重叠', { skip: !HAS_CHROME && '没有本地 Chrome' }, async () => {
+  const modalSite = makeSite(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/></head><body>
+<div id="root"><main>
+  <button id="bg-filter" style="position:relative;width:180px;height:48px">处理中 2 点击筛选</button>
+  <button id="open-btn" style="margin-left:16px;height:48px" onclick="document.getElementById('dlg').style.display='flex'">新建工单</button>
+  <div id="dlg" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);align-items:flex-start;justify-content:flex-start">
+    <div style="background:#fff;padding:16px">
+      <button aria-label="关闭新建工单弹窗" style="width:120px;height:40px" onclick="document.getElementById('dlg').style.display='none'">关闭</button>
+    </div>
+  </div>
+</main></div>
+</body></html>`)
+  try {
+    const r = await smokeTest(modalSite, { requireRoot: true, chromePath: CHROME })
+    assert.equal(r.ok, true, `模态框覆盖底层按钮不应误报重叠：${r.detail}`)
+  } finally {
+    rmSync(modalSite, { recursive: true, force: true })
+  }
+})

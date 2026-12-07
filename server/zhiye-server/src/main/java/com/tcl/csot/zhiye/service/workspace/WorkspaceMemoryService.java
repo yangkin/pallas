@@ -105,6 +105,8 @@ public class WorkspaceMemoryService {
     private final JdbcClient jdbc;
     private final UpstreamClient upstream;
     private final LlmRouter router;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.llm.UsageService usageService;
     private final ConcurrentHashMap<String, Long> lastExtractAtMs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> recentLearnDedup = new ConcurrentHashMap<>();
     private static final long LEARN_DEDUP_WINDOW_MS = 30_000L;
@@ -294,8 +296,14 @@ public class WorkspaceMemoryService {
             try (InputStream in = res.body()) { raw = in.readAllBytes(); }
             if (res.statusCode() >= 400) return;
 
-            String out = Json.M.readTree(new String(raw, StandardCharsets.UTF_8))
-                    .path("choices").path(0).path("message").path("content").asText("").trim();
+            JsonNode root = Json.M.readTree(new String(raw, StandardCharsets.UTF_8));
+            if (usageService != null) {
+                JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(root);
+                if (u != null) {
+                    usageService.record(null, ws, null, null, null, "workspace_memory", route.provider(), route.model(), u);
+                }
+            }
+            String out = root.path("choices").path(0).path("message").path("content").asText("").trim();
             if (out.isEmpty()) return;
             // 兼容模型偶尔包裹的 ```json ... ```
             int start = out.indexOf('[');

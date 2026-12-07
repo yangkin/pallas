@@ -295,6 +295,9 @@ public class AskService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.FunctionService functionService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.llm.UsageService usageService;
+
     public interface Sink {
         void event(String name, Object data) throws Exception;
     }
@@ -357,7 +360,7 @@ public class AskService {
         if (c.isEmpty()) throw ApiException.validation("请输入要润色的需求");
         if (c.length() > MAX_CHARS) throw ApiException.validation("润色内容最多 " + MAX_CHARS + " 字");
         if (!upstream.hasKey()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "ASK_UNAVAILABLE", "模型服务暂时不可用");
-        return complete(ws, POLISH_SYSTEM, c, 4000, "润色");
+        return complete(ws, null, "polish", POLISH_SYSTEM, c, 4000, "润色");
     }
 
     static final String INTENT_SYSTEM = """
@@ -376,11 +379,16 @@ public class AskService {
 
     /** appName / appBrief：当前应用，用来判断是不是「另做一个无关的应用」；可为空 */
     public String intent(String ws, String content, boolean hasElement, String appName, String appBrief) throws com.tcl.csot.zhiye.exception.LlmException {
+        return intent(ws, content, hasElement, appName, appBrief, null);
+    }
+
+    /** appName / appBrief / appId：当前应用，用来判断是不是「另做一个无关的应用」并将 token 归属到当前应用 */
+    public String intent(String ws, String content, boolean hasElement, String appName, String appBrief, String appId) throws com.tcl.csot.zhiye.exception.LlmException {
         String c = validate(content);
         String app = appName == null || appName.isBlank() ? ""
                 : "当前应用：" + cap(appName, 60) + (appBrief == null || appBrief.isBlank() ? "" : "（最初需求：" + cap(appBrief.replaceAll("\\s+", " "), 300) + "）") + "\n";
         String user = app + (hasElement ? "（用户在预览里选中了一个元素）\n" : "") + "用户这句话：" + c;
-        return parseIntent(complete(ws, INTENT_SYSTEM, user, 200, "意图判断"));
+        return parseIntent(complete(ws, appId, "workbench_intent", INTENT_SYSTEM, user, 200, "意图判断"));
     }
 
     static String parseIntent(String raw) {
@@ -398,7 +406,7 @@ public class AskService {
         return s.substring(0, end);
     }
 
-    private String complete(String ws, String system, String user, int maxTokens, String what) throws com.tcl.csot.zhiye.exception.LlmException {
+    private String complete(String ws, String appId, String stage, String system, String user, int maxTokens, String what) throws com.tcl.csot.zhiye.exception.LlmException {
         com.tcl.csot.zhiye.service.llm.LlmRoute route;
         try {
             route = router.forWorkspace(ws, com.tcl.csot.zhiye.service.llm.LlmRouter.AUTO);
@@ -423,7 +431,14 @@ public class AskService {
                 throw new com.tcl.csot.zhiye.exception.LlmException(code, "PROVIDER_QUOTA".equals(code)
                         ? com.tcl.csot.zhiye.service.llm.QuotaText.exhausted(router.fivestar(), text) : what + "失败（HTTP " + res.statusCode() + "）");
             }
-            String out = Json.M.readTree(text).path("choices").path(0).path("message").path("content").asText("");
+            JsonNode root = Json.M.readTree(text);
+            if (usageService != null) {
+                JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(root);
+                if (u != null) {
+                    usageService.record(appId, ws, null, null, null, stage, route.provider(), route.model(), u);
+                }
+            }
+            String out = root.path("choices").path(0).path("message").path("content").asText("");
             if (out.isBlank()) throw new com.tcl.csot.zhiye.exception.LlmException("MODEL_EMPTY", what + "没有返回内容");
             return out.trim();
         } catch (com.tcl.csot.zhiye.exception.LlmException e) {
@@ -697,8 +712,20 @@ public class AskService {
                        String userMessageId,
                        java.util.function.BooleanSupplier isCancelled,
                        java.util.function.Consumer<Reply> done, Sink sink) {
+        answer(ws, content, skillAppIds, appId, history, type, assets, assetIds, sourceContext, modelRef, billingType,
+                userMessageId, null, isCancelled, done, sink);
+    }
+
+    public void answer(String ws, String content, List<String> skillAppIds, String appId,
+                       java.util.List<JsonNode> history, String type, List<AskAttachments.Attached> assets,
+                       List<String> assetIds, String sourceContext, String modelRef, String billingType,
+                       String userMessageId, String conversationId,
+                       java.util.function.BooleanSupplier isCancelled,
+                       java.util.function.Consumer<Reply> done, Sink sink) {
         java.util.function.BooleanSupplier cancelled = isCancelled != null ? isCancelled : () -> false;
         boolean hasApp = appId != null && !appId.isBlank();
+        String usageAppId = hasApp ? appId : null;
+        String usageStage = hasApp ? "workbench_ask" : "chat";
         boolean builtins = !skillRefs.builtinCatalog().isEmpty();
         boolean hasMcp = mcpRegistry != null && !mcpRegistry.listEnabledForWorkspace(ws).isEmpty();
         boolean hasSources = dataSources != null && !dataSources.listVisibleSources(ws).isEmpty();
@@ -746,7 +773,7 @@ public class AskService {
         boolean hasSkillTool = builtins || !effectiveSkillIds.isEmpty();
         boolean hasQuestionTool = true;
         if (!hasApp && !hasSkillTool && !hasQuestionTool && !hasMcp && !hasSources && !hasConnectors && !hasFeishuUserDocs && !hasUploadedAssets) {
-            run(route, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext), done, sink);
+            run(route, ws, usageAppId, conversationId, usageStage, body(route, ws, content, effectiveSkillIds, appId, history, type, assets, sourceContext), done, sink);
             return;
         }
         String c = validate(content);
@@ -784,6 +811,7 @@ public class AskService {
                 boolean sawDone = false;
                 long completionTokens = 0;
                 long reasoningTokens = 0;
+                JsonNode roundUsage = null;
                 java.util.Set<String> seenDeltaKeys = new java.util.TreeSet<>();
                 HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = res.body()) {
@@ -808,8 +836,9 @@ public class AskService {
                             String em = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
                             throw new com.tcl.csot.zhiye.exception.LlmException("UPSTREAM_ERROR", em);
                         }
-                        JsonNode usageNode = n.get("usage");
-                        if (usageNode != null && usageNode.isObject()) {
+                        JsonNode usageNode = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
+                        if (usageNode != null) {
+                            roundUsage = usageNode;
                             completionTokens = Math.max(completionTokens, usageNode.path("completion_tokens").asLong(0));
                             long rt = usageNode.path("completion_tokens_details").path("reasoning_tokens").asLong(0);
                             if (rt == 0) rt = usageNode.path("reasoning_tokens").asLong(0);
@@ -853,6 +882,10 @@ public class AskService {
                                 }
                             }
                         }
+                    }
+                } finally {
+                    if (roundUsage != null && usageService != null) {
+                        usageService.record(usageAppId, ws, null, conversationId, null, usageStage, route.provider(), route.model(), roundUsage);
                     }
                 }
                 if (cancelled.getAsBoolean()) return;
@@ -1113,6 +1146,7 @@ public class AskService {
                             "【系统提示】工具轮次已用完。请基于以上对话和已查到的信息直接给出结论，不要再调用任何工具；信息不足就直说缺什么并给下一步建议，不要提「文件太多」。");
                     req.set("messages", finalMsgs);
                     HttpResponse<InputStream> res2 = upstream.send(route, "POST", "/chat/completions", Json.write(req).getBytes(StandardCharsets.UTF_8));
+                    JsonNode wrapUsage = null;
                     try (InputStream in = res2.body()) {
                         if (res2.statusCode() >= 400) {
                             String errBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
@@ -1130,6 +1164,8 @@ public class AskService {
                                 if (data.isEmpty()) continue;
                                 JsonNode n;
                                 try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                                JsonNode wu = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
+                                if (wu != null) wrapUsage = wu;
                                 String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(n.path("choices").path(0).path("delta").get("content"));
                                 if (!piece.isEmpty()) {
                                     if (answer.length() == 0) {
@@ -1140,6 +1176,10 @@ public class AskService {
                                     emit(sink, "delta", Json.obj().put("text", piece));
                                 }
                             }
+                        }
+                    } finally {
+                        if (wrapUsage != null && usageService != null) {
+                            usageService.record(usageAppId, ws, null, conversationId, null, usageStage, route.provider(), route.model(), wrapUsage);
                         }
                     }
                 } catch (Exception e) {
@@ -2604,12 +2644,18 @@ public class AskService {
     }
 
     public void run(com.tcl.csot.zhiye.service.llm.LlmRoute route, byte[] body, java.util.function.Consumer<Reply> done, Sink sink) {
+        run(route, null, null, null, "chat", body, done, sink);
+    }
+
+    private void run(com.tcl.csot.zhiye.service.llm.LlmRoute route, String ws, String appId, String conversationId, String stage,
+                     byte[] body, java.util.function.Consumer<Reply> done, Sink sink) {
+        JsonNode roundUsage = null;
         try {
             if (faults.llmError()) throw new java.io.IOException("注入的模型故障");
             HttpResponse<InputStream> res = upstream.send(route, "POST", "/chat/completions", body);
             try (InputStream in = res.body()) {
                 if (res.statusCode() >= 400) {
-                    emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes(), null, null, route)));
+                    emit(sink, "error", Json.obj().put("message", upstreamError(res.statusCode(), in.readAllBytes(), ws, appId, route)));
                     return;
                 }
                 BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -2629,6 +2675,8 @@ public class AskService {
                         String em = errNode.isTextual() ? errNode.asText() : errNode.path("message").asText(errNode.toString());
                         throw new com.tcl.csot.zhiye.exception.LlmException("UPSTREAM_ERROR", em);
                     }
+                    JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
+                    if (u != null) roundUsage = u;
                     streamThinking(n.path("choices").path(0).path("delta"), thinking, sink);
                     String piece = com.tcl.csot.zhiye.service.llm.LlmDiagnostics.extractDeltaText(n.path("choices").path(0).path("delta").get("content"));
                     if (!piece.isEmpty()) {
@@ -2645,10 +2693,14 @@ public class AskService {
         } catch (Exception e) {
             log.warn("问答失败：{}", e.toString());
             if (platformLogs != null) {
-                platformLogs.error("llm_gateway", "ASK_RUN_FAILED", null, null, null, null, null, null,
+                platformLogs.error("llm_gateway", "ASK_RUN_FAILED", ws, null, appId, null, null, null,
                         "会话问答请求异常：" + e.getMessage(), com.tcl.csot.zhiye.service.ops.PlatformLogService.stackTrace(e), java.util.Map.of());
             }
             try { emit(sink, "error", Json.obj().put("message", UPSTREAM_ERROR)); } catch (Exception ignored) { }
+        } finally {
+            if (roundUsage != null && usageService != null) {
+                usageService.record(appId, ws, null, conversationId, null, stage, route.provider(), route.model(), roundUsage);
+            }
         }
     }
 
@@ -2857,6 +2909,7 @@ public class AskService {
                 boolean roundFlushed = false;
                 final int guard = 22;
                 final int flushThreshold = allowEco ? TOOL_PRELUDE_HOLD_CHARS : guard;
+                JsonNode roundUsage = null;
 
                 try (InputStream in = res.body()) {
                     if (onStreamOpen != null) onStreamOpen.accept(in);
@@ -2876,6 +2929,8 @@ public class AskService {
                         if (data.isEmpty()) continue;
                         JsonNode n;
                         try { n = Json.M.readTree(data); } catch (Exception e) { continue; }
+                        JsonNode u = com.tcl.csot.zhiye.service.llm.UsageService.findUsage(n);
+                        if (u != null) roundUsage = u;
                         JsonNode delta = n.path("choices").path(0).path("delta");
                         JsonNode tc = delta.get("tool_calls");
                         if (tc != null && tc.isArray() && !tc.isEmpty()) mergeToolCalls(toolCalls, tc);
@@ -2960,6 +3015,10 @@ public class AskService {
                         }
                         raw.append(roundRaw);
                         break;
+                    }
+                } finally {
+                    if (roundUsage != null && usageService != null) {
+                        usageService.record(app.id(), ws, null, null, null, "plan_chat", route.provider(), route.model(), roundUsage);
                     }
                 }
                 if (roundFlushed) {

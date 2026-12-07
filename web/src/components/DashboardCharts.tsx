@@ -1,6 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../lib/icons';
+import { fmtTokens } from '../lib/tokenFormat';
 import { niceTicks } from './TrendChart';
+
+export { fmtTokens };
 
 export interface SeriesPoint {
   date: string;

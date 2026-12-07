@@ -16,6 +16,8 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPOutputStream;
@@ -45,40 +47,64 @@ public class SpaController {
         Path root = props.webDistPath();
         String rel = uri.replaceFirst("^/+", "");
         Path file = root.resolve(rel).normalize();
-        if (file.startsWith(root) && !rel.isEmpty() && Files.isRegularFile(file) && file.toRealPath().startsWith(root.toRealPath())) {
-            return file(req, rel, file);
+        boolean immutable = rel.startsWith("assets/");
+        // 已缓存的不可变 /assets/* 直接命中内存，跳过 Files.isRegularFile / toRealPath / size / mtime 系统调用
+        if (immutable && file.startsWith(root)) {
+            CachedFile hit = cache.get(file);
+            if (hit != null) {
+                return serveCached(req, rel, hit, true);
+            }
         }
-        if (ContentTypes.hasExtension(rel) && rel.startsWith("assets/"))
+        if (file.startsWith(root) && !rel.isEmpty() && Files.isRegularFile(file) && file.toRealPath().startsWith(root.toRealPath())) {
+            return serveCached(req, rel, cached(file, immutable), immutable);
+        }
+        if (ContentTypes.hasExtension(rel) && immutable)
             return ResponseEntity.status(404).header("Content-Type", "text/plain; charset=utf-8").body("Not Found".getBytes());
         Path index = root.resolve("index.html");
         if (!Files.isRegularFile(index))
             return ResponseEntity.ok().header("Content-Type", "text/html; charset=utf-8")
                     .body("<!doctype html><meta charset=utf-8><title>Pallas</title><p>前端尚未构建：请先运行 npm run build -w web</p>".getBytes(StandardCharsets.UTF_8));
-        return file(req, "index.html", index);
+        return serveCached(req, "index.html", cached(index, false), false);
     }
 
-    private ResponseEntity<byte[]> file(HttpServletRequest req, String rel, Path path) throws IOException {
-        CachedFile cached = cached(path);
+    private ResponseEntity<byte[]> serveCached(HttpServletRequest req, String rel, CachedFile cached, boolean immutable) {
         boolean gzip = cached.gzip.length < cached.raw.length && acceptsGzip(req.getHeader(HttpHeaders.ACCEPT_ENCODING));
+        String etag = gzip ? cached.gzipEtag : cached.rawEtag;
+        String cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
+        if (matchesIfNoneMatch(req.getHeader(HttpHeaders.IF_NONE_MATCH), etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .header(HttpHeaders.CACHE_CONTROL, cacheControl)
+                    .header(HttpHeaders.ETAG, etag)
+                    .header(HttpHeaders.VARY, HttpHeaders.ACCEPT_ENCODING)
+                    .build();
+        }
         byte[] body = gzip ? cached.gzip : cached.raw;
         var response = ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, ContentTypes.of(rel))
-                .header(HttpHeaders.CACHE_CONTROL, rel.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache")
+                .header(HttpHeaders.CACHE_CONTROL, cacheControl)
+                .header(HttpHeaders.ETAG, etag)
                 .header(HttpHeaders.VARY, HttpHeaders.ACCEPT_ENCODING)
                 .contentLength(body.length);
         if (gzip) response.header(HttpHeaders.CONTENT_ENCODING, "gzip");
         return response.body(body);
     }
 
-    private CachedFile cached(Path path) throws IOException {
+    private CachedFile cached(Path path, boolean immutable) throws IOException {
+        if (immutable) {
+            CachedFile hit = cache.get(path);
+            if (hit != null) return hit;
+        }
         try {
             return cache.compute(path, (p, old) -> {
+                if (immutable && old != null) return old;
                 try {
                     long size = Files.size(p);
                     long modified = Files.getLastModifiedTime(p).toMillis();
                     if (old != null && old.size == size && old.modified == modified) return old;
                     byte[] raw = Files.readAllBytes(p);
-                    return new CachedFile(size, modified, raw, gzip(p, raw));
+                    byte[] gz = gzip(p, raw);
+                    String hex = shortSha256(raw);
+                    return new CachedFile(size, modified, raw, gz, "\"" + hex + "\"", "\"" + hex + "-gz\"");
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -105,5 +131,30 @@ public class SpaController {
         return false;
     }
 
-    private record CachedFile(long size, long modified, byte[] raw, byte[] gzip) {}
+    private static String shortSha256(byte[] data) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean matchesIfNoneMatch(String header, String etag) {
+        if (header == null || header.isBlank() || etag == null) return false;
+        String target = stripWeak(etag);
+        for (String part : header.split(",")) {
+            String token = part.trim();
+            if ("*".equals(token)) return true;
+            if (target.equals(stripWeak(token))) return true;
+        }
+        return false;
+    }
+
+    private static String stripWeak(String tag) {
+        String t = tag.trim();
+        return (t.startsWith("W/") || t.startsWith("w/")) ? t.substring(2).trim() : t;
+    }
+
+    private record CachedFile(long size, long modified, byte[] raw, byte[] gzip, String rawEtag, String gzipEtag) {}
 }

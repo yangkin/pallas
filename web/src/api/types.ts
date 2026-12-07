@@ -156,6 +156,8 @@ export interface PublishRequestItem extends PublishRegistrationForm {
   accessMemberDetails?: PublishAccessMember[];
   accessAdminDetails?: PublishAccessMember[];
   accessAuthor?: { loginName: string; realName?: string | null } | null;
+  accessRbac?: AppRbacConfig | null;
+  accessDeclaredMenus?: AppMenuDef[] | null;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   submitterId?: string | null;
   submitterName?: string | null;
@@ -2399,6 +2401,45 @@ export interface AssistantPresetInput {
   capabilities?: Partial<AssistantCapabilities>;
 }
 
+/** 应用菜单权限定义（来自 cloud/policies.json 或控制台自定义） */
+export interface AppMenuDef {
+  key: string;
+  label: string;
+  path?: string | null;
+  description?: string | null;
+}
+
+/** 应用角色定义（可聚合多个菜单权限） */
+export interface AppRoleDef {
+  key: string;
+  label: string;
+  menus: string[];
+}
+
+/** 单个成员的菜单与角色授权 */
+export interface AppMemberGrant {
+  menus: string[];
+  roles: string[];
+}
+
+/** 应用 RBAC 菜单与角色权限配置（存入 app_site_access.rbac_config） */
+export interface AppRbacConfig {
+  menus: AppMenuDef[];
+  roles: AppRoleDef[];
+  memberGrants: Record<string, AppMemberGrant>;
+}
+
+/** 单表权限摘要（用于访问与登录页展示表级菜单门禁与行级范围） */
+export interface TablePolicySummary {
+  table: string;
+  preset: string;
+  allowMenus?: string[];
+  allowRoles?: string[];
+  readMenus?: string[];
+  writeMenus?: string[];
+  ownerField?: string | null;
+}
+
 /** 单应用 AI 助手运行配置 */
 export interface AppAssistantConfig {
   appId: string;
@@ -2427,4 +2468,43 @@ export interface AppAssistantSaveInput {
   mcpServerKeys?: string[];
   feishuConnectorId?: string | null;
   capabilities?: Partial<AssistantCapabilities>;
+}
+
+/** 应用菜单权限定义（来自 cloud/policies.json 或控制台自定义） */
+export interface AppMenuDef {
+  key: string;
+  label: string;
+  path?: string | null;
+  description?: string | null;
+}
+
+/** 应用角色定义（可聚合多个菜单权限） */
+export interface AppRoleDef {
+  key: string;
+  label: string;
+  menus: string[];
+}
+
+/** 单个成员的菜单与角色授权 */
+export interface AppMemberGrant {
+  menus: string[];
+  roles: string[];
+}
+
+/** 应用 RBAC 菜单与角色权限配置（存入 app_site_access.rbac_config） */
+export interface AppRbacConfig {
+  menus: AppMenuDef[];
+  roles: AppRoleDef[];
+  memberGrants: Record<string, AppMemberGrant>;
+}
+
+/** 单表权限摘要（用于访问与登录页展示表级菜单门禁与行级范围） */
+export interface TablePolicySummary {
+  table: string;
+  preset: string;
+  allowMenus?: string[];
+  allowRoles?: string[];
+  readMenus?: string[];
+  writeMenus?: string[];
+  ownerField?: string | null;
 }

@@ -1,17 +1,18 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { qk, useApps, useMeta } from '../api/queries';
 import { Icon } from '../lib/icons';
 import { copyText } from '../lib/format';
-import { toast } from '../lib/store';
+import { toast, useUi } from '../lib/store';
 import { preloadRoute } from '../lib/routes';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PallasWordmark } from './PallasBrand';
 import { Modal } from './Modal';
 import { Select } from './Select';
-import { HelpPanel } from './HelpPanel';
+
+const HelpPanel = lazy(() => import('./HelpPanel').then((m) => ({ default: m.HelpPanel })));
 
 /** 延迟 150ms 再显字，本地/快网切换时绝不闪出「正在加载」文字 */
 export function RouteFallback() {
@@ -30,6 +31,12 @@ export function LightLayout() {
   const navigate = useNavigate();
   const page = location.pathname.split('/')[1] || 'create';
   const [modal, setModal] = useState<null | 'workspace'>(null);
+  const helpOpen = useUi((s) => s.helpOpen);
+  const [helpLoaded, setHelpLoaded] = useState(false);
+
+  useEffect(() => {
+    if (helpOpen && !helpLoaded) setHelpLoaded(true);
+  }, [helpOpen, helpLoaded]);
 
   useEffect(() => {
     document.querySelector('.main')?.scrollTo(0, 0);
@@ -45,7 +52,11 @@ export function LightLayout() {
           </Suspense>
         </ErrorBoundary>
       </main>
-      <HelpPanel />
+      {helpOpen || helpLoaded ? (
+        <Suspense fallback={null}>
+          <HelpPanel />
+        </Suspense>
+      ) : null}
       {modal === 'workspace' ? <WorkspaceModal onClose={() => setModal(null)} /> : null}
     </div>
   );

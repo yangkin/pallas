@@ -38,3 +38,26 @@ export default function App() {
   - `< 1024px`（`lg:` 以下）侧边栏自动收起为顶部标题栏 + 抽屉菜单。
 - 每个页面顶部：标题 + 一句说明 + 右侧主操作按钮（如「新增设备」），支持 `flex-wrap gap-3` 避免窄屏按钮挤压。
 - 列表页：搜索框 + 筛选下拉（`flex-wrap gap-2`）+ 带 `overflow-x-auto` 的表格；表头、状态胶囊、单号、日期与操作列按钮均加 `whitespace-nowrap` 防止被挤成竖排；行操作（查看、编辑、删除）放在最后一列，不要调用浏览器原生 `window.confirm()` / `alert()` / `prompt()`（沙箱预览会静默拦截）。
+
+## 菜单权限与行级数据隔离（RBAC）
+当需求涉及「不同菜单给不同员工看」「某些模块所有人都能进但每人只看自己的数据」时，遵循平台服务端强约束 + 前端动态导航：
+1. **在 `cloud/policies.json` 声明菜单与表门禁**（由平台接口层强制校验，页面代码绕不过去）：
+```json
+{
+  "menus": [
+    { "key": "menu1", "label": "菜单1", "path": "/menu1" },
+    { "key": "menu2", "label": "菜单2", "path": "/menu2" },
+    { "key": "menu3", "label": "菜单3", "path": "/menu3" }
+  ],
+  "tables": {
+    "m1_items": { "preset": "shared", "allowMenus": ["menu1"] },
+    "m2_items": { "preset": "shared", "allowMenus": ["menu2"] },
+    "m3_records": { "preset": "own", "allowMenus": ["menu3"] }
+  }
+}
+```
+2. **前端严格通过 `window.zhiye.auth.hasMenu(key)` 控制菜单和路由**（**严禁在前端源码中硬编码具体员工姓名或工号**）：
+   - 侧边栏只渲染 `hasMenu(item.key)` 为 `true` 的菜单项（本地无 SDK 时可默认全部可见方便静态预览）；
+   - 根路由 `/` 自动 `<Navigate to={firstAllowedPath} replace />` 跳转到当前用户第一个有权限的菜单；
+   - 每个受保护页面用 `<MenuGuard menuKey="menu1">` 包裹：用户手敲 URL 进入无权路由，或账号尚未分配任何菜单时，展示清晰的 403「暂无访问权限，请联系应用管理员在「访问与登录」中授权」提示卡；
+   - 表数据返回 `403`（`MENU_FORBIDDEN`）时直接提示 `error.message`，绝不静默吞错。

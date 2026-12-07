@@ -50,9 +50,29 @@ public class CloudService {
     private DatabaseQuotaService dbQuota;
     /** 按应用粒度的 Schema 操作锁，避免不同应用的启用/建表互相阻塞 */
     private final java.util.concurrent.ConcurrentHashMap<String, Object> schemaLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long META_CACHE_TTL_MS = 10_000L;
+    private static final int MAX_META_CACHE_ENTRIES = 1024;
+    private record MetaCacheEntry<T>(T value, long expiresAt) {
+        boolean fresh() { return System.currentTimeMillis() < expiresAt; }
+    }
+    /** 短 TTL 表元数据缓存（appId + "\0" + tableName -> {columns, policy}），写 Schema / 切预设时立即失效 */
+    private final java.util.concurrent.ConcurrentHashMap<String, MetaCacheEntry<Map<String, Object>>> tableMetaCache = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 短 TTL 表清单缓存（appId + "\0" + versionId -> tables list），消除重复 JGit + DB 查询 */
+    private final java.util.concurrent.ConcurrentHashMap<String, MetaCacheEntry<List<Map<String, Object>>>> tablesListCache = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 不可变 Git commit 粒度的 schema 表注释缓存（appId:commit -> table->desc） */
+    private final java.util.concurrent.ConcurrentHashMap<String, Map<String, String>> commitDescCache = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 不可变 Git commit 粒度的 policies.json 元信息缓存（appId:commit -> ParsedPolicies） */
+    private final java.util.concurrent.ConcurrentHashMap<String, CloudPolicy.ParsedPolicies> commitPoliciesCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     private Object schemaLock(String appId) {
         return schemaLocks.computeIfAbsent(appId, k -> new Object());
+    }
+
+    public void invalidateMetaCache(String appId) {
+        if (appId == null) return;
+        String prefix = appId + "\0";
+        tableMetaCache.keySet().removeIf(k -> k.startsWith(prefix));
+        tablesListCache.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     public CloudService(JdbcClient jdbc, ObjectStore store, AppRepository apps, VersionRepository versions, GitService git) {
@@ -94,16 +114,57 @@ public class CloudService {
     }
 
     public List<Map<String, Object>> tables(String appId) {
-        Map<String, String> desc = descriptions(readCurrent(appId, "cloud/schema.sql"));
-        return jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? order by name")
+        String verId = apps.findById(appId).map(AppRow::currentVersionId).orElse("");
+        String cacheKey = appId + "\0" + (verId == null ? "" : verId);
+        MetaCacheEntry<List<Map<String, Object>>> cached = tablesListCache.get(cacheKey);
+        if (cached != null && cached.fresh()) return cached.value();
+        Map<String, String> desc = descriptionsForCurrent(appId, verId);
+        List<Map<String, Object>> list = jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? order by name")
                 .params(appId).query((rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<String, Object>();
                     m.put("name", rs.getString(1));
                     if (desc.containsKey(rs.getString(1))) m.put("description", desc.get(rs.getString(1)));
                     m.put("columns", Json.read(rs.getString(2)));
                     m.put("policy", Json.read(rs.getString(3)));
-                    return m;
+                    return Collections.unmodifiableMap(m);
                 }).list();
+        List<Map<String, Object>> result = Collections.unmodifiableList(list);
+        if (tablesListCache.size() > MAX_META_CACHE_ENTRIES) tablesListCache.clear();
+        tablesListCache.put(cacheKey, new MetaCacheEntry<>(result, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        return result;
+    }
+
+    private Map<String, String> descriptionsForCurrent(String appId, String versionId) {
+        if (versionId == null || versionId.isBlank()) return Map.of();
+        var v = versions.find(versionId).orElse(null);
+        if (v == null || v.gitCommit() == null) return Map.of();
+        String key = appId + ":" + v.gitCommit();
+        Map<String, String> cached = commitDescCache.get(key);
+        if (cached != null) return cached;
+        Map<String, String> parsed = Collections.unmodifiableMap(descriptions(readFromCommit(appId, v.gitCommit(), "cloud/schema.sql")));
+        if (commitDescCache.size() > MAX_META_CACHE_ENTRIES) commitDescCache.clear();
+        commitDescCache.put(key, parsed);
+        return parsed;
+    }
+
+    /** 读取指定版本（默认当前版本）cloud/policies.json 中的 menus / roles / functions 声明（按 commit 不可变缓存） */
+    public CloudPolicy.ParsedPolicies readPoliciesMeta(String appId) {
+        String verId = apps.findById(appId).map(AppRow::currentVersionId).orElse(null);
+        return readPoliciesMeta(appId, verId);
+    }
+
+    public CloudPolicy.ParsedPolicies readPoliciesMeta(String appId, String versionId) {
+        if (appId == null || versionId == null || versionId.isBlank()) return CloudPolicy.ParsedPolicies.EMPTY;
+        var v = versions.find(versionId).orElse(null);
+        if (v == null || v.gitCommit() == null) return CloudPolicy.ParsedPolicies.EMPTY;
+        String key = appId + ":" + v.gitCommit();
+        CloudPolicy.ParsedPolicies cached = commitPoliciesCache.get(key);
+        if (cached != null) return cached;
+        String raw = readFromCommit(appId, v.gitCommit(), "cloud/policies.json");
+        CloudPolicy.ParsedPolicies parsed = CloudPolicy.parseMetadata(raw);
+        if (commitPoliciesCache.size() > MAX_META_CACHE_ENTRIES) commitPoliciesCache.clear();
+        commitPoliciesCache.put(key, parsed);
+        return parsed;
     }
 
     /** 启用：建 schema、按 cloud/schema.sql 建表，返回一次性的应用令牌 */
@@ -141,6 +202,7 @@ public class CloudService {
                     storage_prefix=excluded.storage_prefix, token_hash=excluded.token_hash, enabled_at=now(), updated_at=now()
                 """).params(appId, schema, prefix, "").update();
             log.info("云服务启用：app={} schema={} tables={}", appId, schema, defs.size());
+            invalidateMetaCache(appId);
             recordSchemaEvent("CLOUD_ENABLE", ws, appId, schema, defs, ddlLog, t0, null);
             Map<String, Object> out = status(ws, appId);
             out.put("token", token); // 明文只在启用时返回一次；之后通过 /token 取（同工作空间）
@@ -174,6 +236,7 @@ public class CloudService {
             } else {
                 applyAll.run();
             }
+            invalidateMetaCache(appId);
             recordSchemaEvent("APPLY_SCHEMA", null, appId, c.schema, sc.tables(), ddlLog, t0, null);
             return sc.tables().size();
         } catch (Exception e) {
@@ -221,6 +284,7 @@ public class CloudService {
         jdbc.sql(dropSql).update();
         ddlLog.add(dropSql + ";");
         jdbc.sql("delete from app_cloud_table where app_id = ? and name = 'notes'").param(appId).update();
+        invalidateMetaCache(appId);
         log.info("去掉默认的空 notes 表：app={}", appId);
     }
 
@@ -294,6 +358,7 @@ public class CloudService {
     public void disable(String ws, String appId) {
         require(ws, appId);
         jdbc.sql("update app_cloud set status = 'off', updated_at = now() where app_id = ?").params(appId).update();
+        invalidateMetaCache(appId);
         if (platformLogs != null) {
             platformLogs.info("cloud_schema", "CLOUD_DISABLE", ws, null, appId, null,
                     "关闭应用云服务（保留既有 Schema 与表数据）", null, Map.of());
@@ -337,7 +402,7 @@ public class CloudService {
         }
         try {
             var res = list(c, table, Map.of("limit", String.valueOf(Math.max(1, Math.min(limit, 50)))),
-                    new CloudPolicy.Who(null, null, "创作者", true));
+                    CloudPolicy.Who.console(appId));
             String rows = Json.write(res.get("rows"));
             if (rows.length() > 8000) rows = rows.substring(0, 8000) + "…（已截断）";
             return "表 " + table + "：共 " + res.get("total") + " 行，返回最新 " + Math.min(limit, 50) + " 行：\n" + rows;
@@ -377,8 +442,13 @@ public class CloudService {
         if (app.currentVersionId() == null) return "";
         var v = versions.find(app.currentVersionId()).orElse(null);
         if (v == null) return "";
+        return readFromCommit(appId, v.gitCommit(), path);
+    }
+
+    private String readFromCommit(String appId, String commit, String path) {
+        if (commit == null || commit.isBlank()) return "";
         try {
-            var bytes = git.readFile(appId, v.gitCommit(), path).orElse(null);
+            var bytes = git.readFile(appId, commit, path).orElse(null);
             return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw ApiException.validation("读取 " + path + " 失败：" + e.getMessage());
@@ -524,16 +594,37 @@ public class CloudService {
         if (filePreset != null) policy.put("filePreset", filePreset);
         if (filePolicy != null && filePolicy.has("fields")) policy.set("fields", filePolicy.get("fields"));
         if (filePolicy != null && filePolicy.has("transitions")) policy.set("transitions", filePolicy.get("transitions"));
+        for (String rbacField : List.of("allowMenus", "allowRoles", "readMenus", "writeMenus", "ownerField")) {
+            if (filePolicy != null && filePolicy.has(rbacField)) policy.set(rbacField, filePolicy.get(rbacField));
+        }
         jdbc.sql("""
                 insert into app_cloud_table (app_id, name, columns, policy) values (?, ?, ?::jsonb, ?::jsonb)
                 on conflict (app_id, name) do update set columns = excluded.columns, policy = excluded.policy
                 """).params(appId, t.name(), Json.write(t.columns()), Json.write(policy)).update();
+        invalidateMetaCache(appId);
     }
 
     // ---------- 数据面 ----------
 
-    /** 令牌里的身份：admin = 作者本人（预览默认），member = 模拟普通员工，anon = 模拟未登录 */
-    public static final Set<String> ROLES = Set.of("admin", "member", "anon");
+    private static final java.util.regex.Pattern PREVIEW_MEMBER_LOGIN = java.util.regex.Pattern.compile("[A-Za-z0-9._@\\-]{1,64}");
+    private static final List<String> BASE_ROLES = List.of("admin", "member", "anon");
+
+    /** 校验预览身份：admin / member / anon / member:<loginName> */
+    public static boolean isValidPreviewRole(String role) {
+        if (role == null || role.isBlank()) return false;
+        if ("admin".equals(role) || "member".equals(role) || "anon".equals(role)) return true;
+        if (role.startsWith("member:")) {
+            return PREVIEW_MEMBER_LOGIN.matcher(role.substring("member:".length())).matches();
+        }
+        return false;
+    }
+
+    /** 令牌里的身份：admin = 作者本人（预览默认），member = 模拟普通员工，anon = 模拟未登录，member:<loginName> = 指定成员预览 */
+    public static final Set<String> ROLES = new AbstractSet<>() {
+        @Override public Iterator<String> iterator() { return BASE_ROLES.iterator(); }
+        @Override public int size() { return BASE_ROLES.size(); }
+        @Override public boolean contains(Object o) { return o instanceof String s && isValidPreviewRole(s); }
+    };
 
     public record Bound(Cloud cloud, String role) {}
 
@@ -569,18 +660,30 @@ public class CloudService {
         return parseToken(token)[0];
     }
 
-    /** zt.{appId}.{exp}.{role}.{sig}；旧格式 zt.{appId}.{exp}.{sig} 视为 admin */
+    /** zt.{appId}.{exp}.{role}.{sig}（兼容 role 含点号如 member:zhang.san）；旧格式 zt.{appId}.{exp}.{sig} 视为 admin */
     private String[] parseToken(String token) {
         if (token == null || token.isBlank()) throw new ApiException(HttpStatus.UNAUTHORIZED, "CLOUD_TOKEN_REQUIRED", "缺少应用令牌");
-        String[] parts = token.split("\\.");
-        if ((parts.length != 4 && parts.length != 5) || !"zt".equals(parts[0])) throw invalidToken();
-        String appId = parts[1];
-        String role = parts.length == 5 ? parts[3] : "admin";
+        if (!token.startsWith("zt.")) throw invalidToken();
+        int p1 = token.indexOf('.', 3);
+        if (p1 <= 3) throw invalidToken();
+        int p2 = token.indexOf('.', p1 + 1);
+        if (p2 <= p1 + 1) throw invalidToken();
+        int pLast = token.lastIndexOf('.');
+        if (pLast < p2 || pLast == token.length() - 1) throw invalidToken();
+        String appId = token.substring(3, p1);
         long exp;
-        try { exp = Long.parseLong(parts[2]); } catch (NumberFormatException e) { throw invalidToken(); }
-        String expect = parts.length == 5 ? sign(appId + ":" + exp + ":" + role) : sign(appId, exp);
-        String actual = parts[parts.length - 1];
-        if (!ROLES.contains(role)
+        try { exp = Long.parseLong(token.substring(p1 + 1, p2)); } catch (NumberFormatException e) { throw invalidToken(); }
+        String actual = token.substring(pLast + 1);
+        String role;
+        String expect;
+        if (pLast == p2) {
+            role = "admin";
+            expect = sign(appId, exp);
+        } else {
+            role = token.substring(p2 + 1, pLast);
+            expect = sign(appId + ":" + exp + ":" + role);
+        }
+        if (!isValidPreviewRole(role)
                 || !java.security.MessageDigest.isEqual(expect.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8))) {
             throw invalidToken();
         }
@@ -609,7 +712,7 @@ public class CloudService {
     }
 
     public String mint(String appId, long ttlSeconds, String role) {
-        if (!ROLES.contains(role)) throw new IllegalArgumentException("role " + role);
+        if (!isValidPreviewRole(role)) throw new IllegalArgumentException("role " + role);
         long exp = System.currentTimeMillis() / 1000 + ttlSeconds;
         return "zt." + appId + "." + exp + "." + role + "." + sign(appId + ":" + exp + ":" + role);
     }
@@ -636,9 +739,35 @@ public class CloudService {
 
     private Map<String, Object> table(String appId, String name) {
         checkName(name);
-        return jdbc.sql("select columns, policy from app_cloud_table where app_id = ? and name = ?").params(appId, name)
+        String cacheKey = appId + "\0" + name;
+        MetaCacheEntry<Map<String, Object>> cached = tableMetaCache.get(cacheKey);
+        if (cached != null && cached.fresh()) return cached.value();
+        Map<String, Object> meta = jdbc.sql("select columns, policy from app_cloud_table where app_id = ? and name = ?").params(appId, name)
                 .query((rs, i) -> Map.<String, Object>of("columns", Json.read(rs.getString(1)), "policy", Json.read(rs.getString(2))))
                 .optional().orElseThrow(() -> ApiException.notFound("数据表 " + name));
+        if (tableMetaCache.size() > MAX_META_CACHE_ENTRIES) tableMetaCache.clear();
+        tableMetaCache.put(cacheKey, new MetaCacheEntry<>(meta, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        return meta;
+    }
+
+    /** 判断调用者是否具备某张表的读权限（结合菜单/角色 RBAC 与表级预设，供应用 AI 助手隐藏无权模块） */
+    public boolean canReadTable(String appId, String table, CloudPolicy.Who who) {
+        try {
+            var t = table(appId, table);
+            return CloudPolicy.TablePolicy.fromJson(policyOf(t)).canRead(who);
+        } catch (ApiException e) {
+            return false;
+        }
+    }
+
+    /** 判断调用者是否具备某张表的写权限 */
+    public boolean canWriteTable(String appId, String table, CloudPolicy.Who who) {
+        try {
+            var t = table(appId, table);
+            return CloudPolicy.TablePolicy.fromJson(policyOf(t)).canWrite(who);
+        } catch (ApiException e) {
+            return false;
+        }
     }
 
     private static JsonNode policyOf(Map<String, Object> t) {
@@ -733,21 +862,29 @@ public class CloudService {
         return trimmed;
     }
 
-    private static void scope(String filter, CloudPolicy.Who who, StringBuilder where, List<Object> params) {
+    private static void scope(String filter, JsonNode policy, CloudPolicy.Who who, StringBuilder where, List<Object> params) {
         if (filter == null) return;
         where.append(" and ").append(filter);
-        params.add(who.userId());
+        params.add(CloudPolicy.ownerValue(policy, who));
     }
 
     /** 列表：{rows, total}；total 是满足条件的总数 */
     public Map<String, Object> list(Cloud c, String table, Map<String, String> query, CloudPolicy.Who who) {
+        return listWithCap(c, table, query, who, MAX_ROWS);
+    }
+
+    /** 带上限控制的列表查询（供应用 AI 助手内部汇总最多 5000 行，严格保留菜单与行级权限过滤） */
+    public Map<String, Object> listWithCap(Cloud c, String table, Map<String, String> query, CloudPolicy.Who who, int maxRows) {
+        int cap = Math.max(1, Math.min(maxRows, 5000));
+        Map<String, String> safeQuery = query == null ? Map.of() : query;
         var t = table(c.appId(), table);
+        JsonNode policy = policyOf(t);
         Map<String, String> types = columnTypes(t);
         StringBuilder where = new StringBuilder(" where true");
         List<Object> params = new ArrayList<>();
-        scope(CloudPolicy.readFilter(CloudPolicy.preset(policyOf(t)), who), who, where, params);
-        filters(query, types, where, params);
-        String orderRaw = query.getOrDefault("order", "-id");
+        scope(CloudPolicy.readFilter(policy, who), policy, who, where, params);
+        filters(safeQuery, types, where, params);
+        String orderRaw = safeQuery.getOrDefault("order", "-id");
         // 支持多列排序：逗号分隔，每列可单独带 '-' 前缀表示倒序（如 "-report_date,line"）；
         // AI 生成的应用常把多列写成逗号串，单列用法与之前完全一致
         List<String> orderCols = new ArrayList<>();
@@ -764,14 +901,14 @@ public class CloudService {
         if (orderCols.isEmpty()) { orderCols.add("id"); orderDirs.add("desc"); }
         String firstCol = orderCols.get(0);
         boolean desc = orderDirs.get(0).equals("desc");
-        if (query.containsKey("after")) {
-            String afterVal = validateFilterValue("after", "bigint", query.get("after"));
+        if (safeQuery.containsKey("after")) {
+            String afterVal = validateFilterValue("after", "bigint", safeQuery.get("after"));
             where.append(" and id ").append(desc ? "<" : ">").append(" ?::bigint");
             params.add(afterVal);
         }
         long total = jdbc.sql("select count(*) from " + qt(c, table) + where).params(params.toArray()).query(Long.class).single();
-        int limit = Math.max(1, Math.min(MAX_ROWS, parseInt(query.get("limit"), 50)));
-        int offset = Math.max(0, parseInt(query.get("offset"), 0));
+        int limit = Math.max(1, Math.min(cap, parseInt(safeQuery.get("limit"), 50)));
+        int offset = Math.max(0, parseInt(safeQuery.get("offset"), 0));
         List<Object> p2 = new ArrayList<>(params);
         p2.add(limit);
         p2.add(offset);
@@ -793,11 +930,12 @@ public class CloudService {
         return jdbc.sql("select count(*) from " + qt(c, table)).query(Long.class).single();
     }
 
-    /** 单条：按读权限过滤，看不到时返回空 */
+    /** 单条：按菜单与读权限过滤，无权访问表抛 403，看不到他人记录返回空 */
     public Optional<Map<String, Object>> get(Cloud c, String table, long id, CloudPolicy.Who who) {
         var t = table(c.appId(), table);
-        String filter = CloudPolicy.readFilter(CloudPolicy.preset(policyOf(t)), who);
-        return row(c, table, id).filter(r -> filter == null || Objects.equals(r.get("created_by"), who.userId()));
+        JsonNode policy = policyOf(t);
+        String filter = CloudPolicy.readFilter(policy, who);
+        return row(c, table, id).filter(r -> filter == null || CloudPolicy.isRowOwner(policy, r, who));
     }
 
     /** 一组写操作在一个事务里执行，任何一步失败全部回滚：[{op: insert|update|remove|increment, table, id, row, ...}] */
@@ -840,13 +978,23 @@ public class CloudService {
         if (checkRateLimit && dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
-        CloudPolicy.checkInsert(CloudPolicy.preset(policy), who);
+        CloudPolicy.checkInsert(policy, who);
         return insertChecked(c, table, t, policy, body, who, false);
     }
 
     private Map<String, Object> insertChecked(Cloud c, String table, Map<String, Object> t, JsonNode policy, JsonNode body, CloudPolicy.Who who, boolean batchPrechecked) {
         Map<String, Object> data = cleanData(t, body);
         Map<String, String> types = columnTypes(t);
+        CloudPolicy.TablePolicy tp = CloudPolicy.TablePolicy.fromJson(policy);
+        if (tp.hasCustomOwnerField() && who != null && !who.anonymous() && !who.consoleAdmin() && !who.function() && who.loginName() != null) {
+            String of = tp.effectiveOwnerColumn();
+            Object existing = data.get(of);
+            boolean blank = existing == null || String.valueOf(existing).isBlank();
+            boolean enforceOwn = !who.admin() && ("own".equals(tp.preset()) || "own_admin_read".equals(tp.preset()));
+            if (blank || enforceOwn) {
+                data.put(of, who.loginName());
+            }
+        }
         if (data.isEmpty()) throw ApiException.validation("没有要写入的字段");
         long rowBytes = dbQuota != null ? dbQuota.checkRowPayloadSize(body, data) : 0L;
         if (dbQuota != null && !batchPrechecked) {
@@ -899,6 +1047,7 @@ public class CloudService {
         if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
+        CloudPolicy.checkInsert(policy, who);
         if (dbQuota != null) {
             long estBatchBytes = Json.write(rows).getBytes(StandardCharsets.UTF_8).length;
             dbQuota.checkCloudWriteAllowed(c.appId(), c.schema(), table, rows.size(), estBatchBytes);
@@ -927,16 +1076,24 @@ public class CloudService {
         if (checkRateLimit && dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
         var t = table(c.appId(), table);
         JsonNode policy = policyOf(t);
-        String filter = CloudPolicy.writeFilter(CloudPolicy.preset(policy), who);
+        String filter = CloudPolicy.writeFilter(policy, who);
         Map<String, Object> data = cleanData(t, body);
         Map<String, String> types = columnTypes(t);
         if (data.isEmpty()) throw ApiException.validation("没有要更新的字段");
+        CloudPolicy.TablePolicy tp = CloudPolicy.TablePolicy.fromJson(policy);
+        if (tp.hasCustomOwnerField() && who != null && !who.anonymous() && !who.consoleAdmin() && !who.function() && !who.admin()
+                && ("own".equals(tp.preset()) || "own_admin_read".equals(tp.preset()))) {
+            String of = tp.effectiveOwnerColumn();
+            if (data.containsKey(of) && (data.get(of) == null || !String.valueOf(data.get(of)).equalsIgnoreCase(who.loginName()))) {
+                throw CloudPolicy.denied("不能修改记录归属人");
+            }
+        }
         if (dbQuota != null) {
             long rowBytes = dbQuota.checkRowPayloadSize(body, data);
             dbQuota.checkCloudWriteAllowed(c.appId(), c.schema(), table, 0L, rowBytes);
         }
         Map<String, Object> before = row(c, table, id).orElseThrow(() -> ApiException.notFound("这条记录"));
-        if (filter != null && !Objects.equals(before.get("created_by"), who.userId())) throw CloudPolicy.denied("只能修改自己创建的记录");
+        if (filter != null && !CloudPolicy.isRowOwner(policy, before, who)) throw CloudPolicy.denied("只能修改自己创建的记录");
         CloudPolicy.checkFields(policy, data, false);
         CloudPolicy.checkTransitions(policy, before, data, who);
         checkUnique(c, table, policy, data, types, id);
@@ -960,9 +1117,10 @@ public class CloudService {
 
     public void delete(Cloud c, String table, long id, CloudPolicy.Who who) {
         var t = table(c.appId(), table);
-        String filter = CloudPolicy.writeFilter(CloudPolicy.preset(policyOf(t)), who);
+        JsonNode policy = policyOf(t);
+        String filter = CloudPolicy.writeFilter(policy, who);
         Map<String, Object> before = row(c, table, id).orElseThrow(() -> ApiException.notFound("这条记录"));
-        if (filter != null && !Objects.equals(before.get("created_by"), who.userId())) throw CloudPolicy.denied("只能删除自己创建的记录");
+        if (filter != null && !CloudPolicy.isRowOwner(policy, before, who)) throw CloudPolicy.denied("只能删除自己创建的记录");
         jdbc.sql("delete from " + qt(c, table) + " where id = ?").params(id).update();
         if (dbQuota != null) dbQuota.onCloudDataDeleted(c.appId(), c.schema(), table);
     }
@@ -970,7 +1128,8 @@ public class CloudService {
     /** 原子加减：set col = col + delta，可选 min / max，越界时不改并报错（库存扣减不会扣成负数） */
     public Map<String, Object> increment(Cloud c, String table, long id, JsonNode body, CloudPolicy.Who who) {
         var t = table(c.appId(), table);
-        String filter = CloudPolicy.writeFilter(CloudPolicy.preset(policyOf(t)), who);
+        JsonNode policy = policyOf(t);
+        String filter = CloudPolicy.writeFilter(policy, who);
         Map<String, String> types = columnTypes(t);
         String col = body == null ? null : body.path("column").asText(null);
         if (col == null || !types.containsKey(col) || SYSTEM_COLUMNS.contains(col)) throw ApiException.validation("没有这个字段：" + col);
@@ -982,7 +1141,7 @@ public class CloudService {
         String q = "\"" + col + "\"";
         params.add(d.asText());
         params.add(id);
-        if (filter != null) { where.append(" and ").append(filter); params.add(who.userId()); }
+        if (filter != null) { where.append(" and ").append(filter); params.add(CloudPolicy.ownerValue(policy, who)); }
         if (body.hasNonNull("min")) {
             JsonNode minNode = body.get("min");
             if (!minNode.isNumber()) throw ApiException.validation("min 要是数字");
@@ -1002,26 +1161,72 @@ public class CloudService {
                 .params(params.toArray()).query((rs, i) -> rowToMap(rs)).list();
         if (!rows.isEmpty()) return rows.get(0);
         Map<String, Object> before = row(c, table, id).orElseThrow(() -> ApiException.notFound("这条记录"));
-        if (filter != null && !Objects.equals(before.get("created_by"), who.userId())) throw CloudPolicy.denied("只能修改自己创建的记录");
+        if (filter != null && !CloudPolicy.isRowOwner(policy, before, who)) throw CloudPolicy.denied("只能修改自己创建的记录");
         throw ApiException.validation("「" + col + "」现在是 " + before.get(col) + "，" + (d.asDouble() < 0 ? "再减就低于下限 " + body.path("min").asText() : "再加就超过上限 " + body.path("max").asText()));
     }
 
-    /** 聚合：{groupBy:[列], count:true, sum:[列], avg:[列], min:[列], max:[列], where:{同 list 的过滤}}，在数据库里算 */
+    private static final Map<String, String> DATE_GROUP_FORMATS = Map.of(
+            "day", "YYYY-MM-DD",
+            "week", "IYYY-\"W\"IW",
+            "month", "YYYY-MM",
+            "quarter", "YYYY-\"Q\"Q",
+            "year", "YYYY"
+    );
+
+    /**
+     * 聚合：{groupBy:[列], dateGroupBy:{列:"month"|"day"|"week"|"quarter"} 或 {column, unit, alias?},
+     * count:true, sum:[列], avg:[列], min:[列], max:[列], where:{同 list 的过滤}}，在数据库里算
+     */
     public List<Map<String, Object>> aggregate(Cloud c, String table, JsonNode spec, CloudPolicy.Who who) {
         var t = table(c.appId(), table);
+        JsonNode policy = policyOf(t);
         Map<String, String> types = columnTypes(t);
         StringBuilder where = new StringBuilder(" where true");
         List<Object> params = new ArrayList<>();
-        scope(CloudPolicy.readFilter(CloudPolicy.preset(policyOf(t)), who), who, where, params);
+        scope(CloudPolicy.readFilter(policy, who), policy, who, where, params);
         Map<String, String> w = new LinkedHashMap<>();
         if (spec != null && spec.path("where").isObject()) spec.get("where").fields().forEachRemaining(e -> w.put(e.getKey(), e.getValue().asText()));
         filters(w, types, where, params);
         List<String> select = new ArrayList<>(), group = new ArrayList<>();
+        Set<String> usedAliases = new HashSet<>();
         if (spec != null && spec.path("groupBy").isArray()) for (JsonNode g : spec.get("groupBy")) {
             String col = g.asText();
             if (!types.containsKey(col)) throw ApiException.validation("没有这个字段：" + col);
             select.add("\"" + col + "\"");
             group.add("\"" + col + "\"");
+            usedAliases.add(col);
+        }
+        if (spec != null && spec.has("dateGroupBy") && !spec.get("dateGroupBy").isNull()) {
+            JsonNode dgb = spec.get("dateGroupBy");
+            if (dgb.isObject()) {
+                if (dgb.has("column") && dgb.get("column").isTextual()
+                        && (dgb.has("unit") || dgb.has("granularity") || dgb.has("by"))) {
+                    String col = dgb.get("column").asText().trim();
+                    String unit = dgb.has("unit") ? dgb.get("unit").asText("")
+                            : dgb.has("granularity") ? dgb.get("granularity").asText("")
+                            : dgb.path("by").asText("");
+                    String alias = dgb.hasNonNull("alias") ? dgb.get("alias").asText("").trim() : null;
+                    addDateGroupBy(col, unit, alias, types, select, group, usedAliases);
+                } else {
+                    var it = dgb.fields();
+                    while (it.hasNext()) {
+                        var e = it.next();
+                        addDateGroupBy(e.getKey(), e.getValue().asText(""), null, types, select, group, usedAliases);
+                    }
+                }
+            } else if (dgb.isArray()) {
+                for (JsonNode item : dgb) {
+                    if (!item.isObject()) throw ApiException.validation("dateGroupBy 每一项要是一个对象");
+                    String col = item.path("column").asText("").trim();
+                    String unit = item.has("unit") ? item.get("unit").asText("")
+                            : item.has("granularity") ? item.get("granularity").asText("")
+                            : item.path("by").asText("");
+                    String alias = item.hasNonNull("alias") ? item.get("alias").asText("").trim() : null;
+                    addDateGroupBy(col, unit, alias, types, select, group, usedAliases);
+                }
+            } else {
+                throw ApiException.validation("dateGroupBy 需要是对象或数组，例如 {\"report_date\":\"month\"}");
+            }
         }
         if (spec == null || spec.path("count").asBoolean(true)) select.add("count(*) as count");
         for (String fn : List.of("sum", "avg", "min", "max")) {
@@ -1038,6 +1243,28 @@ public class CloudService {
         String sql = "select " + String.join(", ", select) + " from " + qt(c, table) + where
                 + (group.isEmpty() ? "" : " group by " + String.join(", ", group) + " order by " + String.join(", ", group)) + " limit 1000";
         return jdbc.sql(sql).params(params.toArray()).query((rs, i) -> rowToMap(rs)).list();
+    }
+
+    private static void addDateGroupBy(String col, String unitRaw, String aliasRaw, Map<String, String> types,
+                                       List<String> select, List<String> group, Set<String> usedAliases) {
+        if (col == null || !types.containsKey(col)) throw ApiException.validation("没有这个字段：" + col);
+        String colType = types.get(col);
+        if (!Set.of("date", "timestamp", "timestamptz").contains(colType)) {
+            throw ApiException.validation("「" + col + "」不是日期/时间字段，不能按日期粒度分组");
+        }
+        String unit = unitRaw == null ? "" : unitRaw.trim().toLowerCase(Locale.ROOT);
+        String fmt = DATE_GROUP_FORMATS.get(unit);
+        if (fmt == null) {
+            throw ApiException.validation("dateGroupBy 粒度只支持 day / week / month / quarter / year");
+        }
+        String alias = (aliasRaw != null && !aliasRaw.isBlank())
+                ? aliasRaw
+                : (usedAliases.contains(col) ? col + "_" + unit : col);
+        checkName(alias);
+        usedAliases.add(alias);
+        String expr = "to_char(\"" + col + "\", '" + fmt + "')";
+        select.add(expr + " as \"" + alias + "\"");
+        group.add(expr);
     }
 
     private void checkUnique(Cloud c, String table, JsonNode policy, Map<String, Object> data, Map<String, String> types, Long selfId) {
@@ -1068,6 +1295,7 @@ public class CloudService {
         com.fasterxml.jackson.databind.node.ObjectNode p = policyOf(t) instanceof com.fasterxml.jackson.databind.node.ObjectNode o ? o.deepCopy() : Json.obj();
         p.put("preset", preset);
         jdbc.sql("update app_cloud_table set policy = ?::jsonb where app_id = ? and name = ?").params(Json.write(p), appId, table).update();
+        invalidateMetaCache(appId);
     }
 
     private static int parseInt(String s, int def) {

@@ -37,14 +37,20 @@ public class FunctionController {
         Map<String, Object> out = new LinkedHashMap<>();
         if (appId == null) {
             if (!(req.getAttribute(CloudDataController.ATTR_APP) instanceof String siteApp)) throw ApiException.notFound("应用");
-            var r = fns.call(siteApp, fns.versionFor(siteApp, true), name, args, (CloudPolicy.Who) req.getAttribute(CloudDataController.ATTR_WHO));
+            String vid = fns.versionFor(siteApp, true);
+            CloudPolicy.Who who = (CloudPolicy.Who) req.getAttribute(CloudDataController.ATTR_WHO);
+            fns.checkAccess(siteApp, vid, name, who);
+            var r = fns.call(siteApp, vid, name, args, who);
             out.put("result", r.value());
             return out;
         }
         String header = req.getHeader("Authorization");
         String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : header;
         if (!cloud.verifyToken(token).equals(appId)) throw ApiException.notFound("应用");
-        var r = fns.call(appId, fns.versionFor(appId, false), name, args, access.previewWho(appId, cloud.tokenRole(token)));
+        String vid = fns.versionFor(appId, false);
+        CloudPolicy.Who who = access.previewWho(appId, cloud.tokenRole(token));
+        fns.checkAccess(appId, vid, name, who);
+        var r = fns.call(appId, vid, name, args, who);
         out.put("result", r.value());
         out.put("logs", r.logs());
         return out;

@@ -82,6 +82,16 @@ public class VersionRepository {
         return jdbc.sql("select * from build where id = ?").param(id).query(this::mapBuild).optional();
     }
 
+    /** 仅返回所属应用未软删除（或历史无 app_id）的构建；应用删除后已签发的预览凭证立即失效。 */
+    public Optional<BuildRow> findActiveBuild(String buildId) {
+        if (buildId == null) return Optional.empty();
+        return jdbc.sql("""
+                select b.* from build b
+                left join app a on a.id = b.app_id
+                where b.id = ? and (b.app_id is null or (a.id is not null and a.deleted_at is null))
+                """).param(buildId).query(this::mapBuild).optional();
+    }
+
     private BuildRow mapBuild(java.sql.ResultSet rs, int i) throws java.sql.SQLException {
         return new BuildRow(rs.getString("id"), rs.getString("git_tree"), rs.getString("status"), rs.getString("preview_prefix"),
                 rs.getString("publish_prefix"), rs.getBoolean("editable"));

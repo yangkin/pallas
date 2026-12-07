@@ -1,14 +1,12 @@
-import { Suspense, useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { LightLayout, RouteFallback } from './components/LightLayout';
 import { Toasts } from './components/Toasts';
-import { CodeImportDialog } from './import/CodeImportDialog';
-import { DataSourceDialog } from './components/DataSourceDialog';
-import { CreatePage } from './pages/CreatePage';
 import { AuthGate, LoginPage, SsoCallbackPage } from './pages/LoginPage';
 import { RecoverPage } from './pages/RecoverPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmHost } from './components/ConfirmDialog';
+import { useUi } from './lib/store';
 import {
   AdminPage,
   AppsPage,
@@ -23,9 +21,15 @@ import {
   WorkPage,
 } from './lib/routes';
 
+const CreatePage = lazy(() => import('./pages/CreatePage').then((m) => ({ default: m.CreatePage })));
+const CodeImportDialog = lazy(() => import('./import/CodeImportDialog').then((m) => ({ default: m.CodeImportDialog })));
+const DataSourceDialog = lazy(() => import('./components/DataSourceDialog').then((m) => ({ default: m.DataSourceDialog })));
+
 export function App() {
   const navigate = useNavigate();
   const location = useLocation();
+  const importOpen = useUi((s) => s.importOpen);
+  const sourcesOpen = useUi((s) => s.sourcesOpen);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -103,8 +107,16 @@ export function App() {
         </Route>
         <Route path="*" element={<Navigate to="/create" replace />} />
       </Routes>
-      <CodeImportDialog />
-      <DataSourceDialog />
+      {importOpen ? (
+        <Suspense fallback={null}>
+          <CodeImportDialog />
+        </Suspense>
+      ) : null}
+      {sourcesOpen ? (
+        <Suspense fallback={null}>
+          <DataSourceDialog />
+        </Suspense>
+      ) : null}
       <ConfirmHost />
       <Toasts />
     </AuthGate>

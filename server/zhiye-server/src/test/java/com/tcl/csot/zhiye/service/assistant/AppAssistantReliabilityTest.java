@@ -10,6 +10,7 @@ import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.llm.LlmRoute;
 import com.tcl.csot.zhiye.service.llm.LlmRouter;
 import com.tcl.csot.zhiye.service.llm.UsageHook;
+import com.tcl.csot.zhiye.service.llm.UsageService;
 import com.tcl.csot.zhiye.service.repo.GitService;
 import com.tcl.csot.zhiye.service.source.DataSourceService;
 import com.tcl.csot.zhiye.util.Json;
@@ -32,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -81,7 +83,9 @@ class AppAssistantReliabilityTest {
         final List<RecordedEvent> events = new ArrayList<>();
         final StringBuilder deltas = new StringBuilder();
         final LlmRouter router;
+        final CloudService cloud;
         final com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
+        final UsageService usageService;
         final AppAssistantService service;
 
         Fixture(LlmRoute route, java.util.function.Function<Integer, HttpResponse<InputStream>> responder) throws Exception {
@@ -89,11 +93,12 @@ class AppAssistantReliabilityTest {
             AppRepository apps = mock(AppRepository.class);
             VersionRepository versions = mock(VersionRepository.class);
             GitService git = mock(GitService.class);
-            CloudService cloud = mock(CloudService.class);
+            this.cloud = mock(CloudService.class);
             DataSourceService sources = mock(DataSourceService.class);
             UpstreamClient upstream = mock(UpstreamClient.class);
             this.router = mock(LlmRouter.class);
             this.platformLogs = mock(com.tcl.csot.zhiye.service.ops.PlatformLogService.class);
+            this.usageService = mock(UsageService.class);
             UsageHook usage = mock(UsageHook.class);
 
             AppRow row = new AppRow(
@@ -129,11 +134,20 @@ class AppAssistantReliabilityTest {
             var plField = AppAssistantService.class.getDeclaredField("platformLogs");
             plField.setAccessible(true);
             plField.set(service, platformLogs);
+            var usField = AppAssistantService.class.getDeclaredField("usageService");
+            usField.setAccessible(true);
+            usField.set(service, usageService);
         }
 
         void run(String message) {
+            run(message, null);
+        }
+
+        void run(String message, JsonNode pageContext) {
+            var body = Json.obj().put("message", message);
+            if (pageContext != null) body.set("pageContext", pageContext);
             service.chatStream("app_test", new CloudPolicy.Who("u1", "tester", "测试员", true, "preview"),
-                    "preview_assistant", Json.obj().put("message", message), () -> false,
+                    "preview_assistant", body, () -> false,
                     (ev, data) -> {
                         JsonNode node = Json.M.valueToTree(data);
                         if ("reset_delta".equals(ev)) deltas.setLength(0);
@@ -174,6 +188,12 @@ class AppAssistantReliabilityTest {
                 .isEqualTo(AppAssistantService.ResponseMode.REPORT);
         assertThat(AppAssistantService.classifyResponseMode("帮我统计今年总效益并按厂区对比 [assistant_agg:benefits]"))
                 .isEqualTo(AppAssistantService.ResponseMode.GENERAL);
+        assertThat(AppAssistantService.classifyResponseMode("10月比9月增长多少，总结一下原因"))
+                .isEqualTo(AppAssistantService.ResponseMode.CAUSAL_COMPARE);
+        assertThat(AppAssistantService.classifyResponseMode("10月比9月增长多少，给我一份可转发的月报"))
+                .isEqualTo(AppAssistantService.ResponseMode.REPORT);
+        assertThat(AppAssistantService.classifyResponseMode("只告诉我10月总额是多少"))
+                .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
     }
 
     @Test
@@ -396,5 +416,298 @@ class AppAssistantReliabilityTest {
                 fakeResp(429, "{\"error\":{\"message\":\"Too many requests per second (QPS limit)\"}}"));
         fRate.run("查一下工单");
         assertThat(fRate.lastTerminal().data().path("code").asText()).isEqualTo("AI_RATE_LIMITED");
+    }
+
+    @Test
+    void comparePeriodsComputesExactBigDecimalDeltaGrowthContributionAndNaturalPeriodSorting() {
+        AssistantDataAggregator agg = new AssistantDataAggregator();
+        // 1) YYYY-MM-DD 日期 + dateGrain="month" + 跨区正负归因（贡献度精确合计 100%）
+        JsonNode salesRows = Json.read("""
+                [
+                  {"order_date": "2026-09-05", "region": "华东", "revenue": "400.10", "orders": 4},
+                  {"order_date": "2026-09-18", "region": "华南", "revenue": "300.20", "orders": 3},
+                  {"order_date": "2026-09-25", "region": "华北", "revenue": "300.00", "orders": 3},
+                  {"order_date": "2026-10-03", "region": "华东", "revenue": "600.10", "orders": 6},
+                  {"order_date": "2026-10-12", "region": "华南", "revenue": "400.20", "orders": 5},
+                  {"order_date": "2026-10-20", "region": "华北", "revenue": "250.00", "orders": 2}
+                ]
+                """);
+        // 9月总计 = 1000.30 (10单)，10月总计 = 1250.30 (13单) -> delta = +250.00，growth_pct = 24.99%
+        // 华东 delta = +200 (+80.0%)，华南 delta = +100 (+40.0%)，华北 delta = -50 (-20.0%) -> 合计 100.0%
+        String dsId = agg.store("月度销售台账", salesRows).path("datasetId").asText();
+
+        var cmp = agg.comparePeriods(dsId, Json.read("""
+                {
+                  "periodField": "order_date",
+                  "dateGrain": "month",
+                  "basePeriod": "2026-09",
+                  "targetPeriod": "2026-10",
+                  "groupBy": ["region"],
+                  "metrics": [
+                    {"field": "revenue", "op": "sum", "alias": "revenue"},
+                    {"field": "orders", "op": "sum", "alias": "orders"}
+                  ]
+                }
+                """));
+        JsonNode overall = cmp.path("overall");
+        assertThat(overall.path("baseRows").asInt()).isEqualTo(3);
+        assertThat(overall.path("targetRows").asInt()).isEqualTo(3);
+        assertThat(overall.path("totalMatchedRows").asInt()).isEqualTo(6);
+        assertThat(overall.path("metrics").path("revenue").path("base").asDouble()).isEqualTo(1000.3);
+        assertThat(overall.path("metrics").path("revenue").path("current").asDouble()).isEqualTo(1250.3);
+        assertThat(overall.path("metrics").path("revenue").path("delta").asDouble()).isEqualTo(250.0);
+        assertThat(overall.path("metrics").path("revenue").path("growth_pct").asDouble()).isEqualTo(24.99);
+
+        JsonNode bd = cmp.path("breakdown");
+        assertThat(bd.size()).isEqualTo(3);
+        // 按 |delta| 倒序：华东(+200) -> 华南(+100) -> 华北(-50)
+        assertThat(bd.get(0).path("region").asText()).isEqualTo("华东");
+        assertThat(bd.get(0).path("metrics").path("revenue").path("delta").asDouble()).isEqualTo(200.0);
+        assertThat(bd.get(0).path("metrics").path("revenue").path("contribution_pct").asDouble()).isEqualTo(80.0);
+        assertThat(bd.get(1).path("region").asText()).isEqualTo("华南");
+        assertThat(bd.get(1).path("metrics").path("revenue").path("contribution_pct").asDouble()).isEqualTo(40.0);
+        assertThat(bd.get(2).path("region").asText()).isEqualTo("华北");
+        assertThat(bd.get(2).path("metrics").path("revenue").path("delta").asDouble()).isEqualTo(-50.0);
+        assertThat(bd.get(2).path("metrics").path("revenue").path("contribution_pct").asDouble()).isEqualTo(-20.0);
+        double contribSum = bd.get(0).path("metrics").path("revenue").path("contribution_pct").asDouble()
+                + bd.get(1).path("metrics").path("revenue").path("contribution_pct").asDouble()
+                + bd.get(2).path("metrics").path("revenue").path("contribution_pct").asDouble();
+        assertThat(contribSum).isEqualTo(100.0);
+
+        // limit 截断时自动输出 other 汇总
+        var cmpLimited = agg.comparePeriods(dsId, Json.read("""
+                {
+                  "periodField": "order_date",
+                  "dateGrain": "month",
+                  "basePeriod": "2026-09",
+                  "targetPeriod": "2026-10",
+                  "groupBy": ["region"],
+                  "metrics": [{"field": "revenue", "op": "sum", "alias": "revenue"}],
+                  "limit": 1
+                }
+                """));
+        assertThat(cmpLimited.path("truncatedBreakdown").asBoolean()).isTrue();
+        assertThat(cmpLimited.path("breakdown").size()).isEqualTo(1);
+        assertThat(cmpLimited.path("other").path("groupCount").asInt()).isEqualTo(2);
+        assertThat(cmpLimited.path("other").path("metrics").path("revenue").path("delta").asDouble()).isEqualTo(50.0);
+        assertThat(cmpLimited.path("other").path("metrics").path("revenue").path("contribution_pct").asDouble()).isEqualTo(20.0);
+
+        // 2) 中文月份 "9月" / "10月" 字符串对比 + compareSeries 自然排序（9月 < 10月）与全指标 _mom_delta/_mom_pct
+        JsonNode cnMonths = Json.read("""
+                [
+                  {"month": "10月", "category": "面板", "amount": 150, "qty": 15},
+                  {"month": "9月",  "category": "面板", "amount": 100, "qty": 10},
+                  {"month": "8月",  "category": "面板", "amount": 80,  "qty": 8}
+                ]
+                """);
+        String cnDsId = agg.store("中文月报", cnMonths).path("datasetId").asText();
+
+        var cnCmp = agg.comparePeriods(cnDsId, Json.read("""
+                {
+                  "periodField": "month",
+                  "basePeriod": "9月",
+                  "targetPeriod": "10月",
+                  "metrics": [{"field": "amount", "op": "sum", "alias": "amount"}]
+                }
+                """));
+        assertThat(cnCmp.path("overall").path("metrics").path("amount").path("delta").asDouble()).isEqualTo(50.0);
+        assertThat(cnCmp.path("overall").path("metrics").path("amount").path("growth_pct").asDouble()).isEqualTo(50.0);
+
+        // 不存在的周期返回按时间正序排列的 availablePeriods（8月 < 9月 < 10月）
+        var missingPeriod = agg.comparePeriods(cnDsId, Json.read("""
+                {
+                  "periodField": "month",
+                  "basePeriod": "9月",
+                  "targetPeriod": "11月"
+                }
+                """));
+        assertThat(missingPeriod.path("availablePeriods")).hasSize(3);
+        assertThat(missingPeriod.path("availablePeriods").get(0).asText()).isEqualTo("8月");
+        assertThat(missingPeriod.path("availablePeriods").get(1).asText()).isEqualTo("9月");
+        assertThat(missingPeriod.path("availablePeriods").get(2).asText()).isEqualTo("10月");
+
+        // compareSeries 强制按自然时间升序排列（8月 -> 9月 -> 10月），并同时为全部数值指标输出 _mom_delta 与 _mom_pct
+        var series = agg.aggregate(cnDsId, Json.read("""
+                {
+                  "groupBy": ["month"],
+                  "metrics": [
+                    {"field": "amount", "op": "sum", "alias": "amount"},
+                    {"field": "qty", "op": "sum", "alias": "qty"}
+                  ],
+                  "compareSeries": true
+                }
+                """));
+        JsonNode sRows = series.path("rows");
+        assertThat(sRows.get(0).path("month").asText()).isEqualTo("8月");
+        assertThat(sRows.get(1).path("month").asText()).isEqualTo("9月");
+        assertThat(sRows.get(2).path("month").asText()).isEqualTo("10月");
+        assertThat(sRows.get(2).path("amount_mom_delta").asDouble()).isEqualTo(50.0);
+        assertThat(sRows.get(2).path("amount_mom_pct").asDouble()).isEqualTo(50.0);
+        assertThat(sRows.get(2).path("qty_mom_delta").asDouble()).isEqualTo(5.0);
+        assertThat(sRows.get(2).path("qty_mom_pct").asDouble()).isEqualTo(50.0);
+
+        // 其他周期自然序校验
+        assertThat(AssistantDataAggregator.compareValues("2026-9", "2026-10")).isNegative();
+        assertThat(AssistantDataAggregator.compareValues("9月", "10月")).isNegative();
+        assertThat(AssistantDataAggregator.compareValues("2026Q2", "2026Q4")).isNegative();
+        assertThat(AssistantDataAggregator.compareValues("第2周", "第10周")).isNegative();
+    }
+
+    @Test
+    void ingestsPageContextDatasetsWhenCloudIsOffAndAllowsComparePeriodsTool() throws Exception {
+        Fixture f = new Fixture(deepSeekRoute(), idx -> {
+            if (idx == 0) {
+                Map<String, Object> fn = Map.of(
+                        "name", "compare_periods",
+                        "arguments", "{\"datasetId\":\"ds_1\",\"periodField\":\"月份\",\"basePeriod\":\"9月\",\"targetPeriod\":\"10月\",\"groupBy\":[\"区域\"],\"metrics\":[{\"field\":\"销售额\",\"op\":\"sum\",\"alias\":\"sales\"}]}");
+                Map<String, Object> tc = Map.of("index", 0, "id", "call_cmp", "type", "function", "function", fn);
+                return fakeResp(200, sseChunk(Map.of("tool_calls", List.of(tc)), null, null)
+                        + sseChunk(Map.of(), "tool_calls", Map.of("prompt_tokens", 180, "completion_tokens", 30))
+                        + "data: [DONE]\n\n");
+            }
+            return fakeResp(200, sseChunk(Map.of("content", "10月销售额 1,500 万元，比9月（1,000 万元）增长 **500 万元（+50%）**，华东贡献 80%。"), "stop",
+                    Map.of("prompt_tokens", 240, "completion_tokens", 40)) + "data: [DONE]\n\n");
+        });
+        when(f.cloud.isOn("app_test")).thenReturn(false);
+
+        JsonNode pageCtx = Json.read("""
+                {
+                  "title": "区域经营看板",
+                  "path": "/",
+                  "tables": [
+                    {
+                      "caption": "月度区域销售",
+                      "headers": ["月份", "区域", "销售额"],
+                      "rows": [
+                        ["9月",  "华东", "600"],
+                        ["9月",  "华南", "400"],
+                        ["10月", "华东", "1,000"],
+                        ["10月", "华南", "500"]
+                      ]
+                    }
+                  ],
+                  "custom": [
+                    {
+                      "filters": {"year": "2026"},
+                      "monthlySummary": [
+                        {"month": "9月", "revenue": 1000},
+                        {"month": "10月", "revenue": 1500}
+                      ]
+                    }
+                  ]
+                }
+                """);
+        f.run("10月比9月增长多少，总结一下原因", pageCtx);
+
+        // 即使 cloudOn=false，也要向模型暴露 compare_periods 和 aggregate_dataset，并在用户消息中告知已注册的 datasetId
+        assertThat(f.requests).hasSize(2);
+        String toolsJson = Json.write(f.requests.get(0).path("tools"));
+        assertThat(toolsJson).contains("compare_periods").contains("aggregate_dataset").doesNotContain("cloud_query");
+        String userPrompt = f.requests.get(0).path("messages").get(1).path("content").asText();
+        assertThat(userPrompt).contains("ds_1").contains("ds_2");
+
+        // 第 2 轮工具结果包含服务端 BigDecimal 算出的精确 delta=500、growth_pct=50.0、华东 contribution_pct=80.0
+        JsonNode toolMsg = f.requests.get(1).path("messages").get(3);
+        assertThat(toolMsg.path("role").asText()).isEqualTo("tool");
+        JsonNode cmpOut = Json.read(toolMsg.path("content").asText());
+        assertThat(cmpOut.path("overall").path("metrics").path("sales").path("delta").asDouble()).isEqualTo(500.0);
+        assertThat(cmpOut.path("overall").path("metrics").path("sales").path("growth_pct").asDouble()).isEqualTo(50.0);
+        assertThat(cmpOut.path("breakdown").get(0).path("区域").asText()).isEqualTo("华东");
+        assertThat(cmpOut.path("breakdown").get(0).path("metrics").path("sales").path("contribution_pct").asDouble()).isEqualTo(80.0);
+
+        // 步骤文案符合规范
+        var stepDone = f.events.stream().filter(e -> "step_done".equals(e.name())).findFirst().orElseThrow();
+        assertThat(stepDone.data().path("label").asText()).isEqualTo("用精确统计引擎执行跨期对比与归因拆解");
+    }
+
+    @Test
+    void accumulatesMultiRoundTokensRecordsUsageServiceAndSplitsCompatFallback() throws Exception {
+        // 1) 多轮累计 token（140 + 250 = 390，而非 Math.max=250），且每轮在 finally 写入 UsageService
+        Fixture f = new Fixture(deepSeekRoute(), idx -> {
+            if (idx == 0) return fakeResp(200, toolCallSse("shift_tickets")); // prompt=120, completion=20 -> 140
+            return fakeResp(200, sseChunk(Map.of("content", "共 2 条。"), "stop",
+                    Map.of("prompt_tokens", 200, "completion_tokens", 50)) + "data: [DONE]\n\n"); // 250
+        });
+        f.run("今天还有几条未处理？");
+        assertThat(f.lastTerminal().name()).isEqualTo("done");
+        assertThat(f.lastTerminal().data().path("tokens").asLong()).isEqualTo(390L);
+        verify(f.usageService, times(2)).record(
+                eq("app_test"), eq("ws_test"), isNull(), isNull(), eq("u1"),
+                eq("app_assistant"), eq("Coding-Infra-pd-router"),
+                eq("Coding-Infra-pd-router/csot-sz-cloud/DeepSeek-V4-Flash-0731"), any(JsonNode.class));
+
+        // 2) 兼容性降级：禁用 reasoning_effort 时必须保留 stream_options.include_usage=true
+        Fixture compatFix = new Fixture(deepSeekRoute(), idx -> {
+            if (idx == 0) return fakeResp(400, "{\"error\":\"unknown thinking\"}");
+            if (idx == 1) return fakeResp(400, "{\"error\":\"unknown reasoning_effort\"}");
+            return fakeResp(200, sseChunk(Map.of("content", "兼容成功"), "stop",
+                    Map.of("prompt_tokens", 80, "completion_tokens", 10)) + "data: [DONE]\n\n");
+        });
+        compatFix.run("今天还有几条未处理？");
+        assertThat(compatFix.requests).hasSize(3);
+        assertThat(compatFix.requests.get(0).has("thinking")).isTrue();
+        assertThat(compatFix.requests.get(1).has("thinking")).isFalse();
+        assertThat(compatFix.requests.get(1).has("reasoning_effort")).isTrue();
+        assertThat(compatFix.requests.get(2).has("reasoning_effort")).isFalse();
+        assertThat(compatFix.requests.get(2).path("stream_options").path("include_usage").asBoolean()).isTrue();
+        assertThat(compatFix.lastTerminal().data().path("tokens").asLong()).isEqualTo(90L);
+    }
+
+    @Test
+    void cloudQueryPaginatesBeyondSinglePageAndReportsTruthfulSourceTotalAndTruncated() throws Exception {
+        // 构造 650 行源表数据，校验自动翻页拉齐（limit=1000）与超限如实截断（limit=100）
+        List<Map<String, Object>> page1 = new ArrayList<>();
+        for (int i = 1; i <= 500; i++) page1.add(Map.of("id", i, "month", i <= 300 ? "9月" : "10月", "val", 1));
+        List<Map<String, Object>> page2 = new ArrayList<>();
+        for (int i = 501; i <= 650; i++) page2.add(Map.of("id", i, "month", "10月", "val", 1));
+
+        // 场景 A：limit=1000 自动翻 2 页拉齐全部 650 行，truncated=false
+        Fixture fFull = new Fixture(deepSeekRoute(), idx -> {
+            if (idx == 0) {
+                Map<String, Object> fn = Map.of("name", "cloud_query", "arguments", "{\"table\":\"metrics\",\"limit\":1000}");
+                Map<String, Object> tc = Map.of("index", 0, "id", "call_q1", "type", "function", "function", fn);
+                return fakeResp(200, sseChunk(Map.of("tool_calls", List.of(tc)), null, null)
+                        + sseChunk(Map.of(), "tool_calls", Map.of("prompt_tokens", 100, "completion_tokens", 20))
+                        + "data: [DONE]\n\n");
+            }
+            return fakeResp(200, sseChunk(Map.of("content", "已拉齐 650 行。"), "stop", null) + "data: [DONE]\n\n");
+        });
+        when(fFull.cloud.list(any(), eq("metrics"), anyMap(), any())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            Map<String, String> q = inv.getArgument(2);
+            int off = Integer.parseInt(q.getOrDefault("offset", "0"));
+            int lim = Integer.parseInt(q.getOrDefault("limit", "500"));
+            List<Map<String, Object>> src = off == 0 ? page1 : page2;
+            List<Map<String, Object>> slice = src.subList(0, Math.min(lim, src.size()));
+            return Map.of("rows", slice, "total", 650L);
+        });
+        fFull.run("统计 metrics 表行数");
+        JsonNode toolOutFull = Json.read(fFull.requests.get(1).path("messages").get(3).path("content").asText());
+        assertThat(toolOutFull.path("rowCount").asInt()).isEqualTo(650);
+        assertThat(toolOutFull.path("sourceTotal").asInt()).isEqualTo(650);
+        assertThat(toolOutFull.path("truncated").asBoolean()).isFalse();
+
+        // 场景 B：limit=100 但源表有 650 行 -> sourceTotal=650, rowCount=100, truncated=true
+        Fixture fTrunc = new Fixture(deepSeekRoute(), idx -> {
+            if (idx == 0) {
+                Map<String, Object> fn = Map.of("name", "cloud_query", "arguments", "{\"table\":\"metrics\",\"limit\":100}");
+                Map<String, Object> tc = Map.of("index", 0, "id", "call_q2", "type", "function", "function", fn);
+                return fakeResp(200, sseChunk(Map.of("tool_calls", List.of(tc)), null, null)
+                        + sseChunk(Map.of(), "tool_calls", Map.of("prompt_tokens", 100, "completion_tokens", 20))
+                        + "data: [DONE]\n\n");
+            }
+            return fakeResp(200, sseChunk(Map.of("content", "当前仅读取前 100/650 行。"), "stop", null) + "data: [DONE]\n\n");
+        });
+        when(fTrunc.cloud.list(any(), eq("metrics"), anyMap(), any())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            Map<String, String> q = inv.getArgument(2);
+            int lim = Integer.parseInt(q.getOrDefault("limit", "500"));
+            return Map.of("rows", page1.subList(0, Math.min(lim, page1.size())), "total", 650L);
+        });
+        fTrunc.run("预览 metrics 表");
+        JsonNode toolOutTrunc = Json.read(fTrunc.requests.get(1).path("messages").get(3).path("content").asText());
+        assertThat(toolOutTrunc.path("rowCount").asInt()).isEqualTo(100);
+        assertThat(toolOutTrunc.path("sourceTotal").asInt()).isEqualTo(650);
+        assertThat(toolOutTrunc.path("truncated").asBoolean()).isTrue();
     }
 }

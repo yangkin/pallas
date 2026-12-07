@@ -7,6 +7,7 @@ import com.tcl.csot.zhiye.entity.AppRow;
 import com.tcl.csot.zhiye.entity.VersionRow;
 import com.tcl.csot.zhiye.repository.AppRepository;
 import com.tcl.csot.zhiye.repository.VersionRepository;
+import com.tcl.csot.zhiye.service.app.Views;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
 import com.tcl.csot.zhiye.service.repo.GitService;
 import com.tcl.csot.zhiye.service.runtime.MonolithServiceManager;
@@ -67,6 +68,7 @@ class FeishuWebhookEndToEndTest {
     @Autowired GitService git;
     @Autowired ObjectStore store;
     @Autowired CloudService cloud;
+    @Autowired Views views;
     @Autowired MonolithServiceManager monolith;
     @Autowired TemplateRequirementsService requirements;
     @Autowired JdbcClient jdbc;
@@ -176,8 +178,13 @@ class FeishuWebhookEndToEndTest {
         assertTrue(reqs.path("connectors").size() >= 1);
         assertEquals("feishu_bot", reqs.path("connectors").get(0).path("kind").asText());
 
-        // 3. 预览态 HTML 自动注入 sdk.js（无需开启云服务），并验证 /cloud/{appId}/feishu/send-card 真发成功 + 自动补齐关键词 + 正确 HMAC 签名
-        HttpResponse<String> prevHtml = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/p/" + buildIdA + "/")).GET().build(),
+        // 3. 预览态未签名裸路径必须返回 401；签名预览 URL 自动注入 sdk.js（无需开启云服务），并验证 /cloud/{appId}/feishu/send-card 真发成功 + 自动补齐关键词 + 正确 HMAC 签名
+        HttpResponse<String> rawPrev = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/p/" + buildIdA + "/")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, rawPrev.statusCode(), "未签名的裸 /p/{buildId}/ 必须返回 401");
+
+        String signedPreviewPath = URI.create(views.previewUrl(buildIdA)).getRawPath();
+        HttpResponse<String> prevHtml = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + signedPreviewPath)).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, prevHtml.statusCode());
         assertTrue(prevHtml.body().contains("/cloud/sdk.js"), "预览页应自动注入 sdk.js");
