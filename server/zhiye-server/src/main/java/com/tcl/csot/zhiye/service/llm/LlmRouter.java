@@ -37,7 +37,11 @@ public class LlmRouter {
     private record Models(JsonNode list, long until) {}
 
     /** availableModels 里的一条模型（只取路由和展示用得到的字段） */
-    record Slot(String providerId, String modelId, boolean multimodal, boolean preferred, String billingType) {}
+    record Slot(String providerId, String modelId, boolean multimodal, boolean explicitMultimodal, boolean preferred, String billingType) {
+        Slot(String providerId, String modelId, boolean multimodal, boolean preferred, String billingType) {
+            this(providerId, modelId, multimodal, multimodal, preferred, billingType);
+        }
+    }
 
     private final FivestarProperties fs;
     private final UpstreamClient upstream;
@@ -180,8 +184,29 @@ public class LlmRouter {
 
     private static Slot slotOf(JsonNode m) {
         boolean multimodal = parseMultimodal(m);
+        boolean explicitMultimodal = hasExplicitMultimodal(m);
         return new Slot(m.path("providerId").asText(""), m.path("modelId").asText(""),
-                multimodal, m.path("preferred").asBoolean(false), billingOf(m));
+                multimodal, explicitMultimodal, m.path("preferred").asBoolean(false), billingOf(m));
+    }
+
+    /** 是否在模型元数据中显式声明了多模态/视觉支持（用于 visionFor 优先选择显式声明模型而非默认兜底模型） */
+    static boolean hasExplicitMultimodal(JsonNode m) {
+        if (m == null || !m.isObject()) return false;
+        if (m.has("multimodal")) return m.path("multimodal").asBoolean(false);
+        if (m.has("isMultimodal")) return m.path("isMultimodal").asBoolean(false);
+        if (m.has("supportVision")) return m.path("supportVision").asBoolean(false);
+        if (m.has("vision")) return m.path("vision").asBoolean(false);
+        for (String key : java.util.List.of("inputModalities", "modalities", "input")) {
+            JsonNode arr = m.get(key);
+            if (arr != null && arr.isArray() && !arr.isEmpty()) {
+                for (JsonNode item : arr) {
+                    String v = item.asText("").toLowerCase(java.util.Locale.ROOT);
+                    if (v.contains("image") || v.contains("vision") || v.contains("multimodal")) return true;
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     public static boolean parseMultimodal(JsonNode m) {
@@ -227,22 +252,62 @@ public class LlmRouter {
         return true;
     }
 
-    /** 员工的多模态模型路由（带图调用自动切换用）：preferred 的多模态模型优先；没有可用多模态模型时返回 null */
+    /** 员工的多模态模型路由（带图调用自动切换用）：优先显式声明多模态的模型，其次默认模型；没有可用多模态模型时返回 null */
     public LlmRoute visionFor(String account) {
+        return visionFor(account, java.util.Set.of());
+    }
+
+    /**
+     * 员工的多模态模型路由，排除 {@code excludeModels} 中已失败的模型（同时匹配 modelId、providerId:modelId 与路由后的 providerModelName），
+     * 避免元数据缺失的纯文本模型 400 兜底时反复回退到自身。
+     */
+    public LlmRoute visionFor(String account, java.util.Set<String> excludeModels) {
         try {
             JsonNode available = availableModels(account);
-            Slot selected = null;
+            if (available == null || !available.isArray()) return null;
+            java.util.Set<String> excluded = new java.util.HashSet<>();
+            if (excludeModels != null) {
+                for (String ex : excludeModels) {
+                    if (ex != null && !ex.isBlank()) excluded.add(ex.trim());
+                }
+            }
+            java.util.List<Slot> explicitPreferred = new java.util.ArrayList<>();
+            java.util.List<Slot> explicitOther = new java.util.ArrayList<>();
+            java.util.List<Slot> defaultPreferred = new java.util.ArrayList<>();
+            java.util.List<Slot> defaultOther = new java.util.ArrayList<>();
             for (JsonNode m : available) {
                 Slot s = slotOf(m);
-                if (s.multimodal() && s.preferred()) { selected = s; break; }
-            }
-            if (selected == null)
-                for (JsonNode m : available) {
-                    Slot s = slotOf(m);
-                    if (s.multimodal()) { selected = s; break; }
+                if (!s.multimodal()) continue;
+                String ref = s.providerId() + ":" + s.modelId();
+                String providerModel = m.path("providerModelName").asText("").trim();
+                if (excluded.contains(s.modelId()) || excluded.contains(ref)
+                        || (!providerModel.isEmpty() && excluded.contains(providerModel))) {
+                    continue;
                 }
-            if (selected == null) return null;
-            return forAccount(account, selected.providerId() + ":" + selected.modelId(), selected.billingType());
+                if (s.explicitMultimodal()) {
+                    if (s.preferred()) explicitPreferred.add(s);
+                    else explicitOther.add(s);
+                } else {
+                    if (s.preferred()) defaultPreferred.add(s);
+                    else defaultOther.add(s);
+                }
+            }
+            java.util.List<Slot> ordered = new java.util.ArrayList<>();
+            ordered.addAll(explicitPreferred);
+            ordered.addAll(explicitOther);
+            ordered.addAll(defaultPreferred);
+            ordered.addAll(defaultOther);
+            for (Slot s : ordered) {
+                try {
+                    LlmRoute route = forAccount(account, s.providerId() + ":" + s.modelId(), s.billingType());
+                    if (route != null && !excluded.contains(route.model())) {
+                        return route;
+                    }
+                } catch (Exception e) {
+                    log.debug("候选多模态模型路由失败（{}:{}）：{}", s.providerId(), s.modelId(), e.getMessage());
+                }
+            }
+            return null;
         } catch (Exception e) {
             log.debug("没有可用的多模态模型路由（{}）：{}", account, e.getMessage());
             return null;

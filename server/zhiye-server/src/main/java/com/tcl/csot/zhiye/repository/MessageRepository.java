@@ -94,6 +94,20 @@ public class MessageRepository {
         jdbc.sql("update message set status = ? where id = ?").params(status, id).update();
     }
 
+    /** 仅在消息尚未关联任何任务且仍为 ok 时标记为 cancelled，避免 SSE 断开误覆盖已启动修改任务的消息 */
+    public int markCancelledIfUnlinked(String id) {
+        if (id == null || id.isBlank()) return 0;
+        return jdbc.sql("update message set status = 'cancelled' where id = ? and task_id is null and status = 'ok'")
+                .param(id).update();
+    }
+
+    /** 仅在消息尚未关联任何任务且仍为 ok 时标记为 failed，避免竞态误覆盖已关联任务的用户消息 */
+    public int markFailedIfUnlinked(String id) {
+        if (id == null || id.isBlank()) return 0;
+        return jdbc.sql("update message set status = 'failed' where id = ? and task_id is null and status = 'ok'")
+                .param(id).update();
+    }
+
     public void attachTask(String id, String taskId, String status) {
         if (id == null || id.isBlank() || taskId == null || taskId.isBlank()) return;
         jdbc.sql("update message set task_id = ?, status = ? where id = ?").params(taskId, status, id).update();

@@ -1183,6 +1183,9 @@ public class TaskExecutor {
             if (d.promotePublicDir()) {
                 WorkspaceKindReconciler.promotePublicToRoot(ctx.workspace);
             }
+            if ("vite".equals(d.targetKind())) {
+                ensureViteNodeModules(ctx.workspace, app.id());
+            }
             boolean wasService = app.isService();
             String nextFramework = (d.targetFramework() != null && !d.targetFramework().isBlank()) ? d.targetFramework() : app.framework();
             String nextType = app.type();
@@ -1598,23 +1601,7 @@ public class TaskExecutor {
             if (Files.isDirectory(nm) && !Files.exists(link, LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(link, nm);
             syncTemplateDeps(ctx.workspace.resolve("package.json"), props.rootPath().resolve(vue ? "packages/vue-template/package.json" : "packages/app-template/package.json"));
         } else if ("vite".equals(app.projectKind())) {
-            Path saved = depsDir(app.id()).resolve("node_modules");
-            Path target = ctx.workspace.resolve("node_modules");
-            if (Files.isDirectory(saved, LinkOption.NOFOLLOW_LINKS) && !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                linkTree(saved, target);
-            } else if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                // 当 service 降级为 vite 且尚无 deps/{appId}/node_modules 时，按 package.json 回退链接模板依赖缓存
-                boolean looksVue = false;
-                try {
-                    Path pkg = ctx.workspace.resolve("package.json");
-                    if (Files.isRegularFile(pkg)) {
-                        String pkgText = Files.readString(pkg, java.nio.charset.StandardCharsets.UTF_8);
-                        looksVue = pkgText.contains("\"vue\"") || pkgText.contains("@vitejs/plugin-vue");
-                    }
-                } catch (Exception ignored) {}
-                Path fallbackNm = props.runtimePath().resolve(looksVue ? "vue-template-cache/node_modules" : "template-cache/node_modules");
-                if (Files.isDirectory(fallbackNm)) Files.createSymbolicLink(target, fallbackNm);
-            }
+            ensureViteNodeModules(ctx.workspace, app.id());
         } else if (app.isService() && Files.isRegularFile(ctx.workspace.resolve("package.json")) && Files.isRegularFile(ctx.workspace.resolve("server/index.mjs"))) {
             Path nm = props.runtimePath().resolve("fullstack-template-cache/node_modules");
             Path link = ctx.workspace.resolve("node_modules");
@@ -1627,6 +1614,29 @@ public class TaskExecutor {
     }
 
     private Path depsDir(String appId) { return props.runtimePath().resolve("deps/" + appId); }
+
+    /** 为 vite 项目确保工作区存在 node_modules（优先复用已保存依赖，否则按 package.json 回退链接模板依赖缓存）。 */
+    void ensureViteNodeModules(Path workspace, String appId) throws java.io.IOException {
+        if (workspace == null) return;
+        Path target = workspace.resolve("node_modules");
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return;
+        Path saved = appId == null ? null : depsDir(appId).resolve("node_modules");
+        if (saved != null && Files.isDirectory(saved, LinkOption.NOFOLLOW_LINKS)) {
+            linkTree(saved, target);
+            return;
+        }
+        // 当 service 降级为 vite 且尚无 deps/{appId}/node_modules 时，按 package.json 回退链接模板依赖缓存
+        boolean looksVue = false;
+        try {
+            Path pkg = workspace.resolve("package.json");
+            if (Files.isRegularFile(pkg)) {
+                String pkgText = Files.readString(pkg, java.nio.charset.StandardCharsets.UTF_8);
+                looksVue = pkgText.contains("\"vue\"") || pkgText.contains("@vitejs/plugin-vue");
+            }
+        } catch (Exception ignored) {}
+        Path fallbackNm = props.runtimePath().resolve(looksVue ? "vue-template-cache/node_modules" : "template-cache/node_modules");
+        if (Files.isDirectory(fallbackNm)) Files.createSymbolicLink(target, fallbackNm);
+    }
 
     private void saveDeps(String appId, Path workspace) {
         Path nm = workspace.resolve("node_modules");
@@ -1699,7 +1709,7 @@ public class TaskExecutor {
         List<String> out = new ArrayList<>();
         String dir = assetDir(app);
         for (String id : assetIds == null ? List.<String>of() : assetIds) {
-            jdbc.sql("select name from asset where id = ?").param(id).query(String.class).optional().ifPresent(n -> {
+            jdbc.sql("select name from asset where id = ? and workspace_id = ?").params(id, app.workspaceId()).query(String.class).optional().ifPresent(n -> {
                 String safe = safeName(n);
                 out.add(dir + safe);
                 if (ctx == null || ctx.workspace == null) return;
@@ -1751,7 +1761,8 @@ public class TaskExecutor {
         if (assetIds == null) return;
         String dir = assetDir(app);
         for (String id : assetIds) {
-            var row = jdbc.sql("select name, mime, object_key from asset where id = ?").param(id)
+            var row = jdbc.sql("select name, mime, object_key from asset where id = ? and workspace_id = ?")
+                    .params(id, app.workspaceId())
                     .query((rs, i) -> new String[]{rs.getString(1), rs.getString(2), rs.getString(3)}).optional();
             if (row.isEmpty()) continue;
             String origName = row.get()[0];

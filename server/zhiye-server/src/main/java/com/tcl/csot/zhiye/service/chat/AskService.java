@@ -914,9 +914,12 @@ public class AskService {
                                             ws, appId, instruction, summary, c, assetIds, effectiveSkillIds, modelRef, billingType, userMessageId);
                                     if (!summary.isEmpty()) {
                                         answer.append(summary);
+                                    }
+                                    // 先落盘助手总结并置位 savedOrStarted，再写 SSE，避免客户端中途断连丢回复或误标状态
+                                    done.accept(new Reply(answer.toString(), thinking.toString()));
+                                    if (!summary.isEmpty()) {
                                         emit(sink, "delta", Json.obj().put("text", summary));
                                     }
-                                    done.accept(new Reply(answer.toString(), thinking.toString()));
                                     emit(sink, "task_started", taskView);
                                     emit(sink, "done", Json.obj());
                                     return;
@@ -926,10 +929,12 @@ public class AskService {
                             } else {
                                 if (!summary.isEmpty()) {
                                     answer.append(summary);
+                                }
+                                done.accept(new Reply(answer.toString(), thinking.toString()));
+                                if (!summary.isEmpty()) {
                                     emit(sink, "delta", Json.obj().put("text", summary));
                                 }
                                 emit(sink, "handoff", Json.obj().put("summary", summary).put("instruction", instruction));
-                                done.accept(new Reply(answer.toString(), thinking.toString()));
                                 emit(sink, "done", Json.obj());
                                 return;
                             }
@@ -944,8 +949,8 @@ public class AskService {
                             if (nextPrompt.isEmpty()) nextPrompt = c;
                             String replyText = reason + "\n\n你可以直接点下方确认「新开一个应用」，或选择「就在当前应用里做」。";
                             answer.append(replyText);
-                            emit(sink, "delta", Json.obj().put("text", replyText));
                             done.accept(new Reply(answer.toString(), thinking.toString()));
+                            emit(sink, "delta", Json.obj().put("text", replyText));
                             emit(sink, "suggest_new_app", Json.obj().put("prompt", nextPrompt).put("reason", reason));
                             emit(sink, "done", Json.obj());
                             return;
@@ -988,8 +993,8 @@ public class AskService {
                                         : taskService.retry(ws, stopped.id(), null, extra.isEmpty() ? null : extra);
                                 String msgText = extra.isEmpty() ? "好的，已继续刚才未完成的修改任务。" : "好的，已带着你的补充继续刚才的修改任务。";
                                 answer.append(msgText);
-                                emit(sink, "delta", Json.obj().put("text", msgText));
                                 done.accept(new Reply(answer.toString(), thinking.toString()));
+                                emit(sink, "delta", Json.obj().put("text", msgText));
                                 emit(sink, "task_started", appViews.task(resumed));
                                 emit(sink, "done", Json.obj());
                                 return;
@@ -1444,7 +1449,7 @@ public class AskService {
         m.put("suggest_new_app", "建议用户新开一个独立应用（新开/独立应用）");
         m.put("cloud_data", "查看当前应用云服务数据表与最新记录（云数据/查表/数据库）");
         m.put("service_logs", "查看全栈/单体应用运行状态、环境变量键名、PG 表结构与日志（日志/报错/后端）");
-        m.put("app_runtime_errors", "查询当前应用最近的运行时 WARN/ERROR 事件日志（app_ai / cloud_fn / llm_gateway）与云函数报错（报错/400/500/失败/异常/识别失败）");
+        m.put("app_runtime_errors", "查询当前应用最近的运行时 WARN/ERROR 事件日志（app_ai / cloud_fn / cloud_schema / service_runtime / llm_gateway）与云函数报错（报错/400/500/失败/异常/识别失败）");
         m.put("version_diff", "查看当前版本相对上一版本的文件变动统计（git diff --stat）与受限补丁（刚才改了什么/版本对比/diff）");
         return java.util.Collections.unmodifiableMap(m);
     }
@@ -1736,7 +1741,7 @@ public class AskService {
             }
             if (appId != null && !appId.isBlank()) {
                 if (isUnlocked.test("app_runtime_errors")) {
-                    tools.add(tool("app_runtime_errors", "查询当前应用最近的运行时 WARN/ERROR 日志（含应用内 AI app_ai、云函数 cloud_fn、模型网关 llm_gateway 报错与状态码，只读），排查 400/500/提取失败/无响应时优先调用", Json.obj(), null));
+                    tools.add(tool("app_runtime_errors", "查询当前应用最近的运行时 WARN/ERROR 日志（含应用内 AI app_ai、云函数 cloud_fn、云数据库建表 cloud_schema、单体服务运行 service_runtime、模型网关 llm_gateway 报错与状态码，只读），排查 400/500/提取失败/无响应时优先调用", Json.obj(), null));
                 } else {
                     deferredRemaining.add("app_runtime_errors");
                 }
@@ -2285,7 +2290,7 @@ public class AskService {
         return "已成功恢复到 V" + target.number() + "（" + target.title() + "），并保存为新版本 V" + newNum + "，工作台预览已刷新（线上已发布版本不受影响）。";
     }
 
-    /** 查询当前应用最近 20 条运行时 WARN/ERROR 平台事件（app_ai / cloud_fn / llm_gateway）+ 云函数报错。 */
+    /** 查询当前应用最近 20 条运行时 WARN/ERROR 平台事件（app_ai / cloud_fn / cloud_schema / service_runtime / llm_gateway）+ 云函数报错。 */
     String appRuntimeErrorsTool(String appId) {
         if (appId == null || appId.isBlank()) return "当前不在应用工作台中。";
         StringBuilder sb = new StringBuilder();
@@ -2295,7 +2300,7 @@ public class AskService {
                         select created_at, category, level, action, status_code, summary, detail
                           from platform_event_log
                          where app_id = ?
-                           and category in ('app_ai', 'cloud_fn', 'llm_gateway')
+                           and category in ('app_ai', 'cloud_fn', 'cloud_schema', 'service_runtime', 'llm_gateway')
                            and level in ('WARN', 'ERROR')
                          order by created_at desc
                          limit 20

@@ -184,9 +184,9 @@ public class AppAiService {
             String text;
             try (InputStream in = res.body()) { text = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
 
-            // 若上游因非多模态模型拒收 400 且尚未切换过视觉模型，自动尝试 visionFor 兜底一次
+            // 若上游因非多模态模型拒收 400 且尚未切换过视觉模型，自动尝试 visionFor 兜底一次（排除当前已拒收模型）
             if (hasImages && res.statusCode() == 400 && isVisionUnsupportedError(text) && !route.local()) {
-                com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account());
+                com.tcl.csot.zhiye.service.llm.LlmRoute vision = router.visionFor(route.account(), Set.of(route.model()));
                 if (vision != null && !vision.model().equals(route.model())) {
                     log.info("应用内 AI 模型 {} 不支持多模态，自动回退视觉模型 {}", route.model(), vision.model());
                     route = vision;
@@ -222,13 +222,20 @@ public class AppAiService {
             String finishReason = choice.path("finish_reason").asText("");
             String reasoning = msgNode.path("reasoning_content").asText(msgNode.path("reasoning").asText(""));
 
-            // 若推理模型把 max_tokens 全耗在 reasoning_content 上导致 content 为空，降推理档位并放宽 max_tokens 自动补救一次
+            // 若推理模型把 max_tokens 全耗在 reasoning_content 上或触发 length 截断导致 content 为空，放宽 max_tokens 自动补救一次；
+            // 仅在实际存在 reasoning 输出时才附带 reasoning_effort=low，若网关拒收（400/422）则去掉该字段重试一次
             if (content.isBlank() && ("length".equalsIgnoreCase(finishReason) || !reasoning.isBlank())) {
                 int retryTokens = Math.min(MAX_TOKENS, Math.max(maxTokens * 2, 2048));
-                ObjectNode retryBody = buildUpstreamBody(route.model(), retryTokens, out, wantJson, true);
+                boolean useLowReasoning = !reasoning.isBlank();
+                ObjectNode retryBody = buildUpstreamBody(route.model(), retryTokens, out, wantJson, useLowReasoning);
                 var res2 = upstream.send(route, "POST", "/chat/completions", Json.write(retryBody).getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(90), 1);
                 String text2;
                 try (InputStream in = res2.body()) { text2 = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                if (useLowReasoning && (res2.statusCode() == 400 || res2.statusCode() == 422)) {
+                    ObjectNode fallbackBody = buildUpstreamBody(route.model(), retryTokens, out, wantJson, false);
+                    res2 = upstream.send(route, "POST", "/chat/completions", Json.write(fallbackBody).getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(90), 1);
+                    try (InputStream in = res2.body()) { text2 = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+                }
                 if (res2.statusCode() >= 200 && res2.statusCode() < 300) {
                     JsonNode n2 = Json.read(text2);
                     String content2 = extractMessageText(n2.path("choices").path(0).path("message"));
@@ -318,17 +325,24 @@ public class AppAiService {
         return "";
     }
 
-    private static boolean isVisionUnsupportedError(String raw) {
+    static boolean isVisionUnsupportedError(String raw) {
         if (raw == null || raw.isBlank()) return false;
         String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.contains("image format")
+                || lower.contains("image type")
+                || lower.contains("decode")
+                || lower.contains("corrupt")
+                || lower.contains("invalid image")) {
+            return false;
+        }
         return lower.contains("not a multimodal")
                 || lower.contains("does not support image")
                 || lower.contains("does not support vision")
-                || lower.contains("unsupported image")
                 || lower.contains("image_url is not supported")
                 || lower.contains("unknown variant `image_url`")
                 || (lower.contains("multimodal") && lower.contains("not support"))
-                || (lower.contains("vision") && lower.contains("not support"));
+                || (lower.contains("vision") && lower.contains("not support"))
+                || (lower.contains("image_url") && lower.contains("not allowed"));
     }
 
     static String extractSafeUpstreamError(String raw) {

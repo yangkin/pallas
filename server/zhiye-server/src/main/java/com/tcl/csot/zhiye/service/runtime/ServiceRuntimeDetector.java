@@ -51,6 +51,13 @@ public final class ServiceRuntimeDetector {
 
     private static final List<String> BACKEND_HINTS = List.of("backend", "server", "api", "service", "app");
     private static final List<String> FRONTEND_HINTS = List.of("frontend", "web", "client", "ui", "portal", "admin");
+    private static final List<String> WORKFLOW_FILES = List.of("zhiye.yaml", "zhiye.yml", ".zhiye.yaml", ".zhiye.yml");
+    private static final Pattern YAML_KV = Pattern.compile("^([A-Za-z0-9_.-]+)\\s*:(.*)$");
+    private static final Pattern UNSAFE_START_CMD = Pattern.compile("[;&|`<>\\r\\n\\x00]|\\$\\(");
+    private static final Pattern FORBIDDEN_START_CMD = Pattern.compile(
+            "(?i)(?:^|[;&|`($\\s])(sudo|su|doas|curl|wget|ssh|scp|nc|ncat|netcat|docker|kubectl|rm\\s+-rf\\s+/)\\b");
+    private static final Pattern SAFE_CWD = Pattern.compile("^[A-Za-z0-9_./-]{0,128}$");
+    private static final Pattern SAFE_HEALTH_PATH = Pattern.compile("^/[A-Za-z0-9_./?=-]{0,128}$");
     private static final Pattern EXPOSE_PORT = Pattern.compile("(?im)^\\s*EXPOSE\\s+(\\d{2,5})\\b");
     private static final Pattern HEALTH_ROUTE = Pattern.compile("['\"`](/healthz?|/api/healthz?|/actuator/health)['\"`]");
     private static final Pattern PY_WEB_REQS = Pattern.compile(
@@ -70,6 +77,31 @@ public final class ServiceRuntimeDetector {
 
     public static Optional<Spec> detect(Set<String> files, Function<String, String> reader) {
         if (files == null || files.isEmpty()) return Optional.empty();
+        Optional<Spec> detected = detectByStructure(files, reader);
+        Optional<WorkflowStart> wfStart = parseZhiyeYamlStart(files, reader);
+        if (wfStart.isEmpty()) return detected;
+        WorkflowStart ws = wfStart.get();
+        if (detected.isPresent()) {
+            Spec s = detected.get();
+            String backendDir = ws.cwd() != null
+                    ? ws.cwd()
+                    : (!s.backendDir().isEmpty() && ws.command().contains(s.backendDir() + "/") ? "" : s.backendDir());
+            String healthPath = (ws.health() != null && !ws.health().isBlank()) ? ws.health() : s.healthPath();
+            return Optional.of(new Spec(s.runtime(), s.framework(), s.frontendDir(), backendDir,
+                    s.buildCmd(), ws.command(), s.port(), healthPath, s.memoryMb(), s.cpuMillicores()));
+        }
+        String runtime = inferRuntimeFromCommand(ws.command());
+        String frontSub = findFrontendSubdir(files, reader);
+        String fw = defaultFrameworkFor(runtime);
+        if (!frontSub.isEmpty()) {
+            fw = fw + " + " + detectFrontendLabel(frontSub, files, reader);
+        }
+        String backendDir = ws.cwd() != null ? ws.cwd() : "";
+        String healthPath = (ws.health() != null && !ws.health().isBlank()) ? ws.health() : "/";
+        return Optional.of(new Spec(runtime, fw, frontSub, backendDir, "", ws.command(), 8080, healthPath, 512, 500));
+    }
+
+    private static Optional<Spec> detectByStructure(Set<String> files, Function<String, String> reader) {
         // 1. 先检查根目录是否直接是可运行单体（或自定义 Dockerfile）
         Optional<Spec> rootSpec = detectSingleDir("", files, reader);
         String frontSub = findFrontendSubdir(files, reader);
@@ -112,6 +144,161 @@ public final class ServiceRuntimeDetector {
             }
         }
         return Optional.empty();
+    }
+
+    private record WorkflowStart(String command, String cwd, String health) {}
+
+    /**
+     * 解析根目录 zhiye.yaml（或 zhiye.yml / .zhiye.yaml / .zhiye.yml）中的 start / workflow.start 声明，
+     * 校验命令、工作目录与健康检查路径安全性后返回，使服务托管运行时与 runner/src/workflow.mjs 保持一致。
+     */
+    private static Optional<WorkflowStart> parseZhiyeYamlStart(Set<String> files, Function<String, String> reader) {
+        String raw = null;
+        for (String name : WORKFLOW_FILES) {
+            if (files.contains(name)) {
+                raw = safeRead("", name, reader);
+                if (!raw.isBlank()) break;
+            }
+        }
+        if (raw == null || raw.isBlank()) return Optional.empty();
+
+        String command = null;
+        String cwd = null;
+        String health = null;
+        Deque<Map.Entry<Integer, String>> stack = new ArrayDeque<>();
+
+        for (String rawLine : raw.split("\\r?\\n")) {
+            String clean = stripYamlComment(rawLine);
+            if (clean.isBlank()) continue;
+            int indent = countYamlIndent(clean);
+            String trimmed = clean.trim();
+            if (trimmed.startsWith("-")) {
+                while (!stack.isEmpty() && stack.peek().getKey() > indent) stack.pop();
+                continue;
+            }
+            Matcher m = YAML_KV.matcher(trimmed);
+            if (!m.matches()) continue;
+            while (!stack.isEmpty() && stack.peek().getKey() >= indent) stack.pop();
+            String parentPath = buildYamlPath(stack);
+            String key = m.group(1);
+            String rest = m.group(2).trim();
+            if (rest.isEmpty()) {
+                stack.push(Map.entry(indent, key));
+            } else {
+                String val = stripYamlQuotes(rest);
+                if (("".equals(parentPath) || "workflow".equals(parentPath)) && "start".equals(key)) {
+                    if (!val.isBlank()) command = val;
+                } else if ("start".equals(parentPath) || "workflow.start".equals(parentPath)) {
+                    switch (key) {
+                        case "command" -> { if (!val.isBlank()) command = val; }
+                        case "cwd", "dir" -> cwd = val;
+                        case "health", "healthPath", "health_path" -> { if (!val.isBlank()) health = val; }
+                        default -> { }
+                    }
+                }
+            }
+        }
+
+        if (!isSafeStartCommand(command)) return Optional.empty();
+        String safeCwd = sanitizeYamlCwd(cwd, files);
+        String safeHealth = sanitizeYamlHealth(health);
+        return Optional.of(new WorkflowStart(command.trim(), safeCwd, safeHealth));
+    }
+
+    private static boolean isSafeStartCommand(String cmd) {
+        if (cmd == null) return false;
+        String t = cmd.trim();
+        if (t.isEmpty() || t.length() > 500) return false;
+        if (UNSAFE_START_CMD.matcher(t).find()) return false;
+        return !FORBIDDEN_START_CMD.matcher(t).find();
+    }
+
+    private static String sanitizeYamlCwd(String rawCwd, Set<String> files) {
+        if (rawCwd == null) return null;
+        String s = rawCwd.trim().replace('\\', '/');
+        if (s.isEmpty() || ".".equals(s) || "./".equals(s)) return "";
+        if (s.startsWith("/") || s.contains("..")) return null;
+        while (s.startsWith("./")) s = s.substring(2);
+        s = s.replaceAll("/+$", "");
+        if (s.isEmpty() || ".".equals(s)) return "";
+        if (!SAFE_CWD.matcher(s).matches()) return null;
+        String prefix = s + "/";
+        for (String f : files) {
+            if (f.startsWith(prefix)) return s;
+        }
+        return null;
+    }
+
+    private static String sanitizeYamlHealth(String rawHealth) {
+        if (rawHealth == null) return null;
+        String s = rawHealth.trim();
+        if (s.isEmpty() || !SAFE_HEALTH_PATH.matcher(s).matches()) return null;
+        return s;
+    }
+
+    private static String stripYamlComment(String line) {
+        StringBuilder sb = new StringBuilder(line.length());
+        char quote = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (quote != 0) {
+                sb.append(ch);
+                if (ch == quote && (i == 0 || line.charAt(i - 1) != '\\')) quote = 0;
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+                sb.append(ch);
+            } else if (ch == '#' && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {
+                break;
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int countYamlIndent(String line) {
+        int n = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == ' ') n++;
+            else if (c == '\t') n += 2;
+            else break;
+        }
+        return n;
+    }
+
+    private static String buildYamlPath(Deque<Map.Entry<Integer, String>> stack) {
+        if (stack.isEmpty()) return "";
+        List<String> parts = new ArrayList<>(stack.size());
+        var it = stack.descendingIterator();
+        while (it.hasNext()) parts.add(it.next().getValue());
+        return String.join(".", parts);
+    }
+
+    private static String stripYamlQuotes(String raw) {
+        String t = raw == null ? "" : raw.trim();
+        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
+            return t.substring(1, t.length() - 1).trim();
+        }
+        return t;
+    }
+
+    private static String inferRuntimeFromCommand(String cmd) {
+        if (cmd == null || cmd.isBlank()) return "node";
+        String first = cmd.trim().split("\\s+")[0].toLowerCase(Locale.ROOT);
+        int slash = first.lastIndexOf('/');
+        String bin = slash >= 0 ? first.substring(slash + 1) : first;
+        if (bin.equals("python") || bin.equals("python3") || bin.startsWith("python3.")
+                || bin.equals("uvicorn") || bin.equals("gunicorn") || bin.equals("flask") || bin.equals("streamlit")) {
+            return "python";
+        }
+        if (bin.equals("java") || bin.equals("mvn") || bin.equals("mvnw") || bin.equals("gradle") || bin.equals("gradlew")) {
+            return "java";
+        }
+        if (bin.equals("go")) {
+            return "go";
+        }
+        return "node";
     }
 
     public static Optional<Spec> detectSingleDir(String dir, Set<String> files, Function<String, String> reader) {

@@ -39,6 +39,8 @@ public class TaskQueueService {
     private com.tcl.csot.zhiye.repository.DraftRepository drafts;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.skillhub.SkillRefs skillRefs;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.simple.JdbcClient jdbc;
 
     public TaskQueueService(TaskQueueRepository queued, TaskRepository tasks, AppRepository apps,
                             MessageRepository messages, QuotaService quota, PlatformTransactionManager txManager) {
@@ -69,7 +71,7 @@ public class TaskQueueService {
                                        com.fasterxml.jackson.databind.JsonNode rawOptions) {
         String text = content == null ? "" : content.trim();
         if (text.isEmpty()) throw ApiException.validation("请输入要补充的内容");
-        if (text.length() > 2000) throw ApiException.validation("补充内容最多 2000 字");
+        if (text.length() > 12000) throw ApiException.validation("补充内容最多 12000 字");
         com.fasterxml.jackson.databind.node.ObjectNode sanitizedOptions = sanitizeOptions(workspaceId, rawOptions);
         QueuedMessage row = quota.withWorkspaceLock(workspaceId, () -> tx.execute(status -> {
             TaskRow task = tasks.find(workspaceId, taskId).orElseThrow(() -> ApiException.notFound("任务"));
@@ -104,12 +106,42 @@ public class TaskQueueService {
             if (!skills.isEmpty()) opt.set("skillAppIds", Json.M.valueToTree(skills));
         }
         if (raw.has("ecosystems") && !raw.get("ecosystems").isNull()) {
-            opt.set("ecosystems", raw.get("ecosystems"));
+            com.fasterxml.jackson.databind.JsonNode eco = raw.get("ecosystems");
+            boolean nonEmpty = (eco.isArray() && !eco.isEmpty())
+                    || (eco.isObject() && !eco.isEmpty())
+                    || (eco.isTextual() && !eco.asText("").isBlank());
+            if (nonEmpty) opt.set("ecosystems", eco);
         }
-        if (raw.has("assetIds") && raw.get("assetIds").isArray() && !raw.get("assetIds").isEmpty()) {
-            opt.set("assetIds", raw.get("assetIds"));
+        if (raw.has("assetIds") && !raw.get("assetIds").isNull()) {
+            List<String> validAssets = validateAssetIds(workspaceId, raw.get("assetIds"));
+            if (!validAssets.isEmpty()) opt.set("assetIds", Json.M.valueToTree(validAssets));
         }
         return opt.isEmpty() ? null : opt;
+    }
+
+    /** 严格校验排队消息附带的素材：拒绝非字符串/超限/跨工作空间素材，并去重 */
+    List<String> validateAssetIds(String workspaceId, com.fasterxml.jackson.databind.JsonNode rawAssets) {
+        if (rawAssets == null || rawAssets.isNull()) return List.of();
+        if (!rawAssets.isArray()) throw ApiException.validation("assetIds 必须是数组");
+        if (rawAssets.isEmpty()) return List.of();
+        if (rawAssets.size() > 20) throw ApiException.validation("一次最多附带 20 个素材");
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (com.fasterxml.jackson.databind.JsonNode n : rawAssets) {
+            if (n == null || !n.isTextual()) {
+                throw ApiException.validation("素材不存在或不属于当前工作空间");
+            }
+            String id = n.asText("").trim();
+            if (id.isEmpty()) {
+                throw ApiException.validation("素材不存在或不属于当前工作空间");
+            }
+            if (out.contains(id)) continue;
+            boolean ok = jdbc != null
+                    && jdbc.sql("select count(*) from asset where id = ? and workspace_id = ?")
+                            .params(id, workspaceId).query(Long.class).single() > 0;
+            if (!ok) throw ApiException.validation("素材不存在或不属于当前工作空间");
+            out.add(id);
+        }
+        return List.copyOf(out);
     }
 
     public void cancel(String workspaceId, String id) {
@@ -165,8 +197,16 @@ public class TaskQueueService {
             }
             List<String> assetIds = null;
             if (opt != null && opt.has("assetIds") && opt.get("assetIds").isArray() && !opt.get("assetIds").isEmpty()) {
-                input.set("assetIds", opt.get("assetIds"));
-                assetIds = Json.M.convertValue(opt.get("assetIds"), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+                java.util.LinkedHashSet<String> parsedAssets = new java.util.LinkedHashSet<>();
+                for (com.fasterxml.jackson.databind.JsonNode n : opt.get("assetIds")) {
+                    if (n != null && n.isTextual() && !n.asText("").isBlank()) {
+                        parsedAssets.add(n.asText().trim());
+                    }
+                }
+                if (!parsedAssets.isEmpty()) {
+                    assetIds = List.copyOf(parsedAssets);
+                    input.set("assetIds", Json.M.valueToTree(assetIds));
+                }
             }
             if (opt != null && opt.hasNonNull("ecosystems")) {
                 input.set("ecosystems", opt.get("ecosystems"));

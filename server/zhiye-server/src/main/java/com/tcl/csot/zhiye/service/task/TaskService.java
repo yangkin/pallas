@@ -242,10 +242,14 @@ public class TaskService {
 
     // ---------- 重试 ----------
     public TaskRow retry(String ws, String id, String idemKey) {
-        return retry(ws, id, idemKey, null);
+        return retry(ws, id, idemKey, null, null);
     }
 
     public TaskRow retry(String ws, String id, String idemKey, String extraContent) {
+        return retry(ws, id, idemKey, extraContent, null);
+    }
+
+    public TaskRow retry(String ws, String id, String idemKey, String extraContent, java.util.List<String> extraAssetIds) {
         Optional<TaskRow> dup = byIdem(ws, idemKey);
         if (dup.isPresent()) return dup.get();
         TaskRow old = get(ws, id);
@@ -264,6 +268,19 @@ public class TaskService {
         String note = extraContent == null ? "" : extraContent.trim();
         if (!note.isEmpty()) input.put("resumeNote", note);
         else input.remove("resumeNote");
+        if (extraAssetIds != null && !extraAssetIds.isEmpty() && appService != null) {
+            java.util.List<String> validAssets = appService.mergeAppAssets(ws, app.id(), extraAssetIds);
+            if (!validAssets.isEmpty()) {
+                java.util.LinkedHashSet<String> allIds = new java.util.LinkedHashSet<>();
+                if (input.path("assetIds").isArray()) {
+                    for (JsonNode n : input.get("assetIds")) {
+                        if (n.isTextual() && !n.asText().isBlank()) allIds.add(n.asText());
+                    }
+                }
+                allIds.addAll(validAssets);
+                input.set("assetIds", Json.M.valueToTree(java.util.List.copyOf(allIds)));
+            }
+        }
         var cp = tasks.checkpoint(id);
         // 有检查点时从检查点继续（重新发送原始指令），否则从基线版本重新开始
         String base = old.baseVersionId();
@@ -353,16 +370,26 @@ public class TaskService {
                     if (tasks.activeForApp(app.id()).isEmpty()) {
                         apps.setPhase(app.id(), app.currentVersionId() != null ? "ready" : cancelled ? "stopped" : "failed");
                     }
+                    boolean committedAsCurrent = autoSaved && finished.resultVersionId().equals(app.currentVersionId());
                     messages.insert(app.id(), "system", cancelled
-                            ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存，可以点「继续」接着做。" : "Pallas 的回复被用户取消。进度已保存，可以点「继续」接着做。"
+                            ? (committedAsCurrent
+                                ? "已停止后续部署，新版本代码已保存为当前版本（线上版本不受影响）。"
+                                : autoSaved
+                                    ? "Pallas 的回复被用户取消。中断前的改动已自动保存，可以点「继续」接着做。"
+                                    : "Pallas 的回复被用户取消。进度已保存，可以点「继续」接着做。")
                             : "生成失败：" + errorMessage, null, t.id(), "ok");
                 }
                 case "modify" -> {
                     messages.setStatusByTask(t.id(), "failed");
+                    boolean committedAsCurrent = autoSaved && finished.resultVersionId().equals(app.currentVersionId());
                     String text = errorMessage != null && (errorMessage.startsWith("你的手动修改") || errorMessage.startsWith("新版本 V"))
                             ? errorMessage
                             : cancelled
-                            ? autoSaved ? "Pallas 的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。" : "Pallas 的回复被用户取消。没有生成新版本。"
+                            ? (committedAsCurrent
+                                ? "已停止后续部署，新版本代码已保存为当前版本（线上版本不受影响）。"
+                                : autoSaved
+                                    ? "Pallas 的回复被用户取消。中断前的改动已自动保存（未覆盖当前版本）；点「继续」可接着做，点「放弃」或直接发新需求将从当前版本重新开始。"
+                                    : "Pallas 的回复被用户取消。没有生成新版本。")
                             : "修改失败：" + errorMessage + "。没有生成新版本，你的输入已保留。";
                     messages.insert(app.id(), "system", text, null, t.id(), "ok");
                 }

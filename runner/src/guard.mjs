@@ -136,8 +136,16 @@ export function splitCommands(cmd) {
     if (quote) {
       if (c === quote) { quote = null; continue }
       if (c === '\\' && quote === '"' && i + 1 < cmd.length) { word += cmd[++i]; continue }
-      if (quote === '"' && c === '$' && cmd[i + 1] === '(') { pushSeg('$(') ; i++; continue }
-      if (quote === '"' && c === '`') { pushSeg('`'); continue }
+      if (quote === '"' && c === '$' && cmd[i + 1] === '(') {
+        const pwdSub = /^\$\(\s*pwd\s*\)/.exec(cmd.slice(i))
+        if (pwdSub) { word += '.'; hasWord = true; i += pwdSub[0].length - 1; continue }
+        pushSeg('$(') ; i++; continue
+      }
+      if (quote === '"' && c === '`') {
+        const pwdTick = /^`\s*pwd\s*`/.exec(cmd.slice(i))
+        if (pwdTick) { word += '.'; hasWord = true; i += pwdTick[0].length - 1; continue }
+        pushSeg('`'); continue
+      }
       word += c; continue
     }
     if (c === "'" || c === '"') { quote = c; hasWord = true; continue }
@@ -160,8 +168,17 @@ export function splitCommands(cmd) {
       pushSeg('&'); continue
     }
     if (c === '|') { if (cmd[i + 1] === '|') i++; pushSeg('|'); continue }
-    if (c === '$' && cmd[i + 1] === '(') { pushSeg('$('); i++; continue }
-    if (c === '`' || c === '(' || c === ')' || c === '{' && !hasWord || c === '}' && !hasWord) { pushSeg(c); continue }
+    if (c === '$' && cmd[i + 1] === '(') {
+      const pwdSub = /^\$\(\s*pwd\s*\)/.exec(cmd.slice(i))
+      if (pwdSub) { word += '.'; hasWord = true; i += pwdSub[0].length - 1; continue }
+      pushSeg('$('); i++; continue
+    }
+    if (c === '`') {
+      const pwdTick = /^`\s*pwd\s*`/.exec(cmd.slice(i))
+      if (pwdTick) { word += '.'; hasWord = true; i += pwdTick[0].length - 1; continue }
+      pushSeg(c); continue
+    }
+    if (c === '(' || c === ')' || c === '{' && !hasWord || c === '}' && !hasWord) { pushSeg(c); continue }
     if (c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
       // Heredoc：<<EOF / <<'EOF' / <<"EOF" / <<-EOF
       pushWord()
@@ -404,9 +421,14 @@ function dropRedirects(words) {
 }
 
 const SOURCE_REWRITE_EXT_RE = /\.(?:tsx|ts|jsx|js|mjs|cjs|vue|css|scss|html)$/i
-const PY_WRITE_RE = /\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+][^'"]*['"]|\.(?:write_text|write_bytes|unlink|rmdir|rename|replace)\s*\(|\b(?:os\.(?:remove|unlink|rename|replace|chmod)|shutil\.(?:copy|copy2|copyfile|copytree|move|rmtree))\s*\(/i
-const NODE_WRITE_RE = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|copyFileSync|copyFile|cpSync|cp|renameSync|rename|rmSync|rm|unlinkSync|unlink|truncateSync|truncate|createWriteStream)\s*\(/
-const INLINE_PROTECTED_PATH_RE = /(?:^|['"`/\\(\s])(?:\.git|\.zhiye|\.pi|node_modules)[/\\]|['"`](?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|\.env(?:\.[A-Za-z0-9_-]+)?)['"`]/i
+const PY_WRITE_MODE_RE = /^[rwxabt+U]*[wax+][rwxabt+U]*$/i
+const PY_WRITE_RE = /\bopen\s*\([^;\n]*,\s*(?:mode\s*=\s*)?['"][rwxabt+U]*[wax+][rwxabt+U]*['"]|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rwxabt+U]*[wax+][rwxabt+U]*['"]|\bPath\s*\([^)]*\)\s*\.(?:write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch)\s*\(|\.(?:write_text|write_bytes|unlink|rmdir)\s*\(|\b(?:os|shutil)\s*\.(?:remove|unlink|rmdir|removedirs|rename|replace|renames|makedirs|mkdir|copy|copy2|copyfile|copytree|move|rmtree|chmod|truncate)\s*\(|\bos\.open\s*\(/
+const NODE_FS_WRITE_METHODS = 'writeFileSync|writeFile|appendFileSync|appendFile|copyFileSync|copyFile|cpSync|cp|renameSync|rename|rmSync|rm|rmdirSync|rmdir|mkdirSync|mkdir|unlinkSync|unlink|truncateSync|truncate|createWriteStream|openSync|open|chmodSync|chmod'
+const NODE_WRITE_RE = new RegExp(
+  `(?:\\b(?:fs|fsp|fsPromises)|\\bfs\\.promises|require\\s*\\(\\s*['"](?:node:)?fs(?:\\/promises)?['"]\\s*\\)(?:\\s*\\.\\s*promises)?)\\s*\\.\\s*(?:${NODE_FS_WRITE_METHODS})\\s*\\(|\\b(?:writeFileSync|appendFileSync|copyFileSync|cpSync|renameSync|rmSync|rmdirSync|unlinkSync|truncateSync|createWriteStream)\\s*\\(`,
+)
+const INLINE_PROTECTED_PATH_RE = /(?:^|['"`/\\(\s])(?:\.git|\.zhiye|\.pi|node_modules)(?:[/\\]|['"`]|$)|['"`](?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|\.env(?:\.[A-Za-z0-9_-]+)?)['"`]/i
+const TEMPLATE_PROTECTED_ROOT_FILES = new Set(['package.json', 'vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'tsconfig.json'])
 
 function extractHeredocBodies(command) {
   const bodies = []
@@ -425,6 +447,409 @@ function extractHeredocBodies(command) {
     if (chunk.length) bodies.push(chunk.join('\n'))
   }
   return bodies.join('\n')
+}
+
+/** 从 '(' 位置开始按括号平衡与引号感知拆分调用参数。 */
+function parseCallArgs(src, openParenIdx) {
+  if (src[openParenIdx] !== '(') return null
+  const args = []
+  let depth = 1
+  let start = openParenIdx + 1
+  let quote = null
+  let triple = false
+  for (let i = openParenIdx + 1; i < src.length; i++) {
+    const c = src[i]
+    if (quote) {
+      if (triple) {
+        if (c === quote && src[i + 1] === quote && src[i + 2] === quote) {
+          quote = null
+          triple = false
+          i += 2
+        } else if (c === '\\') {
+          i++
+        }
+        continue
+      }
+      if (c === '\\') { i++; continue }
+      if (c === quote) quote = null
+      continue
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      if ((c === "'" || c === '"') && src[i + 1] === c && src[i + 2] === c) {
+        quote = c
+        triple = true
+        i += 2
+      } else {
+        quote = c
+      }
+      continue
+    }
+    if (c === '(' || c === '[' || c === '{') { depth++; continue }
+    if (c === ')' || c === ']' || c === '}') {
+      depth--
+      if (depth === 0) {
+        const last = src.slice(start, i).trim()
+        if (last || args.length) args.push(last)
+        return { args, endIdx: i }
+      }
+      continue
+    }
+    if (c === ',' && depth === 1) {
+      args.push(src.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  return null
+}
+
+function unquoteLiteral(expr) {
+  const s = String(expr || '').trim()
+  const m = /^(?:[rRuUbB]{1,2})?(['"`])([\s\S]*)\1$/.exec(s)
+  if (!m) return null
+  const q = m[1]
+  const inner = m[2]
+  if (q === '`' && inner.includes('${')) return null
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\') { i++; continue }
+    if (inner[i] === q) return null
+  }
+  return inner
+}
+
+function splitTopLevelOp(expr, opChar) {
+  const parts = []
+  let depth = 0
+  let start = 0
+  let quote = null
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr[i]
+    if (quote) {
+      if (c === '\\') { i++; continue }
+      if (c === quote) quote = null
+      continue
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue }
+    if (c === '(' || c === '[' || c === '{') { depth++; continue }
+    if (c === ')' || c === ']' || c === '}') { depth--; continue }
+    if (depth === 0 && c === opChar) {
+      parts.push(expr.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (!parts.length) return null
+  parts.push(expr.slice(start).trim())
+  return parts
+}
+
+function resolvePathExpr(expr, varMap, depth = 0) {
+  if (depth > 4) return { paths: [], resolved: false }
+  let s = String(expr || '').trim()
+  if (!s) return { paths: [], resolved: false }
+  if (s.startsWith('(') && s.endsWith(')')) {
+    const inner = parseCallArgs(s, 0)
+    if (inner && inner.endIdx === s.length - 1 && inner.args.length === 1) {
+      s = inner.args[0]
+    }
+  }
+  const lit = unquoteLiteral(s)
+  if (lit !== null) return { paths: [lit], resolved: true }
+  if (/^(?:process\.cwd|os\.getcwd|(?:pathlib\.)?Path\.cwd)\s*\(\s*\)$/.test(s) || s === '__dirname') {
+    return { paths: ['.'], resolved: true }
+  }
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s)) {
+    if (varMap.has(s)) return resolvePathExpr(varMap.get(s), varMap, depth + 1)
+    return { paths: [], resolved: false }
+  }
+  const joinMatch = /^(?:(?:pathlib\.)?(?:Pure(?:Posix|Windows)?)?Path|(?:os\.)?path\.(?:join|resolve))\s*\(/.exec(s)
+  if (joinMatch) {
+    const openIdx = s.indexOf('(', joinMatch.index)
+    const parsed = parseCallArgs(s, openIdx)
+    if (parsed && parsed.endIdx === s.length - 1 && parsed.args.length > 0) {
+      const resolvedParts = []
+      for (const a of parsed.args) {
+        const r = resolvePathExpr(a, varMap, depth + 1)
+        if (!r.resolved || !r.paths.length) return { paths: [], resolved: false }
+        resolvedParts.push(r.paths[0])
+      }
+      return { paths: [path.posix.join(...resolvedParts)], resolved: true }
+    }
+  }
+  const plusParts = splitTopLevelOp(s, '+')
+  if (plusParts && plusParts.length > 1) {
+    let acc = ''
+    for (const part of plusParts) {
+      const r = resolvePathExpr(part, varMap, depth + 1)
+      if (!r.resolved || !r.paths.length) return { paths: [], resolved: false }
+      acc += r.paths[0]
+    }
+    return { paths: [acc], resolved: true }
+  }
+  const slashParts = splitTopLevelOp(s, '/')
+  if (slashParts && slashParts.length > 1) {
+    const resolvedParts = []
+    for (const part of slashParts) {
+      const r = resolvePathExpr(part, varMap, depth + 1)
+      if (!r.resolved || !r.paths.length) return { paths: [], resolved: false }
+      resolvedParts.push(r.paths[0])
+    }
+    return { paths: [path.posix.join(...resolvedParts)], resolved: true }
+  }
+  return { paths: [], resolved: false }
+}
+
+function collectSimpleVars(script, isPython) {
+  const varMap = new Map()
+  const pathVars = new Set()
+  if (isPython) {
+    const assignRe = /(?:^|[;\n])\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*([^;\n#]+)/g
+    for (const m of script.matchAll(assignRe)) {
+      const name = m[1]
+      const rhs = m[2].trim()
+      if (!rhs) continue
+      const isDirectPath = /^(?:pathlib\.)?(?:Pure(?:Posix|Windows)?)?Path\s*\(/.test(rhs)
+      if (isDirectPath) {
+        const parsed = parseCallArgs(rhs, rhs.indexOf('('))
+        if (parsed && parsed.endIdx === rhs.length - 1) {
+          pathVars.add(name)
+          varMap.set(name, rhs)
+          continue
+        }
+        // e.g. Path('a') / 'b' without trailing method calls
+        if (parsed && /^\s*\/\s*/.test(rhs.slice(parsed.endIdx + 1)) && !/\.\w+\s*\(/.test(rhs.slice(parsed.endIdx + 1))) {
+          pathVars.add(name)
+          varMap.set(name, rhs)
+          continue
+        }
+        continue
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*\s*\/\s*/.test(rhs) && pathVars.has(rhs.split('/')[0].trim())) {
+        pathVars.add(name)
+      }
+      varMap.set(name, rhs)
+    }
+  } else {
+    const assignRe = /(?:^|[;\n])\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)\s*([^;\n]+)/g
+    for (const m of script.matchAll(assignRe)) {
+      varMap.set(m[1], m[2].trim())
+    }
+  }
+  return { varMap, pathVars }
+}
+
+function parsePyKeywordArg(arg) {
+  const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*([\s\S]+)$/.exec(arg)
+  return m ? { key: m[1], val: m[2].trim() } : null
+}
+
+function isPyWriteMode(modeExpr, varMap) {
+  if (!modeExpr) return false
+  const r = resolvePathExpr(modeExpr, varMap)
+  if (!r.resolved || !r.paths.length) return false
+  return PY_WRITE_MODE_RE.test(r.paths[0])
+}
+
+function isNodeWriteFlags(flagExpr, varMap) {
+  if (!flagExpr) return false
+  const r = resolvePathExpr(flagExpr, varMap)
+  if (r.resolved && r.paths.length) return /[wax+]/i.test(r.paths[0])
+  return /\b(?:O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND)\b/.test(flagExpr)
+}
+
+function extractInlineWriteTargets(script, isPython) {
+  const { varMap, pathVars } = collectSimpleVars(script, isPython)
+  const writeTargets = []
+  const readTargets = []
+  const pushTarget = (list, expr) => {
+    const clean = String(expr || '').trim()
+    if (!clean) return
+    const r = resolvePathExpr(clean, varMap)
+    list.push({ expr: clean, paths: r.paths, resolved: r.resolved })
+  }
+
+  if (isPython) {
+    // 1. open(...) / io.open(...) / builtins.open(...)
+    for (const m of script.matchAll(/(?:^|[^\w.])(?:(?:io|builtins)\.)?open\s*\(/g)) {
+      const openIdx = m.index + m[0].length - 1
+      const parsed = parseCallArgs(script, openIdx)
+      if (!parsed || !parsed.args.length) continue
+      let fileExpr = null
+      let modeExpr = null
+      const pos = []
+      for (const a of parsed.args) {
+        const kw = parsePyKeywordArg(a)
+        if (kw) {
+          if (kw.key === 'file') fileExpr = kw.val
+          else if (kw.key === 'mode') modeExpr = kw.val
+        } else {
+          pos.push(a)
+        }
+      }
+      if (!fileExpr && pos.length >= 1) fileExpr = pos[0]
+      if (!modeExpr && pos.length >= 2) modeExpr = pos[1]
+      if (fileExpr && isPyWriteMode(modeExpr, varMap)) {
+        pushTarget(writeTargets, fileExpr)
+      }
+    }
+
+    // 2. Path(...).<mutMethod>(...) 和 Path(...).open('w')
+    for (const m of script.matchAll(/(?:pathlib\.)?(?:Pure(?:Posix|Windows)?)?Path\s*\(/g)) {
+      const openIdx = m.index + m[0].length - 1
+      const parsed = parseCallArgs(script, openIdx)
+      if (!parsed) continue
+      const pathExpr = script.slice(m.index, parsed.endIdx + 1)
+      const after = script.slice(parsed.endIdx + 1)
+      const meth = /^\s*\.\s*(write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch|open)\s*\(/.exec(after)
+      if (!meth) continue
+      const methodName = meth[1]
+      const callOpenIdx = parsed.endIdx + 1 + meth.index + meth[0].length - 1
+      const callParsed = parseCallArgs(script, callOpenIdx)
+      if (methodName === 'open') {
+        if (!callParsed) continue
+        let modeExpr = null
+        for (const a of callParsed.args) {
+          const kw = parsePyKeywordArg(a)
+          if (kw) { if (kw.key === 'mode') modeExpr = kw.val }
+          else if (!modeExpr) modeExpr = a
+        }
+        if (isPyWriteMode(modeExpr, varMap)) pushTarget(writeTargets, pathExpr)
+        continue
+      }
+      pushTarget(writeTargets, pathExpr)
+      if ((methodName === 'rename' || methodName === 'replace') && callParsed?.args.length) {
+        const dst = parsePyKeywordArg(callParsed.args[0])?.val || callParsed.args[0]
+        pushTarget(writeTargets, dst)
+      }
+    }
+
+    // 3. 变量上的路径写方法：p.write_text(...) / p.unlink() / pathVar.replace(...) / p.open('w')
+    for (const m of script.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch|open)\s*\(/g)) {
+      const recv = m[1]
+      const methodName = m[2]
+      if (recv === 'os' || recv === 'shutil' || recv === 'io' || recv === 'builtins') continue
+      const alwaysFs = methodName === 'write_text' || methodName === 'write_bytes' || methodName === 'unlink' || methodName === 'rmdir'
+      if (!alwaysFs && methodName !== 'open' && !pathVars.has(recv)) continue
+      const callOpenIdx = m.index + m[0].length - 1
+      const callParsed = parseCallArgs(script, callOpenIdx)
+      if (methodName === 'open') {
+        if (!callParsed) continue
+        let modeExpr = null
+        for (const a of callParsed.args) {
+          const kw = parsePyKeywordArg(a)
+          if (kw) { if (kw.key === 'mode') modeExpr = kw.val }
+          else if (!modeExpr) modeExpr = a
+        }
+        if (isPyWriteMode(modeExpr, varMap)) pushTarget(writeTargets, recv)
+        continue
+      }
+      pushTarget(writeTargets, recv)
+      if ((methodName === 'rename' || methodName === 'replace') && callParsed?.args.length) {
+        const dst = parsePyKeywordArg(callParsed.args[0])?.val || callParsed.args[0]
+        pushTarget(writeTargets, dst)
+      }
+    }
+
+    // 4. os.* / shutil.*
+    for (const m of script.matchAll(/\b(os|shutil)\s*\.\s*(remove|unlink|rmdir|removedirs|rename|replace|renames|makedirs|mkdir|copy|copy2|copyfile|copytree|move|rmtree|chmod|truncate|open)\s*\(/g)) {
+      const mod = m[1]
+      const methodName = m[2]
+      const openIdx = m.index + m[0].length - 1
+      const parsed = parseCallArgs(script, openIdx)
+      if (!parsed || !parsed.args.length) continue
+      const pos = parsed.args.filter((a) => !parsePyKeywordArg(a))
+      const getArg = (idx, kwNames = []) => {
+        for (const a of parsed.args) {
+          const kw = parsePyKeywordArg(a)
+          if (kw && kwNames.includes(kw.key)) return kw.val
+        }
+        return pos[idx]
+      }
+      if (mod === 'os' && methodName === 'open') {
+        const flagsExpr = getArg(1, ['flags']) || ''
+        if (/\b(?:O_WRONLY|O_RDWR|O_CREAT|O_APPEND|O_TRUNC)\b/.test(flagsExpr)) {
+          pushTarget(writeTargets, getArg(0, ['path']))
+        }
+      } else if (['rename', 'replace', 'renames', 'move'].includes(methodName)) {
+        pushTarget(writeTargets, getArg(0, ['src']))
+        pushTarget(writeTargets, getArg(1, ['dst']))
+      } else if (['copy', 'copy2', 'copyfile', 'copytree'].includes(methodName)) {
+        pushTarget(readTargets, getArg(0, ['src']))
+        pushTarget(writeTargets, getArg(1, ['dst']))
+      } else {
+        pushTarget(writeTargets, getArg(0, ['path', 'name']))
+      }
+    }
+    return { writeTargets, readTargets }
+  }
+
+  // Node.js：收集 fs 别名和解构导入
+  const fsReceivers = new Set(['fs', 'fsp', 'fsPromises'])
+  const fsAliases = new Map()
+  for (const m of script.matchAll(/(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)/g)) {
+    fsReceivers.add(m[1])
+  }
+  for (const m of script.matchAll(/import\s+(?:\*\s+as\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"](?:node:)?fs(?:\/promises)?['"]/g)) {
+    fsReceivers.add(m[1])
+  }
+  const fsMethodSet = new Set(NODE_FS_WRITE_METHODS.split('|'))
+  for (const m of script.matchAll(/(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)/g)) {
+    for (const part of m[1].split(',')) {
+      const pair = /^\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*))?\s*$/.exec(part)
+      if (pair && fsMethodSet.has(pair[1])) fsAliases.set(pair[2] || pair[1], pair[1])
+    }
+  }
+  for (const m of script.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](?:node:)?fs(?:\/promises)?['"]/g)) {
+    for (const part of m[1].split(',')) {
+      const pair = /^\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*$/.exec(part)
+      if (pair && fsMethodSet.has(pair[1])) fsAliases.set(pair[2] || pair[1], pair[1])
+    }
+  }
+
+  const recordNodeCall = (methodName, args) => {
+    if (!args || !args.length) return
+    if (methodName === 'open' || methodName === 'openSync') {
+      if (isNodeWriteFlags(args[1], varMap)) pushTarget(writeTargets, args[0])
+    } else if (methodName === 'rename' || methodName === 'renameSync') {
+      pushTarget(writeTargets, args[0])
+      pushTarget(writeTargets, args[1])
+    } else if (methodName === 'copyFile' || methodName === 'copyFileSync' || methodName === 'cp' || methodName === 'cpSync') {
+      pushTarget(readTargets, args[0])
+      pushTarget(writeTargets, args[1])
+    } else {
+      pushTarget(writeTargets, args[0])
+    }
+  }
+
+  // 1. receiver.method(...) 或 require('fs').method(...)
+  const recvCallRe = new RegExp(
+    `(?:\\b([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*\\.\\s*promises)?|require\\s*\\(\\s*['"](?:node:)?fs(?:\\/promises)?['"]\\s*\\)(?:\\s*\\.\\s*promises)?)\\s*\\.\\s*(${NODE_FS_WRITE_METHODS})\\s*\\(`,
+    'g',
+  )
+  for (const m of script.matchAll(recvCallRe)) {
+    if (m[1] && !fsReceivers.has(m[1])) continue
+    const openIdx = script.indexOf('(', m.index + m[0].length - 1)
+    const parsed = parseCallArgs(script, openIdx)
+    if (parsed) recordNodeCall(m[2], parsed.args)
+  }
+
+  // 2. 解构出的 fs 方法或无歧义 *Sync / createWriteStream 方法
+  const bareNames = new Set([
+    'writeFileSync', 'appendFileSync', 'copyFileSync', 'cpSync',
+    'renameSync', 'rmSync', 'rmdirSync', 'unlinkSync', 'truncateSync', 'createWriteStream',
+    ...fsAliases.keys(),
+  ])
+  const bareCallRe = new RegExp(`\\b(${[...bareNames].join('|')})\\s*\\(`, 'g')
+  for (const m of script.matchAll(bareCallRe)) {
+    // 跳过属性访问（如 foo.writeFileSync），已由上面的 receiver 分支处理
+    let p = m.index - 1
+    while (p >= 0 && /\s/.test(script[p])) p--
+    if (p >= 0 && script[p] === '.') continue
+    const canonical = fsAliases.get(m[1]) || m[1]
+    const openIdx = m.index + m[0].length - 1
+    const parsed = parseCallArgs(script, openIdx)
+    if (parsed) recordNodeCall(canonical, parsed.args)
+  }
+
+  return { writeTargets, readTargets }
 }
 
 function checkInlineScriptWrites(cwd, name, args, rawCommand, opts = {}) {
@@ -458,41 +883,57 @@ function checkInlineScriptWrites(cwd, name, args, rawCommand, opts = {}) {
 
   const script = chunks.join('\n').trim()
   if (!script) return null
-  const hasWrite = isPython ? PY_WRITE_RE.test(script) : NODE_WRITE_RE.test(script)
+
+  const hasPyPathMutation = isPython && /\bPath\s*\(/.test(script) && /\.\s*(?:rename|replace|mkdir|touch)\s*\(/.test(script)
+  const hasNodeFsImport = isNode && /(?:require\s*\(|from\s+)\s*['"](?:node:)?fs(?:\/promises)?['"]/.test(script)
+  const hasWrite = isPython
+    ? (PY_WRITE_RE.test(script) || hasPyPathMutation)
+    : (NODE_WRITE_RE.test(script) || (hasNodeFsImport && new RegExp(`\\b(?:${NODE_FS_WRITE_METHODS})\\s*\\(`).test(script)))
   if (!hasWrite) return null
 
-  // 1. 拦截通过 python3 -c / node -e 写入受保护目录、锁文件、.env 或工作区外路径
-  if (INLINE_PROTECTED_PATH_RE.test(script)) {
-    return `不允许在 ${name} 内联脚本中修改受保护目录或锁/环境变量文件（.git / node_modules / .zhiye / .pi / lockfile / .env）`
+  const { writeTargets, readTargets } = extractInlineWriteTargets(script, isPython)
+  let sourceRewriteTarget = null
+
+  // 1. 仅校验真实写入/变更调用的目标路径参数，避免误伤 URL 字符串或只读 open()
+  for (const target of writeTargets) {
+    if (!target.resolved) {
+      if (INLINE_PROTECTED_PATH_RE.test(target.expr)) {
+        return `不允许在 ${name} 内联脚本中修改受保护目录或锁/环境变量文件（.git / node_modules / .zhiye / .pi / lockfile / .env）`
+      }
+      continue
+    }
+    for (const rawTarget of target.paths) {
+      const lit = String(rawTarget || '').trim().replace(/\\/g, '/')
+      if (!lit) continue
+      const baseReason = checkWritePath(cwd, lit, { ...opts, projectKind: 'service' })
+      if (baseReason) {
+        return `不允许在 ${name} 内联脚本中修改受保护或越界文件：${lit}（${baseReason}）`
+      }
+      const abs = resolveToolPath(cwd, lit)
+      const rel = path.relative(path.resolve(cwd), abs).split(path.sep).join('/')
+      if ((opts.projectKind === 'template' || opts.projectKind === 'vue') && TEMPLATE_PROTECTED_ROOT_FILES.has(rel)) {
+        const tmplReason = checkWritePath(cwd, lit, opts)
+        if (tmplReason) return `不允许在 ${name} 内联脚本中修改受保护或越界文件：${lit}（${tmplReason}）`
+      }
+      if (
+        opts.projectKind !== 'script'
+        && SOURCE_REWRITE_EXT_RE.test(rel)
+        && !/^(?:tmp|temp|tests?|__tests__|examples)\//.test(rel)
+        && (rel === 'index.html' || /(?:^|\/)src\//.test(rel) || script.length >= 260)
+      ) {
+        sourceRewriteTarget = sourceRewriteTarget || rel
+      }
+    }
   }
 
-  const literals = [...script.matchAll(/(['"`])([^'"`\r\n]{1,260})\1/g)].map((m) => m[2].trim())
-  let sourceRewriteTarget = null
-  for (const lit of literals) {
-    if (!lit || /[\s;{}()=<>]/.test(lit)) continue
-    const looksLikePath = lit.includes('/') || lit.includes('\\') || lit.startsWith('.') || lit.startsWith('~') || /\.[A-Za-z0-9]{1,8}$/.test(lit)
-    if (!looksLikePath) continue
-    const norm = lit.replace(/\\/g, '/')
-    const segs = norm.split('/')
-    const base = segs[segs.length - 1] || ''
-    const isSensitiveTarget = segs.some((s) => PROTECTED_DIRS.includes(s))
-      || LOCK_FILES.has(base)
-      || /^\.env/i.test(base)
-      || norm.startsWith('..')
-      || norm.startsWith('/')
-      || norm.startsWith('~')
-      || ((opts.projectKind === 'template' || opts.projectKind === 'vue') && ['package.json', 'vite.config.ts', 'tsconfig.json'].includes(norm))
-    if (isSensitiveTarget) {
-      const reason = checkWritePath(cwd, lit, opts)
-      if (reason) return `不允许在 ${name} 内联脚本中修改受保护或越界文件：${lit}（${reason}）`
-    }
-    if (
-      opts.projectKind !== 'script'
-      && SOURCE_REWRITE_EXT_RE.test(norm)
-      && !/^(?:tmp|temp|tests?|__tests__|examples)\//.test(norm)
-      && (norm.startsWith('src/') || norm === 'index.html' || script.length >= 260)
-    ) {
-      sourceRewriteTarget = sourceRewriteTarget || norm
+  for (const target of readTargets) {
+    if (!target.resolved) continue
+    for (const rawTarget of target.paths) {
+      const lit = String(rawTarget || '').trim().replace(/\\/g, '/')
+      if (!lit) continue
+      if (!isAllowedReadTarget(cwd, lit, opts)) {
+        return `不允许在 ${name} 内联脚本中读取受保护或越界文件：${lit}`
+      }
     }
   }
 
@@ -598,9 +1039,10 @@ export function checkBash(cwd, command, opts = {}) {
       for (const t of files) { const r = checkWritePath(cwd, t, opts); if (r) return r }
     }
     if (name === 'cd') {
-      const t = args[0]
-      if (t && t !== '.' && !isAllowedReadTarget(cwd, t, opts)) return `不允许进入工作区以外的目录：${t}`
-      if (!t) return '不允许进入工作区以外的目录：~'
+      const rawT = args[0]
+      if (!rawT) return '不允许进入工作区以外的目录：~'
+      const t = rawT.replace(/^\$(?:PWD|\{PWD\})(?=\/|$)/, '.')
+      if (t !== '.' && !isAllowedReadTarget(cwd, t, opts)) return `不允许进入工作区以外的目录：${rawT}`
     }
     const rSearch = checkSearchAndWalkPaths(cwd, name, args, opts)
     if (rSearch) return rSearch

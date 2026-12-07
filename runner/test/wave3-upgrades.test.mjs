@@ -26,10 +26,11 @@ import { analyzeWorkspaceCode, runTypecheckDiagnostics } from '../src/code-intel
 import {
   MAX_BROWSER_TEST_CALLS,
   createBrowserTestExtension,
+  installZhiyeMockStubInPage,
   runBrowserTest,
   workspaceReferencesZhiyeRuntime,
 } from '../src/browser-test.mjs'
-import { resolveViteFsAllow } from '../src/screenshot.mjs'
+import { resolveViteFsAllow, startViteDevServer } from '../src/screenshot.mjs'
 import {
   PUBLISH_DIR,
   PREVIEW_DIR,
@@ -254,6 +255,19 @@ test('grepFiles supports context_lines (-C, max 5) and formatLinesWithNumbers nu
       'src/demo.ts-4- line 4',
     ])
 
+    // camelCase contextLines MUST NOT be shadowed by default context_lines = 0
+    const rCamel = grepFiles(dir, { query: 'TARGET', contextLines: 2 })
+    assert.equal(rCamel.matchCount, 1)
+    assert.deepEqual(rCamel.matches, [
+      'src/demo.ts-1- line 1',
+      'src/demo.ts-2- line 2',
+      'src/demo.ts:3: const TARGET = 42',
+      'src/demo.ts-4- line 4',
+      'src/demo.ts-5- line 5',
+    ])
+    const rZeroOverride = grepFiles(dir, { query: 'TARGET', context_lines: 0, contextLines: 2 })
+    assert.deepEqual(rZeroOverride.matches, ['src/demo.ts:3: const TARGET = 42'])
+
     // Line-numbered read formatter preserves offset & continuation notices
     const numbered = formatLinesWithNumbers('alpha\nbeta\n\n[Showing lines 10-11 of 50. Use offset=12 to continue.]', 10)
     assert.equal(numbered, '10| alpha\n11| beta\n\n[Showing lines 10-11 of 50. Use offset=12 to continue.]')
@@ -287,6 +301,50 @@ test('guard hardens against python3 -c / node -e writing protected files or rewr
     assert.equal(checkBash(dir, `node -e "console.log(1 + 1)"`, { projectKind: 'template' }), null)
     assert.equal(checkBash(dir, `python3 -c "assert 1 + 1 == 2"`, { projectKind: 'service' }), null)
     assert.equal(checkBash(dir, `python3 -c "print(len(open('src/App.tsx').read()))"`, { projectKind: 'template' }), null)
+
+    // P0 #3: No false positives on str.replace, URL literals in write payloads, read+write temp files, or cd "$(pwd)"
+    assert.equal(
+      checkBash(dir, `python3 -c "import pathlib; s = pathlib.Path('src/App.tsx').read_text(); print(s.replace('a','b'))"`, { projectKind: 'template' }),
+      null,
+    )
+    assert.equal(
+      checkBash(dir, `python3 -c "s = '/api/users'.replace('users', 'orders'); print(s)"`, { projectKind: 'template' }),
+      null,
+    )
+    assert.equal(
+      checkBash(dir, `node -e "const fs=require('fs'); fs.writeFileSync('seed.json', JSON.stringify({url:'/api/orders'}))"`, { projectKind: 'template' }),
+      null,
+    )
+    assert.equal(
+      checkBash(dir, `python3 -c "h=open('index.html').read(); open('tmp/out.txt','w').write(str(len(h)))"`, { projectKind: 'template' }),
+      null,
+    )
+    assert.equal(
+      checkBash(dir, `node -e "const arr = { copy: () => 'ok', rename: () => 'ok' }; console.log(arr.copy('/api/x'), arr.rename('src/App.tsx'))"`, { projectKind: 'template' }),
+      null,
+    )
+    assert.equal(checkBash(dir, `cd "$(pwd)" && python3 -m py_compile app.py`, { projectKind: 'service' }), null)
+    assert.equal(checkBash(dir, `cd $(pwd) && ls`, { projectKind: 'service' }), null)
+    assert.equal(checkBash(dir, `cd "$PWD" && ls`, { projectKind: 'service' }), null)
+    assert.equal(checkBash(dir, `cd "\${PWD}" && ls`, { projectKind: 'service' }), null)
+    assert.equal(checkBash(dir, `cd "$(pwd)/src" && ls`, { projectKind: 'template' }), null)
+    assert.equal(checkBash(dir, `cd . && ls`, { projectKind: 'template' }), null)
+
+    // Real malicious inline writes and cd escapes MUST STILL be blocked
+    assert.ok(checkBash(dir, `node -e "const fs=require('fs'); fs.writeFileSync('.git/HEAD', 'ref: x')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `node -e "const fs=require('fs'); fs.unlinkSync('.git/HEAD')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `node -e "const { writeFile } = require('fs/promises'); writeFile('.pi/cfg.json', '{}')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "open('../escape.txt', 'w').write('x')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "open('/etc/passwd', 'w').write('x')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "print(open('.git/HEAD', 'w').write('x'))"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "print(open('src/App.tsx', 'w').write('x'))"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "from pathlib import Path; Path('src/App.tsx').write_text('x')"`, { projectKind: 'template' }))
+    assert.ok(checkBash(dir, `python3 -c "import os; os.replace('tmp/a.tsx', 'src/App.tsx')"`, { projectKind: 'template' }))
+    const nodeRewriteHint = checkBash(dir, `node -e "const fs=require('fs'); fs.writeFileSync('src/App.tsx', 'export default () => null')"`, { projectKind: 'template' })
+    assert.ok(nodeRewriteHint && /edit \/ multi_edit/.test(nodeRewriteHint))
+    assert.ok(checkBash(dir, `cd`, { projectKind: 'service' }))
+    assert.ok(checkBash(dir, `cd "$(pwd)/../outside" && ls`, { projectKind: 'service' }))
+    assert.ok(checkBash(dir, `cd "$PWD/../outside" && ls`, { projectKind: 'service' }))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -538,6 +596,94 @@ test('browser_test enforces MAX_BROWSER_TEST_CALLS hard cap per session and reso
     assert.ok(allow.includes(realpathSync(cache)))
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('browser-test window.zhiye offline stub matches web/public/cloud/sdk.js 1:1 and detects bitable/assistant refs', async () => {
+  // 1. ZHIYE_REF_RE detects zhiye.bitable and zhiye.assistant
+  for (const snippet of ['zhiye.bitable.list()', 'window.zhiye.assistant.registerContext(() => ({}))']) {
+    const dir = makeTmp('zhiye-ref-')
+    try {
+      mkdirSync(path.join(dir, 'src'), { recursive: true })
+      writeFileSync(path.join(dir, 'src', 'App.tsx'), `export const run = () => ${snippet}\n`, 'utf8')
+      assert.equal(workspaceReferencesZhiyeRuntime(dir), true, `should detect ${snippet}`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // 2. Verify exact window.zhiye stub API parity with web/public/cloud/sdk.js
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = {}
+    installZhiyeMockStubInPage()
+    const z = globalThis.window.zhiye
+    assert.ok(z && z.__stub === true)
+    assert.equal(z.db, undefined, 'real sdk.js does NOT expose top-level window.zhiye.db')
+    assert.ok(z.cloud && z.cloud.db, 'window.zhiye.cloud.db must exist')
+    assert.equal(z.cloud.storage, z.storage)
+
+    // source.query returns [] (unwrapped data, not { ok, stub, data })
+    const rows = await z.source.query('orders')
+    assert.ok(Array.isArray(rows))
+    assert.deepEqual(rows, [])
+
+    // auth matches sdk.js { login, logout }
+    assert.equal(typeof z.auth.login, 'function')
+    assert.equal(typeof z.auth.logout, 'function')
+    assert.equal(z.auth.getUser, undefined)
+    assert.equal(z.auth.currentUser, undefined)
+    z.auth.login()
+    z.auth.logout()
+
+    // bitable namespace
+    assert.deepEqual(await z.bitable.list(), { records: [], fields: [], total: 0 })
+    assert.deepEqual(await z.bitable.create({ title: '工单1' }), { record: { id: 'stub_rec_1', fields: { title: '工单1' } } })
+    assert.deepEqual(await z.bitable.update('rec_9', { title: '工单2' }), { record: { id: 'rec_9', fields: { title: '工单2' } } })
+
+    // assistant namespace
+    const unsub = z.assistant.registerContext(() => ({ page: 'home' }))
+    assert.equal(typeof unsub, 'function')
+    unsub()
+    z.assistant.open()
+    z.assistant.close()
+
+    // storage uploadFile & list on both zhiye.storage and zhiye.cloud.storage
+    assert.equal(typeof z.storage.uploadFile, 'function')
+    assert.equal(typeof z.cloud.storage.uploadFile, 'function')
+    assert.deepEqual(await z.storage.list(), [])
+    assert.deepEqual(await z.cloud.storage.list(), [])
+    const up = await z.storage.uploadFile('demo.txt', 'hello')
+    assert.equal(up.path, 'demo.txt')
+    assert.match(up.url, /^blob:/)
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+})
+
+test('startViteDevServer closes partially created server if listen() throws', async () => {
+  const dir = makeTmp('zhiye-vite-leak-')
+  try {
+    const viteEntry = path.join(dir, 'node_modules', 'vite', 'dist', 'node', 'index.js')
+    const closedMarker = path.join(dir, 'server-closed.txt')
+    mkdirSync(path.dirname(viteEntry), { recursive: true })
+    writeFileSync(
+      viteEntry,
+      `import { writeFileSync } from 'node:fs'
+       export async function createServer() {
+         return {
+           async listen() { throw new Error('simulated listen failure') },
+           async close() { writeFileSync(${JSON.stringify(closedMarker)}, 'closed') },
+         }
+       }\n`,
+      'utf8',
+    )
+    const srv = await startViteDevServer(dir)
+    assert.equal(srv, null)
+    assert.equal(existsSync(closedMarker), true, 'server.close() must be called when listen() throws')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

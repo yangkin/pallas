@@ -660,7 +660,16 @@ export const api = {
     });
   },
   discardTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/discard`, { method: 'POST' }),
-  retryTask: (id: string) => request<Task>(`/api/tasks/${enc(id)}/retry`, { method: 'POST' }),
+  retryTask: (id: string, idempotencyKey?: string, opts?: { content?: string; assetIds?: string[] }) => {
+    const body: { content?: string; assetIds?: string[] } = {};
+    if (opts?.content?.trim()) body.content = opts.content.trim();
+    if (opts?.assetIds?.length) body.assetIds = opts.assetIds;
+    return request<Task>(`/api/tasks/${enc(id)}/retry`, {
+      method: 'POST',
+      ...(Object.keys(body).length ? { body } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+  },
 
   // 版本与历史
   versions: (appId: string) => request<Version[]>(`/api/apps/${enc(appId)}/versions`),

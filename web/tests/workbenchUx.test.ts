@@ -8,6 +8,8 @@ import {
   withCacheBust,
 } from '../src/workbench/previewHelpers.ts';
 import {
+  buildAskHistory,
+  buildRetryTaskOptions,
   computeConfirmWaitDisplay,
   formatDiffComparisonLabel,
   formatModelBadge,
@@ -17,6 +19,7 @@ import {
   saveModelPreference,
   shouldShowTaskInstruction,
   syncChangesVersionState,
+  validateRunningSendLength,
 } from '../src/lib/workbenchHelpers.ts';
 import { emptyTaskStream, reduceEvent } from '../src/lib/taskStreamReducer.ts';
 
@@ -90,6 +93,50 @@ test('shouldAutoRefreshServicePreview triggers only on building -> running/ready
     shouldAutoRefreshServicePreview(
       { status: 'building', previewStatus: 'building' },
       { status: 'failed', previewStatus: 'failed', previewReady: false },
+    ),
+    false,
+  );
+  // 生产环境仍在 running，但预览实例从 building 变为 failed -> 绝不误判为构建就绪并刷新预览
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'running', previewStatus: 'building' },
+      { status: 'running', previewStatus: 'failed', previewReady: false },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'running', previewStatus: 'building' },
+      { status: 'running', previewStatus: 'failed', previewReady: true },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'running', previewStatus: 'building' },
+      { status: 'running', previewStatus: 'stopped', previewReady: false },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'running', previewStatus: 'building' },
+      { status: 'running', previewStatus: 'running', previewReady: true },
+    ),
+    true,
+  );
+  // 无 previewStatus 时回退判断主服务 status: building -> running
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'building', previewStatus: null },
+      { status: 'running', previewStatus: null },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldAutoRefreshServicePreview(
+      { status: 'building', previewStatus: null },
+      { status: 'failed', previewStatus: null, previewReady: false },
     ),
     false,
   );
@@ -229,4 +276,48 @@ test('task metadata helpers format model badge, instruction visibility, and PAUS
     payload: { id: 'cf_1', kind: 'storage', state: 'accepted' },
   });
   assert.equal(s.confirmReceivedAt, null);
+});
+
+test('buildAskHistory filters out cancelled and failed messages so stopped prompts never merge into next turn', () => {
+  const history = buildAskHistory(
+    [
+      { role: 'user', content: '做一个审批看板', status: 'ok' },
+      { role: 'assistant', content: '已生成审批看板 V1', status: 'ok' },
+      { role: 'user', content: '这条消息被用户中途停止了', status: 'cancelled' },
+      { role: 'system', content: 'Pallas 的回复被用户取消', status: 'ok' },
+      { role: 'user', content: '这条消息发送失败了', status: 'failed' },
+      {
+        role: 'user',
+        content: '帮我加个筛选栏',
+        status: 'ok',
+        assets: [{ id: 'a1', name: '设计稿.png', mime: 'image/png' }],
+      },
+      { role: 'assistant', content: '好的，已经补充了筛选栏', status: 'ok' },
+    ],
+    '做一个审批看板',
+    { maxContentLen: 2000, maxFileContentLen: 40000 },
+  );
+
+  assert.deepEqual(history, [
+    { role: 'assistant', content: '已生成审批看板 V1' },
+    { role: 'user', content: '帮我加个筛选栏\n（附带文件：设计稿.png）' },
+    { role: 'assistant', content: '好的，已经补充了筛选栏' },
+  ]);
+});
+
+test('buildRetryTaskOptions preserves extra instructions and assetIds; running send limit allows 2000 steer and 12000 queue', () => {
+  assert.equal(buildRetryTaskOptions('', []), undefined);
+  assert.equal(buildRetryTaskOptions('   ', undefined), undefined);
+  assert.deepEqual(buildRetryTaskOptions('  把按钮改成蓝色  ', []), { content: '把按钮改成蓝色' });
+  assert.deepEqual(buildRetryTaskOptions('', ['asset_1']), { assetIds: ['asset_1'] });
+  assert.deepEqual(buildRetryTaskOptions('参考新原型图', ['asset_1', 'asset_2']), {
+    content: '参考新原型图',
+    assetIds: ['asset_1', 'asset_2'],
+  });
+
+  assert.equal(validateRunningSendLength('steer', 2000), null);
+  assert.match(validateRunningSendLength('steer', 2001) ?? '', /加入下一轮队列/);
+  assert.equal(validateRunningSendLength('queue', 2001), null);
+  assert.equal(validateRunningSendLength('queue', 12000), null);
+  assert.match(validateRunningSendLength('queue', 12001) ?? '', /12,000/);
 });

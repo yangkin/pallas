@@ -33,6 +33,7 @@
 .message-element{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--st-accent-ink);background:var(--st-accent-soft);border:1px solid var(--st-accent-line);border-radius:6px;padding:3px 7px;margin-bottom:6px;max-width:100%}
 .message-element .icon{width:11px;height:11px}
 .message-failed{display:block;font-size:12px;color:var(--st-danger);margin-top:4px}
+.message-cancelled{display:block;font-size:12px;color:var(--st-muted);margin-top:4px}
 .message-failed-text{color:var(--st-danger)}
 .system-message{font-size:12px}
 .message-files span{display:inline-flex;align-items:center;gap:3px;margin-right:8px}

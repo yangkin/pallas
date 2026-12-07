@@ -801,6 +801,10 @@ body.is-resizing-h iframe,body.is-resizing-v iframe{pointer-events:none!importan
 .cp-restore-confirm > p {
   margin: 0 0 8px;
 }
+.cp-restore-confirm .inline-error {
+  margin: 0 0 8px;
+  background: #fff;
+}
 .cp-restore-confirm-actions {
   display: flex;
   align-items: center;

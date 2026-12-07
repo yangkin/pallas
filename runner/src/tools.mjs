@@ -117,8 +117,8 @@ export function grepFiles(cwd, {
   isRegex = false,
   caseSensitive = false,
   maxMatches = 80,
-  context_lines = 0,
-  contextLines = 0,
+  context_lines,
+  contextLines,
 } = {}) {
   const q = String(query ?? '')
   if (!q.trim()) throw new Error('缺少搜索内容 query')

@@ -1,4 +1,4 @@
-import type { ConfirmRequest, Mode, Task, TaskStatus, Version } from '../api/types';
+import type { ConfirmRequest, Message, Mode, Task, TaskStatus, Version } from '../api/types';
 
 export const DEFAULT_MODES: Mode[] = ['快速', '适中', '深度'];
 
@@ -223,4 +223,61 @@ export function formatDiffComparisonLabel(
   if (base) return `V${target.number} vs V${base.number}`;
   if (target.number > 1) return `V${target.number} vs V${target.number - 1}`;
   return `V${target.number}（初始版本）`;
+}
+
+/** 构造 /api/chat/ask 与 /plan-chat 的上下文历史，严格排除 failed 与 cancelled 消息，防止已停止的输入混入下一轮 */
+export function buildAskHistory(
+  messages: ReadonlyArray<Pick<Message, 'role' | 'content' | 'status' | 'assets'>> | undefined,
+  appPrompt: string,
+  opts?: { maxContentLen?: number; maxFileContentLen?: number; limit?: number },
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const maxContentLen = opts?.maxContentLen ?? 2000;
+  const maxFileContentLen = opts?.maxFileContentLen ?? maxContentLen;
+  const limit = opts?.limit ?? 24;
+  return (messages ?? [])
+    .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === appPrompt.trim()))
+    .filter(
+      (m): m is Pick<Message, 'content' | 'status' | 'assets'> & { role: 'user' | 'assistant' } =>
+        (m.role === 'user' || m.role === 'assistant') &&
+        Boolean(m.content.trim()) &&
+        m.status !== 'failed' &&
+        m.status !== 'cancelled',
+    )
+    .slice(-limit)
+    .map((m) => {
+      const assetTag =
+        m.role === 'user' && m.assets?.length
+          ? `\n（附带文件：${m.assets.map((a) => a.name).join('、')}）`
+          : '';
+      const cap = m.content.includes('[[file:') ? maxFileContentLen : maxContentLen;
+      return { role: m.role, content: (m.content + assetTag).slice(0, cap) };
+    });
+}
+
+/** 构造续跑 PAUSED 任务（POST /api/tasks/:id/retry）的可选补充参数，空值自动省略 */
+export function buildRetryTaskOptions(
+  content?: string | null,
+  assetIds?: readonly string[] | null,
+): { content?: string; assetIds?: string[] } | undefined {
+  const trimmed = (content ?? '').trim();
+  const ids = assetIds?.length ? [...assetIds] : undefined;
+  if (!trimmed && !ids) return undefined;
+  return {
+    ...(trimmed ? { content: trimmed } : {}),
+    ...(ids ? { assetIds: ids } : {}),
+  };
+}
+
+export const MAX_STEER_CHARS = 2000;
+export const MAX_QUEUED_CHARS = 12000;
+
+/** 校验任务运行中发送消息的字数上限：steer 限 2,000 字，queue 与后端 TaskQueueService 对齐支持 12,000 字 */
+export function validateRunningSendLength(mode: 'steer' | 'queue', length: number): string | null {
+  if (mode === 'steer' && length > MAX_STEER_CHARS) {
+    return `直接插话纠偏最多支持 ${MAX_STEER_CHARS} 字，请精简描述或切换为「加入下一轮队列」（支持最多 ${MAX_QUEUED_CHARS.toLocaleString()} 字）。`;
+  }
+  if (mode === 'queue' && length > MAX_QUEUED_CHARS) {
+    return `加入下一轮队列最多支持 ${MAX_QUEUED_CHARS.toLocaleString()} 字（含已选生态上下文），请适当精简后再发送。`;
+  }
+  return null;
 }

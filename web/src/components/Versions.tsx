@@ -313,6 +313,7 @@ export function VersionSheet({
   const [q, setQ] = useState('');
   const [restoringCp, setRestoringCp] = useState<string | null>(null);
   const [confirmCpId, setConfirmCpId] = useState<string | null>(null);
+  const [checkpointErr, setCheckpointErr] = useState('');
   const [expandedCp, setExpandedCp] = useState<string | null>(null);
   const invalidate = useInvalidateApp();
   const qc = useQueryClient();
@@ -331,15 +332,23 @@ export function VersionSheet({
 
   const handleRestoreCheckpoint = async (cpId: string, title: string) => {
     setRestoringCp(cpId);
+    setCheckpointErr('');
     try {
       const r = await api.restoreCheckpoint(appId, cpId);
       setConfirmCpId(null);
+      setCheckpointErr('');
       invalidate(appId);
       void qc.invalidateQueries({ queryKey: ['checkpoints', appId] });
       toast(`已时间旅行回退到「${title}」（保存为 V${r.versionNumber}）。`);
       onClose();
     } catch (err) {
-      toast(errorMessage(err), 'error');
+      if (err instanceof ApiError && err.code === 'DRAFT_PENDING') {
+        setCheckpointErr(`${err.message}（请先在工作台保存或完成可视化编辑，再回退检查点。）`);
+      } else if (err instanceof ApiError && err.code === 'APP_BUSY') {
+        setCheckpointErr(`${err.message}（请等待当前任务完成或先停止任务，再回退检查点。）`);
+      } else {
+        setCheckpointErr(errorMessage(err));
+      }
     } finally {
       setRestoringCp(null);
     }
@@ -365,7 +374,10 @@ export function VersionSheet({
             role="tab"
             aria-selected={sheetTab === 'versions'}
             className={sheetTab === 'versions' ? 'active' : ''}
-            onClick={() => setSheetTab('versions')}
+            onClick={() => {
+              setSheetTab('versions');
+              setCheckpointErr('');
+            }}
           >
             历史版本 ({versions.length})
           </button>
@@ -374,7 +386,10 @@ export function VersionSheet({
             role="tab"
             aria-selected={sheetTab === 'checkpoints'}
             className={sheetTab === 'checkpoints' ? 'active' : ''}
-            onClick={() => setSheetTab('checkpoints')}
+            onClick={() => {
+              setSheetTab('checkpoints');
+              setCheckpointErr('');
+            }}
           >
             检查点 &amp; QA ({checkpoints.length})
           </button>
@@ -460,12 +475,20 @@ export function VersionSheet({
                         <p>
                           确认回退到「{cp.title}」？将恢复代码{cp.hasSchema ? '与数据库 Schema ' : ''}并生成新版本（线上版本不会自动变更）。
                         </p>
+                        {checkpointErr ? (
+                          <p className="inline-error" role="alert">
+                            {checkpointErr}
+                          </p>
+                        ) : null}
                         <div className="cp-restore-confirm-actions">
                           <button
                             type="button"
                             className="task-pill ghost"
                             disabled={restoringCp === cp.id}
-                            onClick={() => setConfirmCpId(null)}
+                            onClick={() => {
+                              setConfirmCpId(null);
+                              setCheckpointErr('');
+                            }}
                           >
                             取消
                           </button>
@@ -486,7 +509,10 @@ export function VersionSheet({
                       type="button"
                       className="text-button"
                       disabled={restoringCp !== null}
-                      onClick={() => setConfirmCpId(confirming ? null : cp.id)}
+                      onClick={() => {
+                        setConfirmCpId(confirming ? null : cp.id);
+                        setCheckpointErr('');
+                      }}
                     >
                       <Icon name="history" />
                       <span>{restoringCp === cp.id ? '回退中…' : '回退'}</span>

@@ -21,7 +21,7 @@ const POPUP_CONTAINERS = [
   '[data-floating-ui-portal]',
 ]
 
-const ZHIYE_REF_RE = /\bwindow\.zhiye\b|\bzhiye\.(?:cloud|ai|fn|auth|storage|feishu|source|db|user)\b/
+const ZHIYE_REF_RE = /\bwindow\.zhiye\b|\b(?:window\.)?zhiye\.(?:cloud|ai|fn|storage|source|auth|user|feishu|bitable|assistant)\b/
 
 /** 探测工作区源码是否引用了 window.zhiye 云服务 / AI / 云函数接口。 */
 export function workspaceReferencesZhiyeRuntime(cwd) {
@@ -54,8 +54,8 @@ export function workspaceReferencesZhiyeRuntime(cwd) {
   return false
 }
 
-/** 仅当 window.zhiye 未定义时在页面注入轻量离线内存模拟桩（db / ai / fn / auth / storage / feishu）。 */
-function installZhiyeMockStubInPage() {
+/** 仅当 window.zhiye 未定义时在页面注入轻量离线内存模拟桩（cloud.db / ai / fn / auth / storage / feishu / bitable / assistant / source）。 */
+export function installZhiyeMockStubInPage() {
   if (typeof window.zhiye !== 'undefined') return
   const calls = []
   const tables = Object.create(null)
@@ -178,13 +178,24 @@ function installZhiyeMockStubInPage() {
   const storage = {
     async upload(p, blob) {
       record(`storage.upload:${p}`)
-      const url = typeof blob === 'object' && blob ? URL.createObjectURL(blob) : `blob:stub/${encodeURIComponent(String(p || 'file'))}`
+      const url = typeof Blob !== 'undefined' && blob instanceof Blob
+        ? URL.createObjectURL(blob)
+        : `blob:stub/${encodeURIComponent(String(p || 'file'))}`
       storageMap.set(String(p), url)
       return { path: String(p), url }
+    },
+    async uploadFile(file, p) {
+      if (typeof file === 'string') return storage.upload(file, p)
+      const name = p || (file && typeof file === 'object' && file.name) || 'file'
+      return storage.upload(name, file)
     },
     async download(p) {
       record(`storage.download:${p}`)
       return storageMap.get(String(p)) || `blob:stub/${encodeURIComponent(String(p || 'file'))}`
+    },
+    async list() {
+      record('storage.list')
+      return []
     },
     async remove(p) {
       record(`storage.remove:${p}`)
@@ -206,26 +217,53 @@ function installZhiyeMockStubInPage() {
     },
   }
   const auth = {
-    async getUser() { record('auth.getUser'); return stubUser },
-    async currentUser() { record('auth.currentUser'); return stubUser },
+    login() { record('auth.login') },
+    logout() { record('auth.logout') },
   }
   const feishu = {
     async sendCard() { record('feishu.sendCard'); return { ok: true, stub: true } },
   }
+  const bitable = {
+    async list() {
+      record('bitable.list')
+      return { records: [], fields: [], total: 0 }
+    },
+    async create(a, b) {
+      record('bitable.create')
+      const fields = b !== undefined
+        ? (b || {})
+        : (a && typeof a === 'object' && a.connectorId !== undefined && a.fields && typeof a.fields === 'object' ? a.fields : (a || {}))
+      return { record: { id: 'stub_rec_1', fields } }
+    },
+    async update(a, b, c) {
+      record('bitable.update')
+      if (c !== undefined) return { record: { id: b, fields: c || {} } }
+      if (a && typeof a === 'object' && b === undefined) {
+        return { record: { id: a.recordId || 'stub_rec_1', fields: a.fields || {} } }
+      }
+      return { record: { id: a, fields: b || {} } }
+    },
+  }
+  const assistant = {
+    registerContext() { record('assistant.registerContext'); return () => {} },
+    open() { record('assistant.open') },
+    close() { record('assistant.close') },
+  }
   const source = {
-    async query(key) { record(`source.query:${key}`); return { ok: true, stub: true, data: [] } },
+    async query(key) { record(`source.query:${key}`); return [] },
   }
   window.__zhiyeStubInstalled = true
   window.__zhiyeStubCalls = calls
   window.zhiye = {
     user: stubUser,
-    db,
     storage,
-    cloud: { db, storage },
+    cloud: { appId: 'stub-app', db, storage },
     ai,
     fn,
     auth,
     feishu,
+    bitable,
+    assistant,
     source,
     __stub: true,
   }
@@ -385,12 +423,12 @@ export async function runBrowserTest(cwd, params = {}, { projectKind = 'template
       }
     }
   } catch (e) {
+    if (srv) await srv.close().catch(() => {})
     return { ok: false, text: `无法启动本地测试服务：${e.message}`, stepsResults: [], consoleErrors: [], failedRequests: [], zhiyeStubUsed: false }
   }
 
   const dev = DEVICES[params.device] || DEVICES.desktop
-  const { chromium } = await import('playwright-core')
-  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-btest-'))
+  let userDataDir = null
   let browser = null
   const consoleErrors = []
   const failedRequests = []
@@ -399,6 +437,8 @@ export async function runBrowserTest(cwd, params = {}, { projectKind = 'template
   let zhiyeStubUsed = false
 
   try {
+    const { chromium } = await import('playwright-core')
+    userDataDir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-btest-'))
     browser = await chromium.launch({
       executablePath: chromePath,
       headless: true,
@@ -617,7 +657,7 @@ export async function runBrowserTest(cwd, params = {}, { projectKind = 'template
   } finally {
     if (browser) await browser.close().catch(() => {})
     if (srv) await srv.close().catch(() => {})
-    try { rmSync(userDataDir, { recursive: true, force: true }) } catch {}
+    if (userDataDir) { try { rmSync(userDataDir, { recursive: true, force: true }) } catch {} }
   }
 }
 

@@ -32,12 +32,13 @@ export function resolveViteFsAllow(cwd) {
 export async function startViteDevServer(cwd) {
   const viteEntry = path.join(cwd, 'node_modules', 'vite', 'dist', 'node', 'index.js')
   if (!existsSync(viteEntry)) return null
+  let server = null
   try {
     // 将 Vite 依赖预打包缓存写到工作区可写的 .zhiye/vite-cache，避免只读符号链接 node_modules/.vite 报 EACCES 退回慢速全量构建
     const cacheDir = path.join(cwd, '.zhiye', 'vite-cache')
     mkdirSync(cacheDir, { recursive: true })
     const { createServer } = await import(pathToFileURL(viteEntry).href)
-    const server = await createServer({
+    server = await createServer({
       root: cwd,
       mode: 'development',
       cacheDir,
@@ -57,6 +58,7 @@ export async function startViteDevServer(cwd) {
     if (!addr || typeof addr !== 'object') { await server.close().catch(() => {}); return null }
     return { port: addr.port, origin: `http://127.0.0.1:${addr.port}`, close: () => server.close().catch(() => {}) }
   } catch {
+    await server?.close().catch(() => {})
     return null
   }
 }
@@ -190,11 +192,12 @@ export async function takeScreenshot(cwd, { projectKind = 'template', route = ''
     }
   }
   const dev = DEVICES[device] || DEVICES.desktop
-  const { chromium } = await import('playwright-core')
-  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-shot-'))
-  let browser
+  let userDataDir = null
+  let browser = null
   const errors = []
   try {
+    const { chromium } = await import('playwright-core')
+    userDataDir = mkdtempSync(path.join(os.tmpdir(), 'zhiye-shot-'))
     browser = await chromium.launch({
       executablePath: chromePath, headless: true, timeout: 30000,
       args: ['--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
@@ -294,7 +297,7 @@ export async function takeScreenshot(cwd, { projectKind = 'template', route = ''
     return { ok: false, text: `截图失败：${String(e.message).split('\n')[0]}` }
   } finally {
     if (browser) await browser.close().catch(() => {})
-    await srv.close().catch(() => {})
-    try { rmSync(userDataDir, { recursive: true, force: true }) } catch {}
+    if (srv) await srv.close().catch(() => {})
+    if (userDataDir) { try { rmSync(userDataDir, { recursive: true, force: true }) } catch {} }
   }
 }

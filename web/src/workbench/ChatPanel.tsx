@@ -11,7 +11,15 @@ import { copyText, fmtDate, fmtTime, shortDay } from '../lib/format';
 import { toast, useChat } from '../lib/store';
 import { mergeUniqueAssets, removeSentAssets } from '../lib/uploadWaiter';
 import { buildSkillNameMap, resolveSkillBadges } from '../lib/skillBadges';
-import { formatModelBadge, shortModelLabel, type ModelBadgeInfo } from '../lib/workbenchHelpers';
+import {
+  MAX_STEER_CHARS,
+  buildAskHistory,
+  buildRetryTaskOptions,
+  formatModelBadge,
+  shortModelLabel,
+  validateRunningSendLength,
+  type ModelBadgeInfo,
+} from '../lib/workbenchHelpers';
 import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
 import { ComposerAttachmentList, ComposerDropOverlay, PasteNoticeBanner, useComposerAssets } from '../components/ComposerAssets';
@@ -178,10 +186,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     planCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   const elementContext = ctx && ctx.appId === app.id ? ctx : null;
+  const queuedQueryEnabled =
+    app.phase === 'ready' || app.phase === 'stopped' || app.phase === 'failed' || Boolean(runningTaskId);
   const queuedQuery = useQuery({
     queryKey: ['queued', app.id],
     queryFn: () => api.listQueued(app.id),
-    enabled: !!runningTaskId,
+    enabled: queuedQueryEnabled,
   });
   const cloudQuery = useQuery({
     queryKey: ['cloud', app.id],
@@ -208,11 +218,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     if (app.phase !== 'plan') setPlanUpdatedTick(0);
   }, [app.phase]);
 
-  // 任务切换或结束时同步待发送队列（避免上一条刚出队变成新任务时仍显示旧缓存）
+  // 任务切换或结束时同步待发送队列（成功出队时会变空，失败/停止保留的待发送项会继续展示并可撤回）
   useEffect(() => {
-    if (runningTaskId) void qc.invalidateQueries({ queryKey: ['queued', app.id] });
+    if (queuedQueryEnabled) void qc.invalidateQueries({ queryKey: ['queued', app.id] });
     else qc.setQueryData(['queued', app.id], []);
-  }, [app.id, runningTaskId, qc]);
+  }, [app.id, runningTaskId, queuedQueryEnabled, qc]);
 
   useEffect(() => {
     if (!focusTick) return;
@@ -640,15 +650,20 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           toast(sentAssetIds.length ? '已附带新素材重新开始生成。' : '已重新开始生成。');
           return;
         }
-        if (stream.taskId && stream.task?.resumable) {
+        const isPausedStoppedTask =
+          stream.task?.status === 'PAUSED' || stream.task?.error?.code === 'PAUSED';
+        if (stream.taskId && (stream.task?.resumable || (isPausedStoppedTask && stream.task?.retryable))) {
           const rm = RESUME_TASK_RE.exec(content);
           const extra = rm ? (rm[5] ?? '').trim() : content;
-          const next = await api.resumeTask(
-            stream.taskId,
-            extra || undefined,
-            sentAssetIds.length ? sentAssetIds : undefined,
-            content,
-          );
+          const retryOpts = buildRetryTaskOptions(extra, sentAssetIds);
+          const next = stream.task?.resumable
+            ? await api.resumeTask(
+                stream.taskId,
+                extra || undefined,
+                sentAssetIds.length ? sentAssetIds : undefined,
+                content,
+              )
+            : await api.retryTask(stream.taskId, undefined, retryOpts);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
           void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
@@ -685,8 +700,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       }
       const sentEcosystems = [...ecosystems];
       const fullContent = appendEcosystemContext(content, sentEcosystems);
-      if (effectiveRunningMode === 'steer' && fullContent.length > 2000) {
-        setError('直接插话纠偏最多支持 2000 字，请精简描述或切换为「加入下一轮队列」。');
+      const lengthErr = validateRunningSendLength(effectiveRunningMode, fullContent.length);
+      if (lengthErr) {
+        setError(lengthErr);
         return;
       }
       setSending(true);
@@ -750,16 +766,20 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setSending(true);
         setError('');
         try {
+          const retryOpts = buildRetryTaskOptions(extra, sentAssetIds);
           const next = resumableCheckpointTask.resumable
             ? await api.resumeTask(resumableCheckpointTask.id, extra || undefined, sentAssetIds.length ? sentAssetIds : undefined, content)
-            : await api.retryTask(resumableCheckpointTask.id);
+            : await api.retryTask(resumableCheckpointTask.id, undefined, retryOpts);
           setDraft('');
-          if (sentAssets.length) useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+          if (sentAssets.length) {
+            useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+            void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
+          }
           setDiscardWarn(null);
           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
           void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           onTaskStarted(next);
-          toast(extra ? '已带着你的补充继续刚才的任务。' : '好的，继续完成刚才暂停的任务。');
+          toast(sentAssetIds.length ? '已附带参考文件继续刚才的任务。' : extra ? '已带着你的补充继续刚才的任务。' : '好的，继续完成刚才暂停的任务。');
         } catch (err) {
           setError(errorMessage(err));
         } finally {
@@ -813,17 +833,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         createdAt: new Date(stamp).toISOString(),
         planUpdating: false,
       });
-      const history = (messages ?? [])
-        .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed' && m.status !== 'cancelled')
-        .slice(-24)
-        .map((m) => {
-          const assetTag =
-            m.role === 'user' && m.assets?.length
-              ? `\n（附带文件：${m.assets.map((a) => a.name).join('、')}）`
-              : '';
-          return { role: m.role, content: (m.content + assetTag).slice(0, 4000) };
-        });
+      const history = buildAskHistory(messages, app.prompt, { maxContentLen: 4000 });
       const ctrl = new AbortController();
       askAbortRef.current = ctrl;
       try {
@@ -934,17 +944,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       });
       // 带上本应用已有的对话，追问、澄清与方案确认才有完整上下文：最近 24 条交服务端合并归一化为 12 轮
       // 首条用户消息是应用最初需求（界面上已单独展示），不再重复喂给模型
-      const history = (messages ?? [])
-        .filter((m, i) => !(i === 0 && m.role === 'user' && m.content.trim() === app.prompt.trim()))
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'failed')
-        .slice(-24)
-        .map((m) => {
-          const assetTag =
-            m.role === 'user' && m.assets?.length
-              ? `\n（附带文件：${m.assets.map((a) => a.name).join('、')}）`
-              : '';
-          return { role: m.role, content: (m.content + assetTag).slice(0, m.content.includes('[[file:') ? 40000 : 2000) };
-        });
+      const history = buildAskHistory(messages, app.prompt, { maxContentLen: 2000, maxFileContentLen: 40000 });
       let handoffReq: { summary?: string; instruction: string } | null = null;
       let startedTask: Task | null = null;
       const ctrl = new AbortController();
@@ -1630,12 +1630,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           running={!!runningTaskId || (!!stream.taskId && !!stream.status && !isTerminal(stream.status))}
           phaseLabel={stream.phaseLabel}
         />
-        {runningTaskId && queued.length ? (
-          <section className={`queued-card${queueOpen ? ' open' : ''}`} aria-label="待发送消息">
+        {queued.length > 0 ? (
+          <section className={`queued-card${queueOpen ? ' open' : ''}${!runningTaskId ? ' is-idle' : ''}`} aria-label="待发送消息">
             <button type="button" className="queued-head" aria-expanded={queueOpen} onClick={() => setQueueOpen((open) => !open)}>
               <Icon name="history" />
-              <span>待发送消息 {queued.length}</span>
-              <small>当前任务完成后自动执行</small>
+              <span>{runningTaskId ? `待发送消息 ${queued.length}` : `待发送队列 ${queued.length}`}</span>
+              <small>
+                {runningTaskId
+                  ? '当前任务完成后自动执行'
+                  : '上轮未完成，暂未自动触发；下次任务成功后会自动执行，可点击撤回'}
+              </small>
               <Icon name="down" className="queued-caret" />
             </button>
             {queueOpen ? (
@@ -1652,12 +1656,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     <button
                       type="button"
                       className="queued-remove"
-                      aria-label="删除待发送消息"
-                      title="从队列删除"
+                      aria-label="撤回待发送消息"
+                      title="撤回"
                       disabled={removingQueued !== null}
                       onClick={() => void removeQueued(item.id)}
                     >
                       <Icon name={removingQueued === item.id ? 'refresh' : 'close'} className={removingQueued === item.id ? 'spinning' : ''} />
+                      {!runningTaskId ? <span>撤回</span> : null}
                     </button>
                   </li>
                 ))}
@@ -1701,16 +1706,30 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     disabled={sending}
                     onClick={async () => {
                       const targetTask = resumableCheckpointTask;
-                      const extraNote = discardWarn.rawContent;
+                      const extraNote = discardWarn.rawContent.trim();
+                      const sentAssets = [...useChat.getState().assets];
+                      const sentAssetIds = sentAssets.map((a) => a.id);
                       setDiscardWarn(null);
                       setSending(true);
                       try {
+                        const retryOpts = buildRetryTaskOptions(extraNote, sentAssetIds);
                         const next = targetTask.resumable
-                          ? await api.resumeTask(targetTask.id, extraNote || undefined, undefined, extraNote || undefined)
-                          : await api.retryTask(targetTask.id);
+                          ? await api.resumeTask(
+                              targetTask.id,
+                              extraNote || undefined,
+                              sentAssetIds.length ? sentAssetIds : undefined,
+                              extraNote || undefined,
+                            )
+                          : await api.retryTask(targetTask.id, undefined, retryOpts);
                         setDraft('');
+                        if (sentAssets.length) {
+                          useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+                          void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
+                        }
+                        void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+                        void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
                         onTaskStarted(next);
-                        toast('已带着你的补充继续暂停的任务。');
+                        toast(sentAssetIds.length ? '已附带参考文件继续暂停的任务。' : extraNote ? '已带着你的补充继续暂停的任务。' : '好的，继续完成刚才暂停的任务。');
                       } catch (err) {
                         setError(errorMessage(err));
                       } finally {
@@ -1758,7 +1777,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   disabled={!canSteerNow}
                   className={effectiveRunningMode === 'steer' ? 'active' : ''}
                   title={canSteerNow ? 'AI 在当前轮次立即吸收你的纠偏意见' : '仅在 AI 编写阶段支持直接插话，当前阶段将加入下一轮队列'}
-                  onClick={() => setRunningSendMode('steer')}
+                  onClick={() => {
+                    setRunningSendMode('steer');
+                    if (error) setError('');
+                  }}
                 >
                   直接插话纠偏
                 </button>
@@ -1768,7 +1790,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   aria-checked={effectiveRunningMode === 'queue'}
                   className={effectiveRunningMode === 'queue' ? 'active' : ''}
                   title="当前任务完成后自动按顺序执行"
-                  onClick={() => setRunningSendMode('queue')}
+                  onClick={() => {
+                    setRunningSendMode('queue');
+                    if (error) setError('');
+                  }}
                 >
                   加入下一轮队列
                 </button>
@@ -1978,7 +2003,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 )}
               </div>
               <div className="composer-actions">
-                {draft.length > 2000 ? (
+                {runningTaskId && !activePendingConfirm && effectiveRunningMode === 'steer' && draft.length > 1600 ? (
+                  <span className={`composer-char-count${draft.length > MAX_STEER_CHARS ? ' is-near' : ''}`}>
+                    {draft.length.toLocaleString()} / {MAX_STEER_CHARS.toLocaleString()}
+                  </span>
+                ) : draft.length > 2000 ? (
                   <span className={`composer-char-count${draft.length > MAX_PROMPT_CHARS - 800 ? ' is-near' : ''}`}>
                     {draft.length.toLocaleString()} / {MAX_PROMPT_CHARS.toLocaleString()}
                   </span>
@@ -2285,18 +2314,20 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                     disabled={sending}
                     onClick={async () => {
                       if (!stream.taskId) return;
+                      const extra = draft.trim();
                       const sentAssets = [...useChat.getState().assets];
                       const sentIds = sentAssets.map((a) => a.id);
                       setSending(true);
                       try {
+                        const retryOpts = buildRetryTaskOptions(extra, sentIds);
                         const next = task?.resumable
-                          ? await api.resumeTask(stream.taskId, draft.trim() || undefined, sentIds.length ? sentIds : undefined)
-                          : await api.retryTask(stream.taskId);
+                          ? await api.resumeTask(stream.taskId, extra || undefined, sentIds.length ? sentIds : undefined)
+                          : await api.retryTask(stream.taskId, undefined, retryOpts);
                         onTaskStarted(next);
-                        if (draft.trim()) setDraft('');
+                        if (extra) setDraft('');
                         void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
                         if (sentIds.length) {
-                          useChat.getState().setAssets([]);
+                          useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
                           void qc.invalidateQueries({ queryKey: qk.app(app.id) });
                           void qc.invalidateQueries({ queryKey: ['app-files', app.id] });
                         }
@@ -2477,6 +2508,7 @@ function UserBubble({
   elementContext,
   createdAt,
   failed,
+  cancelled,
   steer,
   files,
   canEdit,
@@ -2489,6 +2521,7 @@ function UserBubble({
   elementContext?: ElementContext | null;
   createdAt: string;
   failed?: boolean;
+  cancelled?: boolean;
   steer?: boolean;
   files?: ReactNode;
   canEdit: boolean;
@@ -2530,6 +2563,7 @@ function UserBubble({
           {parsed.text}
           {files}
           {failed ? <small className="message-failed">未完成</small> : null}
+          {!failed && cancelled ? <small className="message-cancelled">已停止</small> : null}
         </div>
         <div className="msg-actions">
           <time dateTime={createdAt}>{msgTime(createdAt)}</time>
@@ -2649,6 +2683,7 @@ function MessageItem({
           elementContext={m.elementContext}
           createdAt={m.createdAt}
           failed={m.status === 'failed'}
+          cancelled={m.status === 'cancelled'}
           steer={m.steer}
           canEdit={canEdit}
           currentVersionId={currentVersionId}

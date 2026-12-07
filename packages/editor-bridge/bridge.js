@@ -208,7 +208,10 @@
         return res
       }, function (err) {
         try {
-          if (isWatchedRequestUrl(url)) {
+          var isAborted =
+            (err && (err.name === 'AbortError' || err.code === 20)) ||
+            Boolean((init && init.signal && init.signal.aborted) || (input && input.signal && input.signal.aborted))
+          if (!isAborted && isWatchedRequestUrl(url)) {
             var cleanUrl = sanitizeUrl(url)
             reportRuntimeError('api', method + ' ' + cleanUrl.slice(0, 120) + ' 请求失败：' + (err && err.message ? err.message : '网络异常'), {
               url: cleanUrl,
@@ -226,20 +229,33 @@
   if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
     var origXhrOpen = window.XMLHttpRequest.prototype.open
     var origXhrSend = window.XMLHttpRequest.prototype.send
+    var origXhrAbort = window.XMLHttpRequest.prototype.abort
     window.XMLHttpRequest.prototype.open = function (method, url) {
       try {
         this.__zhiyeMethod = String(method || 'GET').toUpperCase()
         this.__zhiyeUrl = String(url || '')
+        this.__zhiyeAborted = false
       } catch (e) { /* ignore */ }
       return origXhrOpen.apply(this, arguments)
+    }
+    if (typeof origXhrAbort === 'function') {
+      window.XMLHttpRequest.prototype.abort = function () {
+        try { this.__zhiyeAborted = true } catch (e) { /* ignore */ }
+        return origXhrAbort.apply(this, arguments)
+      }
     }
     window.XMLHttpRequest.prototype.send = function () {
       var xhr = this
       try {
+        xhr.__zhiyeAborted = false
         if (!xhr.__zhiyeWatched && typeof xhr.addEventListener === 'function') {
           xhr.__zhiyeWatched = true
+          xhr.addEventListener('abort', function () {
+            xhr.__zhiyeAborted = true
+          })
           xhr.addEventListener('loadend', function () {
             try {
+              if (xhr.__zhiyeAborted) return
               var u = xhr.__zhiyeUrl || xhr.responseURL || ''
               if (!isWatchedRequestUrl(u)) return
               var m = xhr.__zhiyeMethod || 'GET'

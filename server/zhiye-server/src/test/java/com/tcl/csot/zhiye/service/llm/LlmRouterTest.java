@@ -125,4 +125,28 @@ class LlmRouterTest {
         assertTrue(router.forAccount("u8", "sz:qwen2.5-vl-72b").multimodal());
         assertTrue(router.forAccount("u8", "sz:custom-vision").multimodal());
     }
+
+    @Test
+    void visionForPrefersExplicitMultimodalAndExcludesFailedModels() {
+        models("u9", """
+                [{"providerId":"sz","modelId":"mystery-text","preferred":true},
+                 {"providerId":"sz","modelId":"qwen-vl","multimodal":true,"preferred":false}]
+                """);
+        // 显式声明 multimodal:true 优先于无元数据但 preferred:true 的默认兜底模型
+        LlmRoute first = router.visionFor("u9");
+        assertNotNull(first);
+        assertEquals("routed-sz:qwen-vl", first.model());
+
+        // 排除 routed providerModelName（或 raw modelId / providerId:modelId）时跳过已失败模型
+        LlmRoute byRouted = router.visionFor("u9", java.util.Set.of("routed-sz:qwen-vl"));
+        assertNotNull(byRouted);
+        assertEquals("routed-sz:mystery-text", byRouted.model());
+
+        LlmRoute byRef = router.visionFor("u9", java.util.Set.of("sz:qwen-vl", "mystery-text"));
+        assertNull(byRef);
+
+        // 仅有一个无元数据纯文本模型且被排除时返回 null，绝不回退到自身
+        models("u10", "[{\"providerId\":\"sz\",\"modelId\":\"opaque-text\",\"preferred\":true}]");
+        assertNull(router.visionFor("u10", java.util.Set.of("routed-sz:opaque-text")));
+    }
 }

@@ -138,6 +138,12 @@ function mountBridge(opts: {
       this.readyState = 4;
       for (const fn of this.listeners.get('loadend') ?? []) fn();
     }
+    abort() {
+      this.status = 0;
+      this.readyState = 4;
+      for (const fn of this.listeners.get('abort') ?? []) fn();
+      for (const fn of this.listeners.get('loadend') ?? []) fn();
+    }
   }
 
   const parentWin = {
@@ -363,4 +369,65 @@ test('editor-bridge blocks contentEditable on double-click in chat mode and allo
     stopImmediatePropagation: () => {},
   });
   assert.equal(env.locEl.contentEditable, 'true', 'visual mode should allow inline contentEditable');
+});
+
+test('editor-bridge ignores aborted fetch rejections and xhr.abort() while still reporting genuine network failures', async () => {
+  const env = mountBridge({
+    pathname: '/orders',
+    hash: '',
+    fetchImpl: async (input) => {
+      const u = String(input);
+      if (u === '/api/abort-name') {
+        const err = new Error('The user aborted a request.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      if (u === '/api/abort-code') {
+        throw Object.assign(new Error('Aborted'), { code: 20 });
+      }
+      if (u === '/api/abort-signal') {
+        throw 'route-changed';
+      }
+      throw new TypeError('Failed to fetch');
+    },
+  });
+
+  const wrappedFetch = env.window.fetch as (u: string, init?: { method?: string; signal?: { aborted: boolean } }) => Promise<unknown>;
+
+  await assert.rejects(() => wrappedFetch('/api/abort-name', { method: 'GET' }), /aborted/i);
+  await assert.rejects(() => wrappedFetch('/api/abort-code', { method: 'POST' }), /Aborted/);
+  await assert.rejects(() => wrappedFetch('/api/abort-signal', { method: 'GET', signal: { aborted: true } }));
+
+  assert.equal(
+    env.posted.filter((m) => m.type === 'runtime-error').length,
+    0,
+    'aborted fetch requests must NOT emit runtime-error',
+  );
+
+  // Genuine network error on watched URL IS still reported
+  await assert.rejects(() => wrappedFetch('/api/network-down', { method: 'GET' }), /Failed to fetch/);
+  const fetchNetErrs = env.posted.filter((m) => m.type === 'runtime-error' && m.url === '/api/network-down');
+  assert.equal(fetchNetErrs.length, 1);
+  assert.equal(fetchNetErrs[0].status, 0);
+
+  // Aborted XHR must NOT emit runtime-error
+  const xhr = new env.MockXHR();
+  xhr.open('GET', '/api/search?q=abc');
+  xhr.send();
+  xhr.abort();
+
+  assert.equal(
+    env.posted.filter((m) => m.type === 'runtime-error' && String(m.url ?? '').includes('/api/search')).length,
+    0,
+    'xhr.abort() must NOT emit runtime-error',
+  );
+
+  // Reusing the same XHR via open() resets __zhiyeAborted so a real status=0 network failure IS reported
+  xhr.open('POST', '/cloud/db/items');
+  xhr.send();
+  xhr.finish(0);
+
+  const xhrNetErrs = env.posted.filter((m) => m.type === 'runtime-error' && m.url === '/cloud/db/items');
+  assert.equal(xhrNetErrs.length, 1, 'reused XHR after open() should report genuine status=0 network failure');
+  assert.equal(xhrNetErrs[0].status, 0);
 });

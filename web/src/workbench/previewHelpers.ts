@@ -80,13 +80,24 @@ export function shouldAutoRefreshServicePreview(
   next: { status?: string | null; previewStatus?: string | null; previewReady?: boolean } | null | undefined,
 ): boolean {
   if (!prev || !next) return false;
-  const wasBuilding = (prev.status ?? '').toLowerCase() === 'building' || (prev.previewStatus ?? '').toLowerCase() === 'building';
-  const nowBuilding = (next.status ?? '').toLowerCase() === 'building' || (next.previewStatus ?? '').toLowerCase() === 'building';
-  const nowRunning =
-    (next.status ?? '').toLowerCase() === 'running' ||
-    (next.previewStatus ?? '').toLowerCase() === 'running' ||
-    next.previewReady === true;
-  return wasBuilding && !nowBuilding && nowRunning;
+  const prevPreview = (prev.previewStatus ?? '').toLowerCase();
+  const nextPreview = (next.previewStatus ?? '').toLowerCase();
+  const prevStatus = (prev.status ?? '').toLowerCase();
+  const nextStatus = (next.status ?? '').toLowerCase();
+
+  // 当预览实例本身在 building 时，仅以预览状态 / previewReady 为准，绝不被生产环境的 status='running' 误判为构建成功
+  if (prevPreview === 'building') {
+    if (nextPreview === 'building' || nextPreview === 'failed') return false;
+    return nextPreview === 'running' || next.previewReady === true;
+  }
+
+  // 仅当 prev.previewStatus 缺失或未处于 building 时，回退判断主服务 status 的 building -> running 切换
+  if (prevStatus === 'building') {
+    if (nextStatus === 'building' || nextPreview === 'building' || nextPreview === 'failed') return false;
+    return nextStatus === 'running' || nextPreview === 'running' || next.previewReady === true;
+  }
+
+  return false;
 }
 
 export interface MixedPreviewStateInput {

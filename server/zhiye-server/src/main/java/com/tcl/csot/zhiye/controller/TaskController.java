@@ -249,22 +249,35 @@ public class TaskController {
         return false;
     }
 
-    private static boolean containsZhiyeSdkToken(String text) {
+    static boolean containsZhiyeSdkToken(String text) {
         if (text == null || text.isEmpty()) return false;
         return text.contains("zhiye.ai") || text.contains("zhiye.db") || text.contains("zhiye.fn")
                 || text.contains("zhiye.storage") || text.contains("zhiye.source")
-                || text.contains("zhiye.feishu") || text.contains("zhiye.bitable");
+                || text.contains("zhiye.feishu") || text.contains("zhiye.bitable")
+                || text.contains("zhiye.cloud") || text.contains("zhiye.auth")
+                || text.contains("zhiye.assistant");
     }
 
-    private static String injectScriptIntoHtml(String html, String script) {
+    private static final java.util.regex.Pattern BODY_OPEN_RE = java.util.regex.Pattern.compile("(?i)<body(?:\\s[^>]*)?>");
+    private static final java.util.regex.Pattern SCRIPT_OPEN_RE = java.util.regex.Pattern.compile("(?i)<script(?:\\s|>|/)");
+
+    static String injectScriptIntoHtml(String html, String script) {
         String lower = html.toLowerCase(Locale.ROOT);
         int headClose = lower.indexOf("</head>");
         if (headClose >= 0) {
             return html.substring(0, headClose) + script + html.substring(headClose);
         }
-        int bodyClose = lower.indexOf("</body>");
-        if (bodyClose >= 0) {
-            return html.substring(0, bodyClose) + script + html.substring(bodyClose);
+        var scriptMatcher = SCRIPT_OPEN_RE.matcher(html);
+        int firstScript = scriptMatcher.find() ? scriptMatcher.start() : -1;
+        var bodyMatcher = BODY_OPEN_RE.matcher(html);
+        if (bodyMatcher.find()) {
+            if (firstScript >= 0 && firstScript < bodyMatcher.start()) {
+                return html.substring(0, firstScript) + script + html.substring(firstScript);
+            }
+            return html.substring(0, bodyMatcher.end()) + script + html.substring(bodyMatcher.end());
+        }
+        if (firstScript >= 0) {
+            return html.substring(0, firstScript) + script + html.substring(firstScript);
         }
         return script + html;
     }
@@ -460,8 +473,23 @@ public class TaskController {
     }
 
     @PostMapping("/{id}/retry")
-    public Map<String, Object> retry(@PathVariable String id, @RequestHeader(value = "Idempotency-Key", required = false) String key) {
-        return views.task(tasks.retry(principal.workspaceId(), id, key));
+    public Map<String, Object> retry(@PathVariable String id,
+                                     @RequestHeader(value = "Idempotency-Key", required = false) String key,
+                                     @RequestBody(required = false) JsonNode body) {
+        String extraContent = body == null ? ""
+                : body.path("content").asText(body.path("text").asText(body.path("note").asText(""))).trim();
+        if (extraContent.length() > 12000) throw ApiException.validation("补充内容最多 12000 字");
+        List<String> assetIds = null;
+        if (body != null && body.path("assetIds").isArray()) {
+            List<String> parsed = new ArrayList<>();
+            for (JsonNode n : body.path("assetIds")) {
+                if (n != null && n.isTextual() && !n.asText("").isBlank()) {
+                    parsed.add(n.asText().trim());
+                }
+            }
+            if (!parsed.isEmpty()) assetIds = parsed;
+        }
+        return views.task(tasks.retry(principal.workspaceId(), id, key, extraContent.isEmpty() ? null : extraContent, assetIds));
     }
 
     /** SSE：先补发 after / Last-Event-ID 之后的事件，再推送新事件；发出 finished 后关闭 */
