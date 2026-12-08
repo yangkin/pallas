@@ -292,10 +292,15 @@ export type SteerDeliveryStatus =
 
 /** 引用片段（提及「开始做」等词而非发出祈使指令时须先剥离） */
 const QUOTED_MENTION_RE = /(?:「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|'[^']*'|`[^`]*`)/g;
+const TEST_DIRECTIVE_PREFIX_RE = /^\[(?:slowstream|doc|big|vue|confirm|turnlimit)\]\s*/i;
+
+/** 尚未发生的前置条件/未来时间/待审批触发（与后端 AskService.UNFULFILLED_CONDITION 保持一致） */
+export const UNFULFILLED_CONDITION_RE =
+  /(?:(?:签完字?|签好字?|签字|签批|盖章|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|评审(?:通过|完|完成)?|复核(?:通过|完|完成)?|核对(?:完|完成|好)?|确认(?:完|完成|好)?|通过|同意|批准|批复|批下来|回复|反馈|拍板|定稿|定案|定下来|定好|确定|敲定|搞定|落实|对齐|沟通(?:完|好)?|讨论(?:完|好)?|聊完|看完|读完|检查(?:完|好)?|验收(?:通过|完)?|测试(?:通过|完)?|修改(?:完|好)?|调整(?:完|好)?|整理(?:完|好)?|梳理(?:完|好)?|收集(?:完|齐)?|补充(?:完|齐)?|补齐|收齐|凑齐|备齐|发齐|传齐|发完|传完|给完|交完|提交(?:完)?|上传(?:完)?|拿到|收到|获取|到位|就绪|就位|准备好|备好|开完会|散会|结束|完成|完事|办完|做完|写完|改完|跑通|打通|开通|接入|生效|回来|到岗|上班|下发|发布|上线|[\u4e00-\u9fff]完(?:成|毕|事|字|会|料|表|稿)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))[，,、\s]*(?:我(?:们)?|咱们|大家|团队|你|您|这边|这里|它)?[，,\s]*(?:就|便|也|再|才|还)?(?:可以|能|能够|会|将|要|继续|准备|打算)?(?:正式|直接|立刻|马上|立即|一起|按[^\n。！!，,]{0,10})?(?:开始|动手|开工|开干|启动(?=[，,。！!？?\s]|$|开发|生成|构建|创建|搭建|项目|任务)|建应用|创建应用|生成(?=[，,。！!？?\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板)|开发|搭建|构建|写代码|执行(?=[，,。！!？?\s]|$|吧|啦|了|计划|方案|构建|生成|开发)|通知你|告诉你|再说|再定|再聊|再看|发你|给你|做(?=[，,。！!？?\s]|$|吧|啦|了|起来|这个|它|应用|系统|页面|台账|看板|一?[个份套张]))|(?<!已经)(?<!已)(?:签完字?|签字|签批|盖章|审批通过|审核通过|评审通过|批准|批复|批下来|拍板|定稿|定下来|敲定|确认完|核对完|讨论完|聊完|开完会|改完|整理完|补齐|收齐|凑齐|备齐|发完|传完|拿到|收到|到位|开通)[，,\s]*(?:我们|咱们|大家|你|您|我|这边)?(?:就|便)(?:可以|能|能够|会|直接|立刻|马上)?(?:开始|动手|开工|开干|启动(?=[，,。！!？?\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|生成(?=[，,。！!？?\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|批复|到位|回来|开完会|齐|完)[，,\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|开始|动手|开工|做|开发|生成|写|建|搭建|构建)|(?:还没|尚未|还未)(?:签字|签完|签批|盖章|审批|审核|通过|批准|批复|确认|拍板|定稿|评审|对齐|准备好|备齐|收齐|补齐|凑齐|拿到|收到|到位|决定|想好|敲定)|(?:还在|正在)(?:等|走)(?:负责人|领导|老板|主管|部门|法务|安全)?(?:审批|审核|签字|签批|评审|确认|流程|盖章)|(?:明天|后天|大后天|下周[一二三四五六日天]?|下个?月|月底|年底|今晚|明早|明天[上下]午|过[两几]天|下个?阶段|稍后|晚点|晚些(?:时候)?|届时|到时候|到时|预计|预期|有望|大概|大约|可能|也许|或许|打算|(?<!这个)(?<!当前)(?<!以上)(?<!这份)(?<!上述)(?<!该)(?<!按)(?<!执行)计划(?:在|于|等|下|明|后|稍|晚))[^\n。！!]{0,16}(?:再|才|就|可以|能|会|要)?(?:正式|直接)?(?:开始|动手|开工|开干|启动(?=[，,。！!？?\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|生成(?=[，,。！!？?\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|(?:应该|似乎|好像|大概)(?:可以|能)?(?:开始|动手|开工|生成|开发|创建|搭建|构建)[^\n。！!]{0,6}吧|准备(?!(?:好了?|完毕|完成|齐全|齐了?))(?:开始|动手|开工|做成|做一个?|写一个?|建一个?|生成|开发|创建|搭建|构建))/;
 
 /** 暂缓构建/分步给料表达（与后端 AskService.DEFER_BUILD_REQUEST 保持一致） */
 export const DEFER_BUILD_REQUEST_RE =
-  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿)[^\n。！!]{0,14}(?:后|之后|以后|再|才|可以|我们|开始|动手|做|开发|生成|写)|(?:还缺|还差|缺少|少了|缺了?|差了?)[^\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容)|(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿)[^\n。！!]{0,14}(?:后|之后|以后|再|才|可以|我们|开始|动手|做|开发|生成|写)|(?:还缺|还差|缺少|少了|缺了?|差了?)[^\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容|规则|权限)|(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
 
 /** 后置转折/缺料前提（如「我觉得可以开始做，但还缺两份材料」）：整轮否决开工授权 */
 const TRAILING_CAVEAT_RE =
@@ -313,35 +318,36 @@ export const ADVISORY_QUESTION_RE =
 const TEMPORAL_PRECONDITION_RE =
   /(?:开始|动手|生成|开发|创建|搭建|构建)(?:做|写)?(?:之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 
-/** 疑问/确认请求标记 */
+/** 疑问/确认请求标记（含不带问号的追问字段/说明请求） */
 const QUESTION_OR_CONFIRM_RE =
-  /(?:[？?]$|吗(?=[，,。！!？?\s]|$)|么(?=[，,。！!？?\s]|$)|呢(?=[，,。！!？?\s]|$)|能不能|可不可以|能否|是否|要不要|能把|先列|列出|让我确认|给我看看|怎么|怎样|如何|为什么|为啥|为何|从哪|从何|会不会|有什么风险|有哪些风险|有什么代价|各有什么代价|有什么好处|有哪些好处|有什么影响|有哪些影响|优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|什么意思|有哪些)/;
+  /(?:[？?]$|吗(?=[，,。！!？?\s]|$)|么(?=[，,。！!？?\s]|$)|呢(?=[，,。！!？?\s]|$)|能不能|可不可以|能否|是否|要不要|是不是|有没有|能把|先列|列出|让我确认|给我看看|追问(?:一下)?|问(?:一下|个问题)|请问|先了解|了解一下|先确认|确认一下|先说明|说明一下|解释一下|介绍一下|梳理一下|核对一下|盘点一下|对比一下|比较一下|怎么|怎样|如何|为什么|为啥|为何|从哪|从何|会不会|有什么风险|有哪些风险|有什么代价|各有什么代价|有什么好处|有哪些好处|有什么影响|有哪些影响|优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|什么意思|有哪些|哪些字段|什么字段)/;
 
-/** 假设/条件/延后表达 */
+/** 假设/条件/延后表达（避免误伤「如果状态异常就标红」这类业务规则描述，条件连词须关联构建/开工动作） */
 const HYPOTHETICAL_CONDITIONAL_RE =
-  /(?:如果|假如|要是|万一|一旦|倘若|假设|等会儿|等一会|等会|待会儿|待一会|待会|稍后|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿|齐|完)[^\n。！!]{0,10}(?:后|之后|以后|再|才)|确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再)/;
+  /(?:(?:如果|假如|要是|万一|一旦|倘若|假设|只要|只有|除非|若|若是|当[^\n。！!]{1,18}(?:时|的时候|后|之后|以后))[^\n。！!]{0,28}(?:开始|动手|开工|开干|启动(?=[，,。！!？?\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|生成(?=[，,。！!？?\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板)|做(?=[，,。！!？?\s]|$|吧|啦|了|起来|这个|它|应用|系统|页面|台账|看板))|等会儿|等一会|等会|待会儿|待一会|待会|稍后|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等|待)[^\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|齐|完)[^\n。！!]{0,12}(?:后|之后|以后|再|才|就|开始|动手|开工)|确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再|签完再|审完再)/;
 
 /** 讨论「开始/生成」本身的元问题 */
 const META_BUILD_DISCUSSION_RE =
   /(?:(?:关于|讨论|聊聊|说说|问一下|请问|解释一下|什么时候|何时)[^\n。！!]{0,12}(?:开始|生成|开发|创建|搭建|构建)|(?:说完|发完|输入|回复)[^\n。！!]{0,10}(?:就会|才会|就能|才能)(?:开始|建|做|生成|创建|开发|搭建|构建)|(?:开始|动手|生成|开发|创建|搭建|构建)(?:做|写)?的(?:时候|步骤|流程|条件|前提|风险|顺序|方式|方法))/;
 
 const SENTENCE_SPLIT_RE = /(?<=[。！!；;？?\n])/;
+const CLAUSE_SPLIT_RE = /[，,；;。！!？?\n]+/;
 
 /** waiting_materials 状态下的严格放行并开工授权（拒绝「好的」「按你的」等宽松短语） */
 const WAITING_RELEASE_START_RE =
-  /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:(?:材料|资料|素材|文档|需求|内容|信息)(?:都|已|已经)?(?:齐了|发完了|发齐了|给完了|给齐了|传完了|传齐了|补齐了|准备好了)[^\n。！!]{0,12}(?:开始|生成|动手|开发|做吧|建吧|执行)|(?:不用等了|不必等了|不用再等了|别等了|不用等我了|别等我了)[^\n。！!]{0,12}(?:开始|生成|动手|开发|做吧|执行)|(?:现在|可以|直接|立刻|马上|正式)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始吧|开始|动手做|动手写|动手吧|生成吧|生成|执行)|(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|动手做|动手写|动手吧|立即执行|立刻生成)(?:吧|啦|了)?(?=[，,。！!\s]|$))/;
+  /(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?<!能否)(?<!是否)(?<!应该)(?<!就会)(?<!才会)(?<!将会)(?<!就能)(?<!就可以)(?:(?:材料|资料|素材|文档|需求|内容|信息|表格|数据|规则|附件)(?:都|全部|已|已经)?(?:齐了|齐全了?|发完了?|发齐了?|给完了?|给齐了?|传完了?|传齐了?|补齐了?|准备好了?|整理好了?|到位了?)[^\n。！!]{0,18}(?:开始|生成|动手|开发|创建|搭建|构建|开工|开干|做吧|建吧|执行)|(?:已经|已)(?:签字|签完字?|签批|盖章|审批|审核|评审|批准|批复|确认|拍板|定稿|通过|对齐|沟通好|谈妥|准备好|备齐|补齐|收齐|发完|传完)[^\n。！!]{0,20}(?:开始|生成|动手|开发|创建|搭建|构建|开工|开干|执行|做吧|建吧)|(?:不用等了|不必等了|不用再等了|别等了|不用等我了|别等我了|无需再等|无需等待|不再等|不用等[^\n。！!，,]{1,8}了)[^\n。！!]{0,16}(?:开始|生成|动手|开发|创建|搭建|构建|开工|做吧|执行)|按(?:照)?(?:当前|这个|以上|这份|上述|该|你的|默认|确认的|既定)(?:的)?(?:方案|计划|需求|原型|页面|设计|模板|版本|思路)?(?:[，,、\s]*(?:直接|立刻|马上|立即|正式|现在))?(?:开始(?:做|生成|开发|创建|搭建|构建|执行)?|生成|开发|创建|搭建|构建|动手|开工|开干|执行)|(?:现在|可以|直接|立刻|马上|立即|正式)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|开始吧|开始|动手做|动手写|动手吧|生成吧|生成|创建|搭建|开发|构建|开工|开干|执行)|(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|动手做|动手写|动手吧|开工|开干|立即执行|立刻生成|直接生成|直接创建)(?:吧|啦|了)?(?=[，,。！!\s]|$))/;
 
-/** 非 waiting 状态下的直接祈使建应用表达（不含咨询问句） */
+/** 非 waiting 状态下的直接祈使建应用分句表达（保留首轮直达体验，排除「我们目前用 Excel 做台账」「去年建过系统」等普通背景陈述） */
 const DIRECT_IMPERATIVE_BUILD_RE =
-  /(?<![别不勿没非无再才后会能])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?<!应该)(?<!能否)(?<!是否)(?<!就会)(?<!才会)(?<!将会)(?:(?:请|帮我|给我|我要|我想|直接)?(?:做|写|建|生成|开发|创建|搭建|构建)(?:一?[个份套张款页])?[^\n。！!？?]{0,28}(?:应用|系统|网站|网页|页面|台账|看板|小工具|工具|计数器|计算器|表单|工作台|仪表盘|平台|门户|官网|落地页|活动页|原型|脚本|skill|技能包|文档站|知识库|管理系统|小程序|单页|html)|(?:照着|按照|根据)[^\n。！!？?]{0,16}(?:做|写|建|生成|复刻|还原)(?:一个|个))/i;
+  /^(?:(?:基于|按(?:照)?|根据)[^\n，,。！!？?]{1,18}[，,\s]*)?(?:(?:请|请你|麻烦|帮我|帮忙|给我|替我|我要|我想|我们想|我们要|需要你|直接|立刻|马上|立即|现在|正式|用[^\n，,。！!？?]{1,14}(?:帮我|给我|请|直接|立刻|马上))\s*){0,3}(?:(?:做|写|建|生成|开发|创建|搭建|构建)(?!过)(?:一?[个份套张款页])?[^\n。！!？?]{0,30}(?:应用|系统|网站|网页|页面|台账|看板|小工具|工具|计数器|计算器|表单|工作台|仪表盘|平台|门户|官网|落地页|活动页|原型|脚本|skill|技能包|文档站|知识库|管理系统|小程序|单页|html|demo|界面|大屏|清单|助手)|(?:照着|按照|根据)[^\n。！!？?]{0,16}(?:做|写|建|生成|复刻|还原)(?!过)(?:一?个|一?份|一?套|出来))/i;
 
 /** 明确构建动作动词（排除否定/延迟/疑问修饰词及「开始做之前」等时间前置词） */
 export const EXPLICIT_BUILD_ACTION_RE =
-  /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始做|直接生成|直接做|动手做|动手写|立刻生成|立即执行|材料齐了[^\n。！!]{0,12}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
+  /(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始做|直接生成|直接创建|直接做|直接开发|直接搭建|直接构建|动手做|动手写|立刻生成|立刻创建|立即执行|立即创建|材料齐了[^\n。！!]{0,12}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 
 /** 明确立即开工指令（与后端 AskService.START_REQUEST 及 ChatPage.START_REQUEST 对齐） */
 export const START_REQUEST_RE =
-  /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\n。！!]{0,12}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
+  /(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|现在开始|开始吧|动手做|动手写|动手吧|开工|开干|直接做|直接生成|直接创建|直接开发|直接搭建|直接构建|立刻生成|立刻创建|立即执行|立即创建|马上生成|马上开始|马上创建|生成吧|写吧|(?:就)?按(?:照)?(?:你的|默认|这个|当前|以上|这份|上述|该)(?:默认)?(?:方案|计划)?(?:直接|立刻|马上|立即|正式)?(?:开始|做|生成|开发|创建|搭建|构建|动手|开工|执行)|材料齐了[^\n。！!]{0,16}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 
 /** 计划阶段显式执行/生成指令（不依赖上一条助手提问） */
 const EXPLICIT_PLAN_EXECUTE_RE =
@@ -418,15 +424,30 @@ function splitSentences(text: string): string[] {
     .filter(Boolean);
 }
 
+function normalizeTurnText(text: string): string {
+  return stripEco(text).replace(TEST_DIRECTIVE_PREFIX_RE, '').trim();
+}
+
+function sentenceMatchesDirectImperative(sentence: string): boolean {
+  if (!sentence.trim()) return false;
+  return sentence
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .some((c) => Boolean(c) && DIRECT_IMPERATIVE_BUILD_RE.test(c));
+}
+
 function sentenceHasBuildBlocker(sentence: string): boolean {
   if (!sentence.trim()) return false;
   return (
+    UNFULFILLED_CONDITION_RE.test(sentence) ||
     TEMPORAL_PRECONDITION_RE.test(sentence) ||
     QUESTION_OR_CONFIRM_RE.test(sentence) ||
     HYPOTHETICAL_CONDITIONAL_RE.test(sentence) ||
     META_BUILD_DISCUSSION_RE.test(sentence) ||
     TRAILING_CAVEAT_RE.test(sentence) ||
-    HESITATION_OR_OPTION_QUESTION_RE.test(sentence)
+    HESITATION_OR_OPTION_QUESTION_RE.test(sentence) ||
+    ADVISORY_QUESTION_RE.test(sentence) ||
+    READ_ONLY_ANALYSIS_QUERY_RE.test(sentence)
   );
 }
 
@@ -434,6 +455,7 @@ function hasWholeTurnBuildVeto(unquoted: string): boolean {
   if (!unquoted.trim()) return true;
   if (
     DEFER_BUILD_REQUEST_RE.test(unquoted) ||
+    UNFULFILLED_CONDITION_RE.test(unquoted) ||
     TRAILING_CAVEAT_RE.test(unquoted) ||
     HESITATION_OR_OPTION_QUESTION_RE.test(unquoted)
   ) {
@@ -465,14 +487,19 @@ export function stripAllBuildMarkers(text: string): string {
 }
 
 export function isDeferredBuildRequest(text: string): boolean {
-  const clean = stripEco(text);
+  const clean = normalizeTurnText(text);
   const unquoted = stripQuotedMentions(clean);
-  return Boolean(unquoted) && (DEFER_BUILD_REQUEST_RE.test(unquoted) || TRAILING_CAVEAT_RE.test(unquoted));
+  return (
+    Boolean(unquoted) &&
+    (DEFER_BUILD_REQUEST_RE.test(unquoted) ||
+      UNFULFILLED_CONDITION_RE.test(unquoted) ||
+      TRAILING_CAVEAT_RE.test(unquoted))
+  );
 }
 
 /** 犹豫未决或询问选项含义（如「我还没想好」「两个选项分别是什么意思」） */
 export function isHesitationOrOptionQuestion(text: string): boolean {
-  const clean = stripEco(text);
+  const clean = normalizeTurnText(text);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
   return Boolean(unquoted) && HESITATION_OR_OPTION_QUESTION_RE.test(unquoted);
@@ -480,59 +507,43 @@ export function isHesitationOrOptionQuestion(text: string): boolean {
 
 /** 非决策简短肯定词（如「没问题」「收到」等） */
 export function isShortNonChoiceReply(text: string): boolean {
-  const clean = stripEco(text);
+  const clean = normalizeTurnText(text);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
   return Boolean(unquoted) && SHORT_NON_CHOICE_AFFIRMATIVE_RE.test(unquoted);
 }
 
-/** 独立构建授权门禁（与后端 AskService.hasExplicitBuildAuthorization 严格一致） */
+const FIELD_SHORT_OK_RE =
+  /^(?:(?:这些|这几个|上述|以上)?(?:字段|列|表头|规则|结构))(?:都)?(?:没问题|可以|好的|行|OK|ok)[。！!~～]*$/;
+
+/** 独立构建授权门禁（白名单 fail-closed，与后端 AskService.hasExplicitBuildAuthorization 严格一致） */
 export function hasExplicitBuildAuthorization(raw: string, waitingForMaterials: boolean): boolean {
-  const clean = stripEco(raw);
+  const clean = normalizeTurnText(raw);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
   if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
+  if (SHORT_NON_CHOICE_AFFIRMATIVE_RE.test(unquoted) || FIELD_SHORT_OK_RE.test(unquoted)) return false;
   if (waitingForMaterials) {
     return matchesAuthorizedSentence(unquoted, (s) => WAITING_RELEASE_START_RE.test(s), true);
   }
   return matchesAuthorizedSentence(
     unquoted,
-    (s) => WAITING_RELEASE_START_RE.test(s) || START_REQUEST_RE.test(s) || DIRECT_IMPERATIVE_BUILD_RE.test(s),
+    (s) => WAITING_RELEASE_START_RE.test(s) || START_REQUEST_RE.test(s) || sentenceMatchesDirectImperative(s),
     false,
   );
 }
 
-/** 判断本轮会话是否允许模型 [[build...]] 标记生效（即使模型违规吐出也据此拦截） */
+/** 创造页会话构建授权校验（白名单 fail-closed）：仅依据当前用户回合的明确授权，绝不因模型正文、默认放行或普通背景陈述/字段追问/未发生条件而开工 */
 export function canEmitBuildDirective(
   raw: string,
   wasWaitingForMaterials: boolean,
-  lastAssistantMessage?: string | null,
+  _lastAssistantMessage?: string | null,
 ): boolean {
-  const clean = stripEco(raw);
-  if (!clean) return false;
-  const unquoted = stripQuotedMentions(clean);
-  if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
-  if (wasWaitingForMaterials) {
-    return hasExplicitBuildAuthorization(raw, true);
-  }
-  const sentences = splitSentences(unquoted);
-  if (!sentences.length) return false;
-  for (const s of sentences) {
-    if (ADVISORY_QUESTION_RE.test(s) || READ_ONLY_ANALYSIS_QUERY_RE.test(s)) {
-      return false;
-    }
-  }
-  if (SHORT_NON_CHOICE_AFFIRMATIVE_RE.test(unquoted)) {
-    return assistantExplicitlyAskedToExecutePlan(lastAssistantMessage);
-  }
-  if (unquoted !== clean && !hasExplicitBuildAuthorization(raw, false) && START_REQUEST_RE.test(clean)) {
-    return false;
-  }
-  return true;
+  return hasExplicitBuildAuthorization(raw, wasWaitingForMaterials);
 }
 
 export function isAdvisoryQuestion(text: string): boolean {
-  const clean = stripEco(text);
+  const clean = normalizeTurnText(text);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
   if (!unquoted) return false;
@@ -551,7 +562,7 @@ export function isAdvisoryQuestion(text: string): boolean {
 }
 
 export function shouldForceStartBuild(text: string): boolean {
-  const clean = stripEco(text);
+  const clean = normalizeTurnText(text);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
   if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
@@ -571,10 +582,13 @@ export function nextBuildWaitState(
   if (cur === 'waiting_materials') {
     return hasExplicitBuildAuthorization(userText, true) ? 'ready_to_build' : 'waiting_materials';
   }
+  if (cur === 'ready_to_build') {
+    return hasExplicitBuildAuthorization(userText, false) ? 'ready_to_build' : 'idle';
+  }
   return cur;
 }
 
-/** 是否应阻止本轮自动触发建应用（服务端拒绝、本轮暂缓、咨询/前置条件问句，或 waiting_materials 未收到严格放行开工指令） */
+/** 是否应阻止本轮自动触发建应用（服务端拒绝、本轮暂缓/未发生条件/背景陈述/字段追问，或未收到当前回合明确开工授权） */
 export function shouldBlockAutoBuild(input: {
   text: string;
   buildWaitState?: ConversationBuildWaitState | null;
@@ -584,10 +598,7 @@ export function shouldBlockAutoBuild(input: {
   if (input.serverBuildAuthorized === false) return true;
   if (isDeferredBuildRequest(input.text) || isHesitationOrOptionQuestion(input.text)) return true;
   const wasWaiting = input.buildWaitState === 'waiting_materials';
-  if (wasWaiting) {
-    return !hasExplicitBuildAuthorization(input.text, true);
-  }
-  return !canEmitBuildDirective(input.text, false, input.lastAssistantMessage);
+  return !hasExplicitBuildAuthorization(input.text, wasWaiting);
 }
 
 /** 计划阶段上下文感知执行授权：整轮否决暂缓/缺料转折/犹豫提问；简短肯定词（「没问题」「好的」「可以」等）必须结合上一条助手是否明确询问执行完整计划 */
@@ -1068,6 +1079,10 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
 const ASSISTANT_AWAITING_CONFIRM_RE =
   /(?:等你确认|等待确认|等待你确认|请先?确认|确认后再|确认之后再|等你回复|等你补充|等待补充|待你确认|还有待确认|先确认一下|是否需要|请回复确认|确认后(?:我再|再|即可|我们再)(?:开始|生成|创建|动手)|材料齐[全备]?后|补齐后再)/;
 
+/** 仅当助手明确声明“先等确认/补齐后再构建”或发出提问卡时，才压制已授权回合的 [[build:...]]（避免正文中描述「是否需要维保」等业务字段误拦） */
+const ASSISTANT_WAITING_BEFORE_BUILD_RE =
+  /(?:等你确认|等待确认|等待你确认|确认后再|确认之后再|等你回复|等你补充|等待补充|待你确认|请回复确认|确认后(?:我再|再|即可|我们再)(?:开始|生成|创建|动手)|材料齐[全备]?后|补齐后再|签字(?:通过)?后再|审批(?:通过)?后再)/;
+
 const STARTED_CLAIM_RE =
   /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
@@ -1077,6 +1092,14 @@ export function isAssistantAwaitingConfirmation(content?: string | null): boolea
   if (!text) return false;
   if (text.includes('[[questions]]')) return true;
   return ASSISTANT_AWAITING_CONFIRM_RE.test(text);
+}
+
+/** 判断助手消息是否明确声明“等待确认/补齐/签字后再开始”（用于已授权回合避免误拦含「是否需要」等业务词的 [[build]]） */
+export function isAssistantWaitingBeforeBuild(content?: string | null): boolean {
+  const text = (content ?? '').trim();
+  if (!text) return false;
+  if (text.includes('[[questions]]')) return true;
+  return ASSISTANT_WAITING_BEFORE_BUILD_RE.test(text);
 }
 
 /** 严苛判定助手是否漏掉了 [[build]] 却声称已经开工；只要包含「等你确认 / 请确认后再继续」或用户未明确授权，一律返回 false */
@@ -1164,21 +1187,94 @@ export function shouldShowMissedStartRetry(input: {
   return isMissedStartClaim(input.messages, input.index, waitState);
 }
 
-/** 计算自进入等待补充材料阶段以来用户已发送的轮次（1=刚宣布暂缓等待材料；>1=已收到后续补充材料） */
-export function countMaterialTurns(messages: ReadonlyArray<{ role: string; content: string }>): number {
-  let deferUserIdx = -1;
+const APPROVAL_WAIT_REASON_RE =
+  /(?:签完字?|签好字?|签字|签批|盖章|审批|审核|评审|批准|批复|批下来|拍板|定稿)/;
+
+const HESITATION_WAIT_REASON_RE =
+  /(?:没想好|还没决定|拿不定主意|再想想|先想想|再考虑|先考虑)/;
+
+const PURE_MISSING_WITHOUT_CONTENT_RE =
+  /(?:还缺|还差|缺少|少了|缺了?|差了?|还没[发传给收齐备]|未[发传给收齐备]|稍后(?:再)?(?:发|传|给|补|提供|上传)|后面(?:再)?(?:发|传|给|补|提供|上传)|回头(?:再)?(?:发|传|给|补|提供|上传))/;
+
+const SUPPLEMENT_SIGNAL_RE =
+  /(?:(?:再|先|我|这里|另外|顺便)?(?:补充|补上|补发|补录|补一?[个条份项张列]|加上|新增|添加|增加|附上)|(?:这是|以下是|下面(?:是|附上)|附件(?:是|为|里))|(?:字段|列|表头|角色|权限|状态|枚举|流程|规则|示例数据|样表|指标|接口|部门|车间|人员)(?:包括|包含|有|为|如下|是|分为|清单|定义|流转)[:：]?|(?:管理员|操作员|维修员|普通员工|班组长|主管|审核人|负责人)(?:可以|可|能|只能|仅能?|负责|查看|编辑|删除|新增|审批))/;
+
+/** 判断一条用户后续消息是否「确实提供了补充材料」（附件、结构化表格/列表、字段/规则/角色说明）；纯提问、犹豫、简短肯定、纯等待/缺料声明一律返回 false */
+export function isSupplementaryMaterialTurn(msg: {
+  role: string;
+  content: string;
+  assets?: ReadonlyArray<{ id?: string; name?: string }>;
+}): boolean {
+  if (!msg || msg.role !== 'user') return false;
+  if (msg.assets && msg.assets.length > 0) return true;
+  const clean = normalizeTurnText(msg.content);
+  if (!clean) return false;
+  const unquoted = stripQuotedMentions(clean);
+  if (!unquoted) return false;
+  if (isShortNonChoiceReply(clean) || FIELD_SHORT_OK_RE.test(unquoted) || isHesitationOrOptionQuestion(clean)) {
+    return false;
+  }
+
+  const lines = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const structuredLines = lines.filter(
+    (l) =>
+      !/[？?]$/.test(l) &&
+      (/\|.+\|/.test(l) ||
+        /^[-*•]\s+\S/.test(l) ||
+        /^\d+[.、)]\s+\S/.test(l) ||
+        /[,，\t].+[,，\t]/.test(l) ||
+        /^[^：:？?]{1,16}[：:]\s*\S/.test(l)),
+  );
+  if (structuredLines.length >= 2) return true;
+
+  const isQuestionSentence = (s: string) =>
+    QUESTION_OR_CONFIRM_RE.test(s) ||
+    ADVISORY_QUESTION_RE.test(s) ||
+    READ_ONLY_ANALYSIS_QUERY_RE.test(s) ||
+    HESITATION_OR_OPTION_QUESTION_RE.test(s) ||
+    META_BUILD_DISCUSSION_RE.test(s);
+  const sentences = splitSentences(unquoted);
+  if (sentences.length > 0 && sentences.every(isQuestionSentence)) return false;
+
+  return sentences.some((s) => {
+    if (isQuestionSentence(s)) return false;
+    const hasInlineList =
+      /[^、，,]{1,14}、[^、，,]{1,14}、[^、，,]{1,14}/.test(s) || /[^：:？?]{1,16}[：:]\s*\S{2,}/.test(s);
+    if (hasInlineList) return true;
+    if (SUPPLEMENT_SIGNAL_RE.test(s) && !PURE_MISSING_WITHOUT_CONTENT_RE.test(s)) return true;
+    if (isDeferredBuildRequest(s) || PURE_MISSING_WITHOUT_CONTENT_RE.test(s)) return false;
+    return s.length >= 16;
+  });
+}
+
+/** 计算自进入等待阶段以来「确实收到补充材料」的有效轮次（1=仍在等待，尚未收到实质补充材料；>1=确实收到附件/表格/字段/规则等补充材料；纯提问不递增） */
+export function countMaterialTurns(
+  messages: ReadonlyArray<{ role: string; content: string; assets?: ReadonlyArray<{ id?: string; name?: string }> }>,
+): number {
+  let anchorIdx = -1;
   for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === 'user' && isDeferredBuildRequest(messages[i].content)) {
-      deferUserIdx = i;
-      break;
+    const m = messages[i];
+    if (m.role !== 'user' || !m.content.trim()) continue;
+    if (isDeferredBuildRequest(m.content)) {
+      if (anchorIdx < 0) {
+        anchorIdx = i;
+      } else if (APPROVAL_WAIT_REASON_RE.test(normalizeTurnText(m.content)) && !isSupplementaryMaterialTurn(m)) {
+        // 后续若明确进入纯等待签字/审批状态且未附带新材料，重置锚点以优先反映等待审核
+        anchorIdx = i;
+      }
     }
   }
-  let count = 0;
-  const start = deferUserIdx >= 0 ? deferUserIdx : 0;
+  const hasAnyUser = messages.some((m) => m.role === 'user' && (m.content.trim() || (m.assets && m.assets.length > 0)));
+  if (!hasAnyUser) return 0;
+  let supplementaryCount = 0;
+  const start = anchorIdx >= 0 ? anchorIdx + 1 : 1;
   for (let i = start; i < messages.length; i++) {
-    if (messages[i].role === 'user' && messages[i].content.trim()) count++;
+    if (isSupplementaryMaterialTurn(messages[i])) supplementaryCount++;
   }
-  return count;
+  return 1 + supplementaryCount;
 }
 
 export type ComposerStatusTone = 'wait' | 'info' | 'busy' | 'ready' | 'warn';
@@ -1212,7 +1308,7 @@ export type ComposerStatusInput =
       asking?: boolean;
     };
 
-/** 计算输入框旁实时系统状态胶囊（严格反映真实后端/运行时状态，不臆测未发生动作） */
+/** 计算输入框旁实时系统状态胶囊（严格反映真实后端/运行时状态：只提问继续显示等待，确实收到材料才显示「已收到补充材料」） */
 export function resolveComposerStatusBadge(input: ComposerStatusInput): ComposerStatusBadge | null {
   if (input.surface === 'chat') {
     if (input.building || input.waitState === 'building') {
@@ -1220,11 +1316,26 @@ export function resolveComposerStatusBadge(input: ComposerStatusInput): Composer
     }
     if (input.hasApp) return null;
     if (input.waitState === 'waiting_materials') {
+      const reason = (input.waitReason ?? '').trim();
       if ((input.materialTurns ?? 0) > 1) {
         return {
           tone: 'wait',
           label: '已收到补充材料',
-          detail: '材料齐备后说「材料齐了，开始做」或点右侧按钮开始',
+          detail: '材料齐备或条件满足后说「按当前方案开始做」或点右侧按钮开始',
+        };
+      }
+      if (reason && APPROVAL_WAIT_REASON_RE.test(reason)) {
+        return {
+          tone: 'wait',
+          label: '等待审核',
+          detail: '签字或审批通过后说「已经签字通过，按当前方案开始做」或点右侧按钮开始',
+        };
+      }
+      if (reason && HESITATION_WAIT_REASON_RE.test(reason)) {
+        return {
+          tone: 'info',
+          label: '等待确认',
+          detail: '确定方案后说「按当前方案开始做」或点右侧按钮开始',
         };
       }
       return {

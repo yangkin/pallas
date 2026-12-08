@@ -2,6 +2,17 @@
 
 日期：2026-12-08（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V79`；并含真实 `deepseek-flash` 接口与合成设备表桌面端全流程实测）。
 
+## 2026-12-08 创造页开工授权与输入区状态收口回归
+
+| 项目 | 命令 / 范围 | 结果 |
+| --- | --- | --- |
+| 前端单测与构建 | `cd web && npm test && npm run build`（含 `groupDAutonomy` Scenario 12/13 与 `deferBuildGuard`） | **102 / 102 通过**（0 失败；产出 `assets/index-DHmDUAup.js` 与 `dist/cloud/assistant.js` `183K`） |
+| 服务端会话与开工授权回归 | `GroupDAutonomyTest` (10) + `DataSourceTest` (5) + `PlanAndResumeAttachmentsTest` (7) + `ConversationStopTest` (4) + `ConversationBuildDirectiveTest` (4) + `ConversationDocTest` (3) + `AskDeferralUnitTest` (3) + `AskIntentTest` (2) + `EcosystemChatToolsTest` (2) + `AppTokenUsageLifecycleTest` (1) | **41 / 41 通过**（0 失败；重打包 `zhiye-server.jar` `61M`） |
+| 真实 DeepSeek 接口对照（`127.0.0.1:8080`） | 修复前 vs 修复后 | 修复前 `负责人签完字以后我们就可以开始做` 与 `我们产线目前用 Excel 记录设备点检，每天三班倒。` 返回 `buildAuthorized=true`；修复后 5 类未授权输入（含 `签完字以后我们就可以开始做`、无问号字段追问 `请问设备编号字段怎么填`、`没问题`）均返回 `buildAuthorized=false`、`POST /build`（含 `auto` 与省略 `triggerSource`）一律 `409 BUILD_NOT_AUTHORIZED`，建应用 **0** 次 |
+| 桌面浏览器实测（Chromium 1440×900） | `conv_8qviamgnywdkfmq9`（同一会话 5 轮）+ `conv_z0ct0scsot06jl27`（首轮直达） | - **场景 A**：Turn 1 `…负责人签完字以后我们就可以开始做`（`等待审核`，0 创建）→ Turn 2 纯提问 `设备编号和状态字段要不要设为必填？`（保持 `等待审核`，0 创建）→ Turn 3 补充字段与枚举（切为 `已收到补充材料`，0 创建）→ Turn 4 `签完字以后我们就可以开始做`（切回 `等待审核`，0 创建）→ Turn 5 `已经签字通过，按当前方案开始做`（恰好 `1` 次 `POST /build` `200`，创建 `app_qwerjdj5gmx02min` 并生成 `V1` 就绪）<br>- **场景 B**：首轮 `直接创建一个纯静态单页设备巡检计数器…` 无需额外确认，恰好 `1` 次 `POST /build` `200`，直达 `app_4r6bju507fgo6ym5` 并生成 `V1` 就绪；全程无 HTTP 4xx/5xx |
+
+---
+
 ## 2026-12-08 桌面试用验收 5 项加固结果（第 1～5 项）
 
 | 项目 | 命令 / 范围 | 结果 |

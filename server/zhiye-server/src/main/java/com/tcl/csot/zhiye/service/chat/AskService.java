@@ -70,6 +70,39 @@ public class AskService {
     /** 引用片段（提及「开始做」等词而非发出祈使指令时须先剥离） */
     private static final java.util.regex.Pattern QUOTED_MENTION = java.util.regex.Pattern.compile(
             "(?:「[^」]*」|『[^』]*』|\u201c[^\u201d]*\u201d|\"[^\"]*\"|'[^']*'|`[^`]*`)");
+    /** 测试用控制指令前缀（仅剥离前缀以便按真实用户语句判定授权） */
+    private static final java.util.regex.Pattern TEST_DIRECTIVE_PREFIX = java.util.regex.Pattern.compile(
+            "^\\[(?:slowstream|doc|big|vue|confirm|turnlimit)\\]\\s*",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    /** 尚未发生的前置条件/未来时间/待审批触发（如「负责人签完字以后我们就可以开始做」「签完字就能开始」「审批通过后开始生成」「预计下周开始做」）：整轮否决并进入等待态 */
+    private static final java.util.regex.Pattern UNFULFILLED_CONDITION = java.util.regex.Pattern.compile(
+            "(?:(?:签完字?|签好字?|签字|签批|盖章|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|评审(?:通过|完|完成)?|复核(?:通过|完|完成)?|"
+            + "核对(?:完|完成|好)?|确认(?:完|完成|好)?|通过|同意|批准|批复|批下来|回复|反馈|拍板|定稿|定案|定下来|定好|确定|敲定|搞定|落实|"
+            + "对齐|沟通(?:完|好)?|讨论(?:完|好)?|聊完|看完|读完|检查(?:完|好)?|验收(?:通过|完)?|测试(?:通过|完)?|修改(?:完|好)?|调整(?:完|好)?|"
+            + "整理(?:完|好)?|梳理(?:完|好)?|收集(?:完|齐)?|补充(?:完|齐)?|补齐|收齐|凑齐|备齐|发齐|传齐|发完|传完|给完|交完|提交(?:完)?|上传(?:完)?|"
+            + "拿到|收到|获取|到位|就绪|就位|准备好|备好|开完会|散会|结束|完成|完事|办完|做完|写完|改完|跑通|打通|开通|接入|生效|回来|到岗|上班|下发|发布|上线|"
+            + "[\\u4e00-\\u9fff]完(?:成|毕|事|字|会|料|表|稿)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))"
+            + "[，,、\\s]*(?:我(?:们)?|咱们|大家|团队|你|您|这边|这里|它)?[，,\\s]*(?:就|便|也|再|才|还)?(?:可以|能|能够|会|将|要|继续|准备|打算)?"
+            + "(?:正式|直接|立刻|马上|立即|一起|按[^\\n。！!，,]{0,10})?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|建应用|创建应用|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板)|开发|搭建|构建|写代码|"
+            + "执行(?=[，,。！!？?\\s]|$|吧|啦|了|计划|方案|构建|生成|开发)|通知你|告诉你|再说|再定|再聊|再看|发你|给你|"
+            + "做(?=[，,。！!？?\\s]|$|吧|啦|了|起来|这个|它|应用|系统|页面|台账|看板|一?[个份套张]))|"
+            + "(?<!已经)(?<!已)(?:签完字?|签字|签批|盖章|审批通过|审核通过|评审通过|批准|批复|批下来|拍板|定稿|定下来|敲定|确认完|核对完|讨论完|聊完|开完会|改完|整理完|补齐|收齐|凑齐|备齐|发完|传完|拿到|收到|到位|开通)"
+            + "[，,\\s]*(?:我们|咱们|大家|你|您|我|这边)?(?:就|便)(?:可以|能|能够|会|直接|立刻|马上)?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|"
+            + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|批复|到位|回来|开完会|齐|完)"
+            + "[，,\\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|开始|动手|开工|做|开发|生成|写|建|搭建|构建)|"
+            + "(?:还没|尚未|还未)(?:签字|签完|签批|盖章|审批|审核|通过|批准|批复|确认|拍板|定稿|评审|对齐|准备好|备齐|收齐|补齐|凑齐|拿到|收到|到位|决定|想好|敲定)|"
+            + "(?:还在|正在)(?:等|走)(?:负责人|领导|老板|主管|部门|法务|安全)?(?:审批|审核|签字|签批|评审|确认|流程|盖章)|"
+            + "(?:明天|后天|大后天|下周[一二三四五六日天]?|下个?月|月底|年底|今晚|明早|明天[上下]午|过[两几]天|下个?阶段|稍后|晚点|晚些(?:时候)?|届时|到时候|到时|"
+            + "预计|预期|有望|大概|大约|可能|也许|或许|打算|(?<!这个)(?<!当前)(?<!以上)(?<!这份)(?<!上述)(?<!该)(?<!按)(?<!执行)计划(?:在|于|等|下|明|后|稍|晚))"
+            + "[^\\n。！!]{0,16}(?:再|才|就|可以|能|会|要)?(?:正式|直接)?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|"
+            + "(?:应该|似乎|好像|大概)(?:可以|能)?(?:开始|动手|开工|生成|开发|创建|搭建|构建)[^\\n。！!]{0,6}吧|"
+            + "准备(?!(?:好了?|完毕|完成|齐全|齐了?))(?:开始|动手|开工|做成|做一个?|写一个?|建一个?|生成|开发|创建|搭建|构建))");
     /** 用户明确表示暂缓构建/仍在分步提供材料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」「先别开始做，我会分两次给你材料」）：绝不强催或触发 [[build]] */
     static final java.util.regex.Pattern DEFER_BUILD_REQUEST = java.util.regex.Pattern.compile(
             "(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|"
@@ -77,7 +110,7 @@ public class AskService {
             + "(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|"
             + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|"
             + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿)[^\\n。！!]{0,14}(?:后|之后|以后|再|才|可以|我们|开始|动手|做|开发|生成|写)|"
-            + "(?:还缺|还差|缺少|少了|缺了?|差了?)[^\\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容)|"
+            + "(?:还缺|还差|缺少|少了|缺了?|差了?)[^\\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容|规则|权限)|"
             + "(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|"
             + "(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|"
             + "(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|"
@@ -102,18 +135,23 @@ public class AskService {
     /** 时间前置条件（如「开始做之前，能把字段列出来让我确认吗？」）：属于讨论/前置确认，绝非开工授权 */
     private static final java.util.regex.Pattern TEMPORAL_PRECONDITION = java.util.regex.Pattern.compile(
             "(?:开始|动手|生成|开发|创建|搭建|构建)(?:做|写)?(?:之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))");
-    /** 疑问/确认请求标记 */
+    /** 疑问/确认请求标记（含不带问号的追问字段/说明请求） */
     private static final java.util.regex.Pattern QUESTION_OR_CONFIRM = java.util.regex.Pattern.compile(
             "(?:[？?]$|吗(?=[，,。！!？?\\s]|$)|么(?=[，,。！!？?\\s]|$)|呢(?=[，,。！!？?\\s]|$)|"
-            + "能不能|可不可以|能否|是否|要不要|能把|先列|列出|让我确认|给我看看|"
+            + "能不能|可不可以|能否|是否|要不要|是不是|有没有|能把|先列|列出|让我确认|给我看看|"
+            + "追问(?:一下)?|问(?:一下|个问题)|请问|先了解|了解一下|先确认|确认一下|先说明|说明一下|解释一下|介绍一下|梳理一下|核对一下|盘点一下|对比一下|比较一下|"
             + "怎么|怎样|如何|为什么|为啥|为何|从哪|从何|会不会|"
             + "有什么风险|有哪些风险|有什么代价|各有什么代价|有什么好处|有哪些好处|有什么影响|有哪些影响|"
-            + "优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|什么意思|有哪些)");
-    /** 假设/条件/延后表达 */
+            + "优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|什么意思|有哪些|哪些字段|什么字段)");
+    /** 假设/条件/延后表达（避免误伤「如果状态异常就标红」这类业务规则描述，条件连词须关联构建/开工动作） */
     private static final java.util.regex.Pattern HYPOTHETICAL_CONDITIONAL = java.util.regex.Pattern.compile(
-            "(?:如果|假如|要是|万一|一旦|倘若|假设|等会儿|等一会|等会|待会儿|待一会|待会|稍后|"
-            + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿|齐|完)[^\\n。！!]{0,10}(?:后|之后|以后|再|才)|"
-            + "确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再)");
+            "(?:(?:如果|假如|要是|万一|一旦|倘若|假设|只要|只有|除非|若|若是|当[^\\n。！!]{1,18}(?:时|的时候|后|之后|以后))[^\\n。！!]{0,28}"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板)|"
+            + "做(?=[，,。！!？?\\s]|$|吧|啦|了|起来|这个|它|应用|系统|页面|台账|看板))|"
+            + "等会儿|等一会|等会|待会儿|待一会|待会|稍后|"
+            + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等|待)[^\\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|齐|完)[^\\n。！!]{0,12}(?:后|之后|以后|再|才|就|开始|动手|开工)|"
+            + "确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再|签完再|审完再)");
     /** 讨论「开始/生成」本身的元问题 */
     private static final java.util.regex.Pattern META_BUILD_DISCUSSION = java.util.regex.Pattern.compile(
             "(?:(?:关于|讨论|聊聊|说说|问一下|请问|解释一下|什么时候|何时)[^\\n。！!]{0,12}(?:开始|生成|开发|创建|搭建|构建)|"
@@ -122,29 +160,38 @@ public class AskService {
     /** 句子切分（保留句末标点以便判断该句是否为问句） */
     private static final java.util.regex.Pattern SENTENCE_SPLIT = java.util.regex.Pattern.compile(
             "(?<=[。！!；;？?\\n])");
+    /** 分句切分（用于首轮直接祈使建应用判定，避免「目前用 Excel 做台账」这类背景陈述误匹配） */
+    private static final java.util.regex.Pattern CLAUSE_SPLIT = java.util.regex.Pattern.compile(
+            "[，,；;。！!？?\\n]+");
     /** waiting_materials 状态下的严格放行并开工授权（拒绝「好的」「按你的」等宽松短语） */
     private static final java.util.regex.Pattern WAITING_RELEASE_START = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)"
-            + "(?:(?:材料|资料|素材|文档|需求|内容|信息)(?:都|已|已经)?(?:齐了|发完了|发齐了|给完了|给齐了|传完了|传齐了|补齐了|准备好了)[^\\n。！!]{0,12}(?:开始|生成|动手|开发|做吧|建吧|执行)|"
-            + "(?:不用等了|不必等了|不用再等了|别等了|不用等我了|别等我了)[^\\n。！!]{0,12}(?:开始|生成|动手|开发|做吧|执行)|"
-            + "(?:现在|可以|直接|立刻|马上|正式)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始吧|开始|动手做|动手写|动手吧|生成吧|生成|执行)|"
-            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|动手做|动手写|动手吧|立即执行|立刻生成)(?:吧|啦|了)?(?=[，,。！!\\s]|$))");
-    /** 非 waiting 状态下的直接祈使建应用表达（不含咨询问句） */
+            "(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?<!能否)(?<!是否)(?<!应该)(?<!就会)(?<!才会)(?<!将会)(?<!就能)(?<!就可以)"
+            + "(?:(?:材料|资料|素材|文档|需求|内容|信息|表格|数据|规则|附件)(?:都|全部|已|已经)?(?:齐了|齐全了?|发完了?|发齐了?|给完了?|给齐了?|传完了?|传齐了?|补齐了?|准备好了?|整理好了?|到位了?)[^\\n。！!]{0,18}(?:开始|生成|动手|开发|创建|搭建|构建|开工|开干|做吧|建吧|执行)|"
+            + "(?:已经|已)(?:签字|签完字?|签批|盖章|审批|审核|评审|批准|批复|确认|拍板|定稿|通过|对齐|沟通好|谈妥|准备好|备齐|补齐|收齐|发完|传完)[^\\n。！!]{0,20}(?:开始|生成|动手|开发|创建|搭建|构建|开工|开干|执行|做吧|建吧)|"
+            + "(?:不用等了|不必等了|不用再等了|别等了|不用等我了|别等我了|无需再等|无需等待|不再等|不用等[^\\n。！!，,]{1,8}了)[^\\n。！!]{0,16}(?:开始|生成|动手|开发|创建|搭建|构建|开工|做吧|执行)|"
+            + "按(?:照)?(?:当前|这个|以上|这份|上述|该|你的|默认|确认的|既定)(?:的)?(?:方案|计划|需求|原型|页面|设计|模板|版本|思路)?(?:[，,、\\s]*(?:直接|立刻|马上|立即|正式|现在))?(?:开始(?:做|生成|开发|创建|搭建|构建|执行)?|生成|开发|创建|搭建|构建|动手|开工|开干|执行)|"
+            + "(?:现在|可以|直接|立刻|马上|立即|正式)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|开始吧|开始|动手做|动手写|动手吧|生成吧|生成|创建|搭建|开发|构建|开工|开干|执行)|"
+            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|动手做|动手写|动手吧|开工|开干|立即执行|立刻生成|直接生成|直接创建)(?:吧|啦|了)?(?=[，,。！!\\s]|$))");
+    /** 非 waiting 状态下的直接祈使建应用分句表达（保留首轮直达体验，排除「我们目前用 Excel 做台账」「去年建过系统」等普通背景陈述） */
     private static final java.util.regex.Pattern DIRECT_IMPERATIVE_BUILD = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无再才后会能])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?<!应该)(?<!能否)(?<!是否)(?<!就会)(?<!才会)(?<!将会)"
-            + "(?:(?:请|帮我|给我|我要|我想|直接)?(?:做|写|建|生成|开发|创建|搭建|构建)(?:一?[个份套张款页])?[^\\n。！!？?]{0,28}"
-            + "(?:应用|系统|网站|网页|页面|台账|看板|小工具|工具|计数器|计算器|表单|工作台|仪表盘|平台|门户|官网|落地页|活动页|原型|脚本|skill|技能包|文档站|知识库|管理系统|小程序|单页|html)"
-            + "|(?:照着|按照|根据)[^\\n。！!？?]{0,16}(?:做|写|建|生成|复刻|还原)(?:一个|个))",
+            "^(?:(?:基于|按(?:照)?|根据)[^\\n，,。！!？?]{1,18}[，,\\s]*)?"
+            + "(?:(?:请|请你|麻烦|帮我|帮忙|给我|替我|我要|我想|我们想|我们要|需要你|直接|立刻|马上|立即|现在|正式|用[^\\n，,。！!？?]{1,14}(?:帮我|给我|请|直接|立刻|马上))\\s*){0,3}"
+            + "(?:(?:做|写|建|生成|开发|创建|搭建|构建)(?!过)(?:一?[个份套张款页])?[^\\n。！!？?]{0,30}"
+            + "(?:应用|系统|网站|网页|页面|台账|看板|小工具|工具|计数器|计算器|表单|工作台|仪表盘|平台|门户|官网|落地页|活动页|原型|脚本|skill|技能包|文档站|知识库|管理系统|小程序|单页|html|demo|界面|大屏|清单|助手)"
+            + "|(?:照着|按照|根据)[^\\n。！!？?]{0,16}(?:做|写|建|生成|复刻|还原)(?!过)(?:一?个|一?份|一?套|出来))",
             java.util.regex.Pattern.CASE_INSENSITIVE);
     /** 明确构建动作动词（排除否定/延迟/疑问修饰词及「开始做之前」等时间前置词） */
     static final java.util.regex.Pattern EXPLICIT_BUILD_ACTION = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)"
-            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始做|直接生成|直接做|动手做|动手写|立刻生成|立即执行|材料齐了[^\\n。！!]{0,12}开始)"
+            "(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)"
+            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始做|直接生成|直接创建|直接做|直接开发|直接搭建|直接构建|动手做|动手写|立刻生成|立刻创建|立即执行|立即创建|材料齐了[^\\n。！!]{0,12}开始)"
             + "(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))");
-    /** 用户已明确要求现在开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除咨询问句与「别直接生成/先不开始/再开始/才开始」等否定与延迟表达 */
+    /** 用户已明确要求现在开工：模型漏掉 [[build]] 时会说“正在写”但系统不会创建，必须在最后再强化一次；排除咨询问句、未发生条件与裸「按你的/按默认」 */
     private static final java.util.regex.Pattern START_REQUEST = java.util.regex.Pattern.compile(
-            "(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)"
-            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\\n。！!]{0,12}开始)"
+            "(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)"
+            + "(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|现在开始|开始吧|动手做|动手写|动手吧|开工|开干|"
+            + "直接做|直接生成|直接创建|直接开发|直接搭建|直接构建|立刻生成|立刻创建|立即执行|立即创建|马上生成|马上开始|马上创建|生成吧|写吧|"
+            + "(?:就)?按(?:照)?(?:你的|默认|这个|当前|以上|这份|上述|该)(?:默认)?(?:方案|计划)?(?:直接|立刻|马上|立即|正式)?(?:开始|做|生成|开发|创建|搭建|构建|动手|开工|执行)|"
+            + "材料齐了[^\\n。！!]{0,16}开始)"
             + "(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))");
     /** 计划阶段显式执行/生成指令（不依赖上一条助手提问） */
     private static final java.util.regex.Pattern EXPLICIT_PLAN_EXECUTE = java.util.regex.Pattern.compile(
@@ -214,20 +261,42 @@ public class AskService {
         return out;
     }
 
+    private static String normalizeTurnText(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(raw).trim();
+        clean = TEST_DIRECTIVE_PREFIX.matcher(clean).replaceFirst("").trim();
+        return clean;
+    }
+
+    private static boolean sentenceMatchesDirectImperative(String sentence) {
+        if (sentence == null || sentence.isBlank()) return false;
+        for (String clause : CLAUSE_SPLIT.split(sentence)) {
+            String t = clause.trim();
+            if (!t.isEmpty() && DIRECT_IMPERATIVE_BUILD.matcher(t).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean sentenceHasBuildBlocker(String sentence) {
         if (sentence == null || sentence.isBlank()) return false;
-        return TEMPORAL_PRECONDITION.matcher(sentence).find()
+        return UNFULFILLED_CONDITION.matcher(sentence).find()
+                || TEMPORAL_PRECONDITION.matcher(sentence).find()
                 || QUESTION_OR_CONFIRM.matcher(sentence).find()
                 || HYPOTHETICAL_CONDITIONAL.matcher(sentence).find()
                 || META_BUILD_DISCUSSION.matcher(sentence).find()
                 || TRAILING_CAVEAT.matcher(sentence).find()
-                || HESITATION_OR_OPTION_QUESTION.matcher(sentence).find();
+                || HESITATION_OR_OPTION_QUESTION.matcher(sentence).find()
+                || ADVISORY_QUESTION.matcher(sentence).find()
+                || READ_ONLY_ANALYSIS_QUERY.matcher(sentence).find();
     }
 
-    /** 整轮否决：整条消息中任意分句存在暂缓、后置缺料转折、犹豫/选项咨询、时间前置、问句或条件前提时，整轮绝不授权开工。 */
+    /** 整轮否决：整条消息中任意分句存在暂缓、尚未发生条件、后置缺料转折、犹豫/选项咨询、时间前置、问句或只读分析时，整轮绝不授权开工。 */
     private static boolean hasWholeTurnBuildVeto(String unquoted) {
         if (unquoted == null || unquoted.isBlank()) return true;
         if (DEFER_BUILD_REQUEST.matcher(unquoted).find()
+                || UNFULFILLED_CONDITION.matcher(unquoted).find()
                 || TRAILING_CAVEAT.matcher(unquoted).find()
                 || HESITATION_OR_OPTION_QUESTION.matcher(unquoted).find()) {
             return true;
@@ -252,17 +321,18 @@ public class AskService {
     }
 
     public static boolean isDeferredBuildRequest(String content) {
-        if (content == null || content.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content);
+        String clean = normalizeTurnText(content);
+        if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         return !unquoted.isEmpty()
-                && (DEFER_BUILD_REQUEST.matcher(unquoted).find() || TRAILING_CAVEAT.matcher(unquoted).find());
+                && (DEFER_BUILD_REQUEST.matcher(unquoted).find()
+                || UNFULFILLED_CONDITION.matcher(unquoted).find()
+                || TRAILING_CAVEAT.matcher(unquoted).find());
     }
 
     /** 犹豫未决或询问选项含义（如「我还没想好」「两个选项分别是什么意思」）。 */
     public static boolean isHesitationOrOptionQuestion(String content) {
-        if (content == null || content.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        String clean = normalizeTurnText(content);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         return !unquoted.isEmpty() && HESITATION_OR_OPTION_QUESTION.matcher(unquoted).find();
@@ -270,27 +340,29 @@ public class AskService {
 
     /** 非决策简短肯定词（如「没问题」「收到」等，不含明确开工或明确选项）。 */
     public static boolean isShortNonChoiceReply(String content) {
-        if (content == null || content.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        String clean = normalizeTurnText(content);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         return !unquoted.isEmpty() && SHORT_NON_CHOICE_AFFIRMATIVE.matcher(unquoted).matches();
     }
 
-    /** 独立构建授权门禁：严格剥离引用提及，整轮拒绝暂缓/后置缺料/犹豫选项提问/时间前置/疑问确认/假设条件，在 waitingForMaterials=true 时仅接受明确放行开工指令。 */
+    /** 独立构建授权门禁（白名单 fail-closed）：必须本轮用户消息自身包含明确开工/直达创建意图，且整轮无暂缓、未发生条件、缺料转折、犹豫提问或背景陈述。 */
     public static boolean hasExplicitBuildAuthorization(String raw, boolean waitingForMaterials) {
-        if (raw == null || raw.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(raw).trim();
+        String clean = normalizeTurnText(raw);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         if (unquoted.isEmpty() || hasWholeTurnBuildVeto(unquoted)) return false;
+        if (SHORT_NON_CHOICE_AFFIRMATIVE.matcher(unquoted).matches()
+                || unquoted.matches("^(?:(?:这些|这几个|上述|以上)?(?:字段|列|表头|规则|结构))(?:都)?(?:没问题|可以|好的|行|OK|ok)[。！!~～]*$")) {
+            return false;
+        }
         if (waitingForMaterials) {
             return matchesAuthorizedSentence(unquoted, s -> WAITING_RELEASE_START.matcher(s).find(), true);
         }
         return matchesAuthorizedSentence(unquoted,
                 s -> WAITING_RELEASE_START.matcher(s).find()
                         || START_REQUEST.matcher(s).find()
-                        || DIRECT_IMPERATIVE_BUILD.matcher(s).find(),
+                        || sentenceMatchesDirectImperative(s),
                 false);
     }
 
@@ -299,38 +371,13 @@ public class AskService {
         return canEmitBuildDirective(raw, wasWaitingForMaterials, null);
     }
 
-    /** 上下文感知的会话构建授权校验：额外检查简短肯定词（「没问题」等）是否回应了明确的建应用询问。 */
+    /** 创造页会话构建授权校验（白名单 fail-closed）：仅依据当前用户回合的明确授权，绝不因模型正文、默认放行或普通背景陈述/字段追问/未发生条件而开工。 */
     public static boolean canEmitBuildDirective(String raw, boolean wasWaitingForMaterials, String lastAssistantMessage) {
-        if (raw == null || raw.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(raw).trim();
-        if (clean.isEmpty()) return false;
-        String unquoted = stripQuotedMentions(clean);
-        if (unquoted.isEmpty() || hasWholeTurnBuildVeto(unquoted)) return false;
-        if (wasWaitingForMaterials) {
-            return hasExplicitBuildAuthorization(raw, true);
-        }
-        List<String> sentences = splitSentences(unquoted);
-        if (sentences.isEmpty()) return false;
-        for (String s : sentences) {
-            if (ADVISORY_QUESTION.matcher(s).find() || READ_ONLY_ANALYSIS_QUERY.matcher(s).find()) {
-                return false;
-            }
-        }
-        String affTarget = unquoted.replaceFirst("^\\[(?:slowstream|doc|big|vue|confirm|turnlimit)\\]\\s*", "").trim();
-        if (SHORT_NON_CHOICE_AFFIRMATIVE.matcher(affTarget).matches()
-                || affTarget.matches("^(?:(?:这些|这几个|上述|以上)?(?:字段|列|表头|规则|结构))(?:都)?(?:没问题|可以|好的|行|OK|ok)[。！!~～]*$")) {
-            return assistantExplicitlyAskedToExecutePlan(lastAssistantMessage);
-        }
-        // 若用户仅在引号内提及「开始做」等词而正文不含真实构建授权，禁止触发 [[build]]
-        if (!unquoted.equals(clean) && !hasExplicitBuildAuthorization(raw, false) && START_REQUEST.matcher(clean).find()) {
-            return false;
-        }
-        return true;
+        return hasExplicitBuildAuthorization(raw, wasWaitingForMaterials);
     }
 
     public static boolean isAdvisoryQuestion(String content) {
-        if (content == null || content.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        String clean = normalizeTurnText(content);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         if (unquoted.isEmpty()) return false;
@@ -345,8 +392,7 @@ public class AskService {
     }
 
     public static boolean shouldForceStartBuild(String content) {
-        if (content == null || content.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(content).trim();
+        String clean = normalizeTurnText(content);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         if (unquoted.isEmpty() || hasWholeTurnBuildVeto(unquoted)) return false;
@@ -355,10 +401,9 @@ public class AskService {
                 false);
     }
 
-    /** 计划阶段上下文感知执行授权：整轮否决暂缓/缺料转折/犹豫提问；简短肯定词（「没问题」「好的」「可以」等）必须结合上一条助手是否明确询问执行完整计划。 */
+    /** 计划阶段上下文感知执行授权：整轮否决暂缓/未发生条件/缺料转折/犹豫提问；简短肯定词（「没问题」「好的」「可以」等）必须结合上一条助手是否明确询问执行完整计划。 */
     public static boolean shouldAuthorizePlanExecution(String userMessage, String lastAssistantMessage) {
-        if (userMessage == null || userMessage.isBlank()) return false;
-        String clean = com.tcl.csot.zhiye.service.conversation.ConversationService.stripEcosystemBlock(userMessage).trim();
+        String clean = normalizeTurnText(userMessage);
         if (clean.isEmpty()) return false;
         String unquoted = stripQuotedMentions(clean);
         if (unquoted.isEmpty() || hasWholeTurnBuildVeto(unquoted)) return false;
@@ -871,10 +916,10 @@ public class AskService {
         for (JsonNode h : norm) msgs.add(h);
         String buildHint = "";
         if (conversation && (waitingForMaterials || isDeferredBuildRequest(content))) {
-            buildHint = "\n\n【系统提醒：当前会话处于「等待补充材料（waiting_materials）」状态，用户明确暂不立即构建，仍在分步提供材料（如补充字段、上传旧表/附件或咨询问题）。"
-                    + "本轮严禁输出 [[build...]]，也严禁声称「已进入构建 / 正在创建应用 / 正在写代码」；只需简洁确认已记下当前内容或回答问题，并提示材料齐备后说「材料齐了，开始做」再启动生成。】";
-        } else if (conversation && !canEmitBuildDirective(content, waitingForMaterials)) {
-            buildHint = "\n\n【系统提醒：用户当前在咨询流程、确认前置条件或讨论方案，并未给出明确的创建授权。请直接回答问题或列出待确认信息，严禁输出 [[build...]]，也严禁声称「已进入构建 / 正在创建应用 / 正在写代码」。】";
+            buildHint = "\n\n【系统提醒：当前会话处于「等待条件满足 / 补充材料（waiting_materials）」状态，前置条件尚未发生或用户仍在分步提供材料/咨询问题。"
+                    + "本轮严禁输出 [[build...]]，也严禁声称「已进入构建 / 正在创建应用 / 正在写代码」；只需简洁确认已记下当前内容或回答问题，等待用户明确授权后再启动生成。】";
+        } else if (conversation && !canEmitBuildDirective(content, waitingForMaterials, lastAssistantContent(norm))) {
+            buildHint = "\n\n【系统提醒：用户当前在说明背景、咨询流程、确认字段或讨论方案，并未给出明确的立即创建授权。请直接回答问题、整理方案或列出待确认信息，严禁输出 [[build...]]，也严禁声称「已进入构建 / 正在创建应用 / 正在写代码」。】";
         } else if (conversation && shouldForceStartBuild(content)) {
             String hintType = explicitBackend ? com.tcl.csot.zhiye.service.app.Catalog.FULLSTACK_TYPE : (type != null && com.tcl.csot.zhiye.service.app.Catalog.TYPES.contains(type) ? type : "类型");
             buildHint = "\n\n【系统提醒：用户已明确要求现在开始。本轮回答第一行必须输出 [[build:" + hintType

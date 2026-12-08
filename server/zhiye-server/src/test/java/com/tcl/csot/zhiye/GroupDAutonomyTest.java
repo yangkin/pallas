@@ -619,4 +619,119 @@ class GroupDAutonomyTest extends IntegrationTest {
         String activeTid2 = manualOk.path("activeTask").path("id").asText("");
         if (!activeTid2.isBlank()) c.waitTask(activeTid2);
     }
+
+    @Test
+    void unfulfilledConditionsBackgroundStatementsAndFieldQuestionsNeverAuthorizeBuild() throws Exception {
+        // 1) 未发生条件 / 普通背景陈述 / 不带问号追问字段：全链路返回 false
+        List<String> blockedTurns = List.of(
+                "负责人签完字以后我们就可以开始做",
+                "签完字以后我们就可以开始做",
+                "负责人签完字我们就可以开始做",
+                "审批通过后我们就可以开始做",
+                "预计下周开始做",
+                "我们产线目前用 Excel 做设备台账，每天三班倒。",
+                "去年我们建过一个报修系统。",
+                "这是设备字段说明：设备编号、名称、车间、状态、负责人。",
+                "请问设备编号字段怎么填",
+                "把所有字段含义说明一下",
+                "排序字段按默认",
+                "没问题"
+        );
+        for (String turn : blockedTurns) {
+            assertThat(AskService.hasExplicitBuildAuthorization(turn, false)).as("idle blocked: %s", turn).isFalse();
+            assertThat(AskService.hasExplicitBuildAuthorization(turn, true)).as("waiting blocked: %s", turn).isFalse();
+            assertThat(AskService.canEmitBuildDirective(turn, false, "确认按以上方案开始生成吗？"))
+                    .as("model prose cannot authorize: %s", turn).isFalse();
+        }
+        assertThat(AskService.isDeferredBuildRequest("负责人签完字以后我们就可以开始做")).isTrue();
+        assertThat(AskService.isDeferredBuildRequest("签完字以后我们就可以开始做")).isTrue();
+
+        Client c = client();
+        // 2) 同一会话先发「负责人签完字以后我们就可以开始做」→ 即使助手落库 [[build:开发网站]] 与“正在创建”正文，/build（含 auto 与省略 triggerSource）仍 409 BUILD_NOT_AUTHORIZED
+        String convSign = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        Client.Res signAsk = c.send("POST", "/api/conversations/" + convSign + "/ask",
+                Map.of("content", "[slowstream] 负责人签完字以后我们就可以开始做"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(signAsk.status()).isEqualTo(200);
+        assertThat(signAsk.body()).doesNotContain("[[build").contains("\"buildAuthorized\":false");
+        assertThat(c.ok(c.get("/api/conversations/" + convSign)).path("buildWaitState").asText()).isEqualTo("waiting_materials");
+
+        // 模拟异常模型在助手消息中写入 [[build:开发网站]] 与“系统正在创建”正文
+        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, created_at) values (?, ?, 'assistant', '[[build:开发网站]]\n收到，系统正在为你创建应用。', clock_timestamp())")
+                .params("cmsg_rogue_" + UUID.randomUUID().toString().substring(0, 8), convSign).update();
+        assertThat(c.post("/api/conversations/" + convSign + "/build", Map.of("triggerSource", "auto")).code())
+                .isEqualTo("BUILD_NOT_AUTHORIZED");
+        assertThat(c.post("/api/conversations/" + convSign + "/build", Map.of()).code())
+                .isEqualTo("BUILD_NOT_AUTHORIZED");
+
+        // 同一会话再发纯提问 → 保持 waiting_materials，仍 409
+        Client.Res qAsk = c.send("POST", "/api/conversations/" + convSign + "/ask",
+                Map.of("content", "请问设备编号字段怎么填"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(qAsk.status()).isEqualTo(200);
+        assertThat(qAsk.body()).contains("\"buildAuthorized\":false");
+        assertThat(c.ok(c.get("/api/conversations/" + convSign)).path("buildWaitState").asText()).isEqualTo("waiting_materials");
+        assertThat(c.post("/api/conversations/" + convSign + "/build", Map.of("triggerSource", "auto")).status()).isEqualTo(409);
+
+        // 同一会话发「已经签字通过，按当前方案开始做」→ buildAuthorized=true、ready_to_build，并发双发 /build 严格只创建 1 个应用
+        Client.Res signedAsk = c.send("POST", "/api/conversations/" + convSign + "/ask",
+                Map.of("content", "已经签字通过，按当前方案开始做"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(signedAsk.status()).isEqualTo(200);
+        assertThat(signedAsk.body()).contains("\"buildAuthorized\":true");
+        assertThat(c.ok(c.get("/api/conversations/" + convSign)).path("buildWaitState").asText()).isEqualTo("ready_to_build");
+
+        JsonNode builtSign = c.ok(c.post("/api/conversations/" + convSign + "/build",
+                Map.of("triggerSource", "auto"), "sign-once-" + UUID.randomUUID()));
+        assertThat(builtSign.path("id").asText()).isNotBlank();
+        Client.Res dupSign = c.post("/api/conversations/" + convSign + "/build",
+                Map.of("triggerSource", "auto"), "sign-dup-" + UUID.randomUUID());
+        assertThat(dupSign.status()).isEqualTo(409);
+        assertThat(dupSign.code()).isEqualTo("BUILD_ALREADY_STARTED");
+        long linkedSign = jdbc.sql("select count(*) from app_conversation where conversation_id = ?")
+                .param(convSign).query(Long.class).single();
+        assertThat(linkedSign).isEqualTo(1L);
+        String signTid = builtSign.path("activeTask").path("id").asText("");
+        if (!signTid.isBlank()) c.waitTask(signTid);
+
+        // 3) 普通背景陈述（idle 态 + 异常模型 [[build]]）也绝不允许 /build 自动创建
+        String convBg = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        Client.Res bgAsk = c.send("POST", "/api/conversations/" + convBg + "/ask",
+                Map.of("content", "[slowstream] 我们产线目前用 Excel 做设备台账，每天三班倒。"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(bgAsk.status()).isEqualTo(200);
+        assertThat(bgAsk.body()).doesNotContain("[[build").contains("\"buildAuthorized\":false");
+        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, created_at) values (?, ?, 'assistant', '[[build:开发网站]]\n马上创建。', clock_timestamp())")
+                .params("cmsg_bg_" + UUID.randomUUID().toString().substring(0, 8), convBg).update();
+        Client.Res bgBuild = c.post("/api/conversations/" + convBg + "/build", Map.of("triggerSource", "auto"));
+        assertThat(bgBuild.status()).isEqualTo(409);
+        assertThat(bgBuild.code()).isEqualTo("BUILD_NOT_AUTHORIZED");
+
+        // 4) 过期 ready_to_build 遇非授权新一轮立即复位并拦截 /build
+        String convStale = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        c.send("POST", "/api/conversations/" + convStale + "/ask",
+                Map.of("content", "先别开始，我先发旧表"), Map.of("Accept", "text/event-stream"));
+        c.send("POST", "/api/conversations/" + convStale + "/ask",
+                Map.of("content", "已经签字通过，按当前方案开始做"), Map.of("Accept", "text/event-stream"));
+        assertThat(c.ok(c.get("/api/conversations/" + convStale)).path("buildWaitState").asText()).isEqualTo("ready_to_build");
+        Client.Res staleFollow = c.send("POST", "/api/conversations/" + convStale + "/ask",
+                Map.of("content", "我们目前每天三班倒，每个班次约 20 条记录。"), Map.of("Accept", "text/event-stream"));
+        assertThat(staleFollow.body()).contains("\"buildAuthorized\":false");
+        assertThat(c.ok(c.get("/api/conversations/" + convStale)).path("buildWaitState").asText()).isEqualTo("idle");
+        assertThat(c.post("/api/conversations/" + convStale + "/build", Map.of("triggerSource", "auto")).code())
+                .isEqualTo("BUILD_NOT_AUTHORIZED");
+
+        // 5) 首轮明确要求直接创建（保留原有直达体验，业务描述里的「提交后生成工单号 / 如果状态异常」不误拦）
+        String convDirect = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        Client.Res directAsk = c.send("POST", "/api/conversations/" + convDirect + "/ask",
+                Map.of("content", "直接创建一个纯静态单页设备报修台账，包含提交后生成工单号、如果状态异常就标红"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(directAsk.status()).isEqualTo(200);
+        assertThat(directAsk.body()).contains("\"buildAuthorized\":true");
+        JsonNode builtDirect = c.ok(c.post("/api/conversations/" + convDirect + "/build",
+                Map.of("triggerSource", "auto"), "direct-once-" + UUID.randomUUID()));
+        assertThat(builtDirect.path("id").asText()).isNotBlank();
+        String directTid = builtDirect.path("activeTask").path("id").asText("");
+        if (!directTid.isBlank()) c.waitTask(directTid);
+    }
 }

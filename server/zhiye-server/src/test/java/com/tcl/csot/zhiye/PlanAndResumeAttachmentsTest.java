@@ -93,7 +93,7 @@ class PlanAndResumeAttachmentsTest extends IntegrationTest {
         convRepo.insert(convId, "user", "发你一个 HTML 压缩包参考样式", null, List.of(zipAssetId));
         convRepo.insert(convId, "assistant", "[[build:日常开发]]\n收到，马上按样式搭建。", "先分析压缩包里的色彩和布局结构。");
 
-        JsonNode built = c.ok(c.post("/api/conversations/" + convId + "/build", Map.of()));
+        JsonNode built = c.ok(c.post("/api/conversations/" + convId + "/build", Map.of("triggerSource", "manual_button")));
         String appId = built.path("id").asText();
 
         // 工作台加载来源会话时，必须带回每条消息的 assets 与 thinking，并剥离 [[build:...]] 标记

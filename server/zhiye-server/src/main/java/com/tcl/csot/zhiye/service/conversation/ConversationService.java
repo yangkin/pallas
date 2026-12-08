@@ -294,6 +294,11 @@ public class ConversationService {
                     ? ConversationRepository.WAIT_READY
                     : ConversationRepository.WAIT_MATERIALS;
         }
+        if (ConversationRepository.WAIT_READY.equals(cur)) {
+            return AskService.hasExplicitBuildAuthorization(userContent, false)
+                    ? ConversationRepository.WAIT_READY
+                    : ConversationRepository.WAIT_IDLE;
+        }
         return cur;
     }
 
@@ -434,21 +439,23 @@ public class ConversationService {
         BuildRequest req = request == null ? new BuildRequest(null, null, null, null, null, null, null) : request;
         boolean manualButton = "manual_button".equalsIgnoreCase(req.triggerSource());
         if (!manualButton) {
+            String replayedPrevWait = ConversationRepository.WAIT_IDLE;
+            for (int i = 0; i < lastUserIdx; i++) {
+                ConversationRepository.MessageRow msg = messages.get(i);
+                if ("user".equals(msg.role()) && msg.content() != null && !msg.content().isBlank()) {
+                    replayedPrevWait = resolveNextBuildWaitState(replayedPrevWait, msg.content());
+                }
+            }
             String currentWaitState = conversation.buildWaitState() == null
                     ? ConversationRepository.WAIT_IDLE : conversation.buildWaitState();
             String lastUserText = messages.get(lastUserIdx).content();
-            String prevAssistantText = null;
-            for (int i = lastUserIdx - 1; i >= 0; i--) {
-                ConversationRepository.MessageRow msg = messages.get(i);
-                if ("assistant".equals(msg.role()) && msg.content() != null && !msg.content().isBlank()) {
-                    prevAssistantText = msg.content();
-                    break;
-                }
-            }
+            boolean wasWaitingBeforeTurn = ConversationRepository.WAIT_MATERIALS.equals(replayedPrevWait);
+            String turnNextWait = resolveNextBuildWaitState(replayedPrevWait, lastUserText);
             if (ConversationRepository.WAIT_MATERIALS.equals(currentWaitState)
-                    || !AskService.canEmitBuildDirective(lastUserText, false, prevAssistantText)) {
+                    || ConversationRepository.WAIT_MATERIALS.equals(turnNextWait)
+                    || !AskService.hasExplicitBuildAuthorization(lastUserText, wasWaitingBeforeTurn)) {
                 throw ApiException.conflict("BUILD_NOT_AUTHORIZED",
-                        "本轮对话尚未获得明确的开工授权，系统未创建应用。如需立即开始，请明确回复「材料齐了，开始做」或点击「开始生成」按钮。");
+                        "本轮用户消息尚未给出明确的开工授权，系统未创建应用。如需立即开始，请明确回复「按当前方案开始做」或点击「开始生成」按钮。");
             }
         }
         String brief = dialogueBrief(messages, MAX_BRIEF_CHARS);

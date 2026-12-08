@@ -89,7 +89,8 @@ class EcosystemChatToolsTest extends IntegrationTest {
             assertThat(auditCnt).isGreaterThanOrEqualTo(1L);
 
             // 2. 即使 Alice 没手动把数据源加进 conversation.sourceIds，从对话 build 创建应用时也会自动绑定该数据源
-            JsonNode builtApp = alice.ok(alice.post("/api/conversations/" + convId + "/build", Map.of("type", "日常开发")));
+            JsonNode builtApp = alice.ok(alice.post("/api/conversations/" + convId + "/build",
+                    Map.of("type", "日常开发", "triggerSource", "manual_button")));
             String appId = builtApp.path("id").asText();
             List<DataSourceService.Source> bound = dataSources.boundSources(appId);
             assertThat(bound).extracting(DataSourceService.Source::id).contains(srcId);

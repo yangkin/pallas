@@ -15,6 +15,7 @@ import {
   hasExplicitBuildAuthorization,
   isAdvisoryQuestion,
   isAssistantAwaitingConfirmation,
+  isAssistantWaitingBeforeBuild,
   isDeferredBuildRequest,
   isHesitationOrOptionQuestion,
   isMissedStartClaim,
@@ -23,6 +24,7 @@ import {
   isReadOnlyStoppedQuestion,
   isShortNonChoiceReply,
   isStopReasonQuery,
+  isSupplementaryMaterialTurn,
   looksLikePureStaticPrompt,
   nextBuildWaitState,
   recordSteerDelivery,
@@ -623,26 +625,102 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
     })?.label,
     '已收到补充材料',
   );
-  // 连续两轮都带延期/补料措辞（例如「我觉得可以开始做，但还缺权限规则」）仍应累计为已收到补充材料
-  assert.equal(
-    countMaterialTurns([
-      { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
-      { role: 'assistant', content: '已收到表格，请继续补充。' },
-      { role: 'user', content: '我觉得可以开始做，但还缺权限规则，我先发给你' },
-    ]),
-    2,
-  );
+  // 连续追问 / 犹豫 / 纯等待签字 / 纯缺料承诺（未附带实质材料）：绝不误显示「已收到补充材料」
+  for (const nonMaterial of [
+    '要不要加审批流？',
+    '开始做之前，能把字段列出来让我确认吗？',
+    '两个选项分别是什么意思',
+    '我还没想好',
+    '没问题',
+    '请问设备编号字段怎么填',
+    '1. 状态字段要不要必填？\n2. 车间是不是下拉框？',
+    '我觉得可以开始做，但还缺权限规则，我先发给你',
+  ]) {
+    assert.equal(isSupplementaryMaterialTurn({ role: 'user', content: nonMaterial }), false, nonMaterial);
+    assert.equal(
+      countMaterialTurns([
+        { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
+        { role: 'assistant', content: '已收到表格，请继续补充。' },
+        { role: 'user', content: nonMaterial },
+      ]),
+      1,
+      `non-material should stay 1: ${nonMaterial}`,
+    );
+    assert.equal(
+      resolveComposerStatusBadge({
+        surface: 'chat',
+        waitState: 'waiting_materials',
+        materialTurns: countMaterialTurns([
+          { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
+          { role: 'assistant', content: '已收到表格，请继续补充。' },
+          { role: 'user', content: nonMaterial },
+        ]),
+        waitReason: '先别开始做，我先发一张合成设备台账表给你',
+      })?.label,
+      '等待补充材料',
+      `badge should stay 等待补充材料 for: ${nonMaterial}`,
+    );
+  }
+
+  // 等待签字/审批态 + 后续纯提问：持续显示「等待审核」，绝不显示「已收到补充材料」
+  const signWaitMsgs = [
+    { role: 'user', content: '负责人签完字以后我们就可以开始做' },
+    { role: 'assistant', content: '好的，等签字通过后告诉我再开始。' },
+    { role: 'user', content: '状态字段有哪些可选值？' },
+  ];
+  assert.equal(countMaterialTurns(signWaitMsgs), 1);
   assert.equal(
     resolveComposerStatusBadge({
       surface: 'chat',
       waitState: 'waiting_materials',
-      materialTurns: countMaterialTurns([
-        { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
-        { role: 'assistant', content: '已收到表格，请继续补充。' },
-        { role: 'user', content: '我觉得可以开始做，但还缺权限规则，我先发给你' },
-      ]),
+      materialTurns: countMaterialTurns(signWaitMsgs),
+      waitReason: '负责人签完字以后我们就可以开始做',
     })?.label,
-    '已收到补充材料',
+    '等待审核',
+  );
+
+  // 确实提供实质材料（内联规则/CSV/附件）才显示「已收到补充材料」
+  for (const materialMsg of [
+    { role: 'user', content: '权限规则先发给你：管理员可增删改，操作员只读；不过还缺两张样表' },
+    { role: 'user', content: '设备编号,名称,车间,状态\nEQ-01,注塑机A,一车间,运行中' },
+    { role: 'user', content: '发你一份权限表，先别开始', assets: [{ id: 'a1', name: '权限规则.xlsx' }] },
+  ]) {
+    assert.equal(isSupplementaryMaterialTurn(materialMsg), true, materialMsg.content);
+    const msgs = [
+      { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
+      { role: 'assistant', content: '好的，请继续补充。' },
+      materialMsg,
+    ];
+    assert.equal(countMaterialTurns(msgs), 2, materialMsg.content);
+    assert.equal(
+      resolveComposerStatusBadge({
+        surface: 'chat',
+        waitState: 'waiting_materials',
+        materialTurns: countMaterialTurns(msgs),
+        waitReason: '先别开始做，我先发一张合成设备台账表给你',
+      })?.label,
+      '已收到补充材料',
+      materialMsg.content,
+    );
+  }
+
+  // 收到材料后若用户明确转入纯等待签字，状态切换为「等待审核」
+  const afterMaterialSignWait = [
+    { role: 'user', content: '先别开始，先发旧表' },
+    { role: 'assistant', content: '收到。' },
+    { role: 'user', content: '再补一个紧急程度字段' },
+    { role: 'assistant', content: '已记下紧急程度字段。' },
+    { role: 'user', content: '签完字以后我们就可以开始做' },
+  ];
+  assert.equal(countMaterialTurns(afterMaterialSignWait), 1);
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'chat',
+      waitState: 'waiting_materials',
+      materialTurns: countMaterialTurns(afterMaterialSignWait),
+      waitReason: '签完字以后我们就可以开始做',
+    })?.label,
+    '等待审核',
   );
   assert.equal(
     resolveComposerStatusBadge({
@@ -696,5 +774,90 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
   assert.ok(chatPageSrc.includes('data-testid="composer-system-status"'));
   assert.ok(chatPanelSrc.includes('data-testid="composer-system-status"'));
   assert.ok(chatPageSrc.includes("triggerSource: opts?.manual ? 'manual_button' : 'auto'"));
+  assert.ok(chatPageSrc.includes('doneMeta.buildAuthorized !== true'));
   assert.ok(chatPanelSrc.includes("triggerSource: 'auto'"));
+});
+
+test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, background statements, and field queries while preserving fulfilled release & first-turn direct build', () => {
+  // 1) 未发生条件（含无「等/待」的「负责人签完字以后我们就可以开始做」）
+  for (const cond of [
+    '负责人签完字以后我们就可以开始做',
+    '签完字以后我们就可以开始做',
+    '负责人签完字我们就可以开始做',
+    '签字后就可以开始做',
+    '审批通过后我们就可以开始做',
+    '老板批准之后就能开始开发',
+    '等负责人签完字，我们就可以开始做',
+    '只要负责人签字就能开始做',
+    '负责人还没签字，先记下来',
+    '预计下周开始做',
+    '打算明天开始生成',
+    '已经签字通过了，可以开始做了吗？',
+    '已经签字通过，不过先别开始，先确认下字段',
+  ]) {
+    assert.equal(hasExplicitBuildAuthorization(cond, false), false, `idle blocked: ${cond}`);
+    assert.equal(hasExplicitBuildAuthorization(cond, true), false, `waiting blocked: ${cond}`);
+    assert.equal(canEmitBuildDirective(cond, false), false, `canEmit blocked: ${cond}`);
+    assert.equal(shouldForceStartBuild(cond), false, `forceStart blocked: ${cond}`);
+    assert.equal(shouldBlockAutoBuild({ text: cond, buildWaitState: 'idle' }), true, `auto blocked: ${cond}`);
+  }
+  assert.equal(isDeferredBuildRequest('负责人签完字以后我们就可以开始做'), true);
+  assert.equal(isDeferredBuildRequest('签完字以后我们就可以开始做'), true);
+  assert.equal(nextBuildWaitState('idle', '负责人签完字以后我们就可以开始做'), 'waiting_materials');
+
+  // 2) 普通背景陈述 & 追问字段（白名单 fail-closed，绝不因默认 return true 放行）
+  for (const nonAuth of [
+    '我们产线目前用 Excel 做设备台账，每天三班倒。',
+    '去年我们建过一个报修系统。',
+    '这个表是用来做设备台账的。',
+    '这是设备字段说明：设备编号、名称、车间、状态、负责人。',
+    '普通操作员只能查看，管理员可以增删改。',
+    '发你一个 HTML 压缩包参考样式',
+    '请问设备编号字段怎么填',
+    '把所有字段含义说明一下',
+    '补充问一下状态枚举有哪些',
+    '没问题',
+    '字段没问题',
+    '好的',
+    '排序字段按默认',
+  ]) {
+    assert.equal(hasExplicitBuildAuthorization(nonAuth, false), false, `background/query blocked: ${nonAuth}`);
+    assert.equal(canEmitBuildDirective(nonAuth, false, '确认按以上方案开始生成吗？'), false, `model prose cannot authorize: ${nonAuth}`);
+    assert.equal(shouldBlockAutoBuild({ text: nonAuth, buildWaitState: 'idle' }), true, `auto blocked: ${nonAuth}`);
+  }
+
+  // 3) 同一会话条件满足后明确放行，以及 ready_to_build 后续非授权消息自动复位
+  for (const release of [
+    '已经签字通过，按当前方案开始做',
+    '负责人已经签完字了，现在按当前方案开始做',
+    '不用等签字了，现在开始做',
+    '审批已通过，按这个方案开始生成',
+  ]) {
+    assert.equal(isDeferredBuildRequest(release), false, `not deferred: ${release}`);
+    assert.equal(hasExplicitBuildAuthorization(release, true), true, `waiting release: ${release}`);
+    assert.equal(canEmitBuildDirective(release, true), true, `canEmit release: ${release}`);
+    assert.equal(shouldForceStartBuild(release), true, `forceStart release: ${release}`);
+    assert.equal(nextBuildWaitState('waiting_materials', release), 'ready_to_build', release);
+  }
+  assert.equal(nextBuildWaitState('ready_to_build', '我们车间每天三班倒。'), 'idle');
+  assert.equal(nextBuildWaitState('ready_to_build', '签完字以后我们就可以开始做'), 'waiting_materials');
+
+  // 4) 首轮明确要求直接创建（保留直达体验，且不被业务规则里的「提交后生成工单号 / 如果状态异常」误伤）
+  for (const direct of [
+    '直接创建一个纯静态单页设备巡检计数器，支持加一减一重置',
+    '帮我直接做一个科技蓝风格的个人番茄钟网页，单页HTML就行，直接生成',
+    '帮我做一个设备报修台账，包含提交后生成工单号、审批通过后自动通知、维修完成后归档',
+    '帮我做一个设备巡检页面，如果状态是异常就高亮红色',
+    '我们目前用 Excel 记账，帮我做一个线上设备台账',
+    '我想做一个设备点检统计看板',
+  ]) {
+    assert.equal(isDeferredBuildRequest(direct), false, `direct not deferred: ${direct}`);
+    assert.equal(hasExplicitBuildAuthorization(direct, false), true, `direct allowed: ${direct}`);
+    assert.equal(canEmitBuildDirective(direct, false), true, `direct canEmit: ${direct}`);
+  }
+  assert.equal(shouldForceStartBuild('直接创建一个纯静态单页设备巡检计数器'), true);
+
+  // 5) 已授权回合助手正文中含业务词「是否需要」不误拦 [[build]]，但明确「等你确认」仍拦截
+  assert.equal(isAssistantWaitingBeforeBuild('收到，正在创建设备台账（含是否需要维保字段）。'), false);
+  assert.equal(isAssistantWaitingBeforeBuild('字段已整理好，等你确认后再开始创建。'), true);
 });
