@@ -74,33 +74,79 @@ public class AskService {
     private static final java.util.regex.Pattern TEST_DIRECTIVE_PREFIX = java.util.regex.Pattern.compile(
             "^\\[(?:slowstream|doc|big|vue|confirm|turnlimit)\\]\\s*",
             java.util.regex.Pattern.CASE_INSENSITIVE);
-    /** 尚未发生的前置条件/未来时间/待审批触发（如「负责人签完字以后我们就可以开始做」「签完字就能开始」「审批通过后开始生成」「预计下周开始做」）：整轮否决并进入等待态 */
+    /** 进行中/尚未完成的会签、审批、签字或准备状态（整条消息语义：无需出现「等/走」，如「生产流程还在由工艺和安环部门会签」） */
+    private static final java.util.regex.Pattern PENDING_APPROVAL_OR_PROCESS_STATE = java.util.regex.Pattern.compile(
+            "(?:(?:还在|仍在|正在|尚在|目前在|当前在|还由|仍由|正由|尚由|目前由|当前由)[^\\n。！!]{0,26}"
+            + "(?:会签|联签|签字|签批|签核|核签|审批|审核|初审|复审|终审|内审|外审|评审|复核|核对|核准|批准|批复|批示|批阅|盖章|用印|确认|拍板|定稿|定案|过会|上会|立项|报批|送审|评估|走流程|流转|商议|拉通|核实)"
+            + "(?!中的?(?:工单|单据|任务|记录|列表|台账|申请|数据|事项|卡片))|"
+            + "(?:会签|联签|签字|签批|签核|核签|审批|审核|初审|复审|终审|内审|外审|评审|复核|核准|批准|批复|报批|送审|立项|过会|盖章|用印|定稿)"
+            + "(?:中(?![心的间]|的?(?:工单|单据|任务|记录|列表|台账|申请|数据|事项|卡片))|流程中|尚未完成|还没完|还没结束|未完成|未通过|还没通过|未过|待完成)|"
+            + "(?<!状态为)(?<!标记为)(?<!显示为)(?<!筛选)(?<!过滤)(?:等待|尚待|有待|亟待)[^\\n。！!]{0,18}"
+            + "(?:会签|联签|签字|签批|签核|核签|审批|审核|复审|终审|评审|复核|核准|批准|批复|批示|批阅|盖章|用印|确认|拍板|定稿|过会|同意|反馈|回复|放行|点头)|"
+            + "(?:还没|尚未|还未|暂未|仍未|未经)[^\\n。！!]{0,14}(?:会签|联签|签字|签完|签过|签批|签核|核签|审批|审核|审过|通过|批准|批复|批过|批完|批示|核准|盖章|用印|确认|拍板|定稿|评审|过会|对齐|准备好|备齐|收齐|补齐|凑齐|拿到|收到|到位|决定|想好|敲定|完成|出来|落地|点头|放行))");
+    /** 非功能描述场景下的前置审批/签批义务（如「方案还需要总经理批示」「评估报告须经总经理批过」） */
+    private static final java.util.regex.Pattern PREREQUISITE_APPROVAL_MODAL = java.util.regex.Pattern.compile(
+            "(?:需要|需|须|必须|要先|得先|还得|还要)(?:先)?(?:等|经|经过|由|找|让|报|送)?[^\\n。！!]{0,18}"
+            + "(?:会签|联签|签字|签批|签核|核签|审批|审核|复审|终审|评审|复核|核准|批准|批复|批示|批过|盖章|用印|拍板|定稿|过会|点头|放行)");
+    /** 处于构建动作之前的任意时间/条件后置词（结构化整句判定：如「系统评估报告经总经理批过之后，请直接创建台账页面」「老王看过以后直接搭建」） */
+    private static final java.util.regex.Pattern TEMPORAL_GATE_TAIL = java.util.regex.Pattern.compile(
+            "(?:之后|以后|过后|之时|的时候|的话|前提下|的前提下|"
+            + "(?:完|过|下来|出来|通过|到位|就绪|生效|签字|会签|盖章|用印|定稿|拍板|点头|放行|审批|审核|评审|批准|核准|过会|复核|确认|核对|补齐|收齐|备齐)(?:了)?后(?![端台续果期备面]))"
+            + "(?:[，,\\s]*(?:我(?:们)?|咱们|大家|团队|你|您|这边|这里|它)?(?:就|便|也|再|才|还)?(?:可以|能|能够|会|将|要)?)?$");
+    /** 处于构建动作之前的条件引导分句（如「等…」「待…」「如果…」「只要…」「须经…」「当…」） */
+    private static final java.util.regex.Pattern CONDITIONAL_GATE_LEAD = java.util.regex.Pattern.compile(
+            "^(?:(?:等到?|待到?)|如果|假如|要是|万一|一旦|倘若|假设|只要|只有|除非|若|若是|须经|需经|待经|当).+");
+    /** 已完成/已满足标记（如「已经审批通过」「总经理已批过」「不用等签字了」） */
+    private static final java.util.regex.Pattern FULFILLED_COMPLETION_MARKER = java.util.regex.Pattern.compile(
+            "(?:已经|(?<![不得可])已(?:经)?(?:完成|通过|签|批|审|核|会签|盖|用印|确认|定稿|拍板|发完|传完|补齐|收齐|备齐|齐|好|到位|拿到|收到|就绪|生效|过会)|不用等|不必等|无需等|无需再等|不再等|别等)");
+    /** 未出现「已经/已」时的被动审批前置分句（如「经总经理批过，请直接创建台账页面」） */
+    private static final java.util.regex.Pattern UNFULFILLED_PASSIVE_GATE = java.util.regex.Pattern.compile(
+            "(?:^|[，,\\s])(?:经|经过|待经|须经|需经|由)[^\\n，,。！!]{1,16}(?:批过|批完|批准|批复|批示|批阅|签过|签完|签字|签批|签核|会签|联签|审过|审完|审批|审核|核过|核准|复核|评审|看过|确认|同意|拍板|盖章|用印|过会|放行|点头)(?!了$)");
+    /** 裸完成事件 + 后续分句以「就/便/再/才」触发（无「已经/已」时表示「一旦…就…」未发生条件，如「总经理批过就请直接创建」） */
+    private static final java.util.regex.Pattern BARE_GATE_EVENT_TAIL = java.util.regex.Pattern.compile(
+            "(?:批过|批完|批下来|签过|签完字?|签字|签批|签核|会签完?|联签完?|审过|审完|审批通过|审核通过|评审通过|批准|批复|核准|拍板|定稿|定下来|敲定|确认过|确认完|核对完|讨论完|聊完|开完会|改完|整理完|补齐|收齐|凑齐|备齐|发完|传完|拿到|收到|到位|开通|盖章|用印|过会|点头|放行|出来|下来)$");
+    private static final java.util.regex.Pattern CONTINGENT_CONSEQUENCE_LEAD = java.util.regex.Pattern.compile(
+            "^(?:我(?:们)?|咱们|大家|团队|你|您|这边|这里)?(?:就|便|再|才)");
+    /** 置于构建动作之后的后置等待/条件分句（如「请直接创建台账页面，等总经理批过之后」） */
+    private static final java.util.regex.Pattern TRAILING_GATE_CLAUSE = java.util.regex.Pattern.compile(
+            "^(?:(?:等到?|待到?|前提是|须等|要等|需等|等一下|除非).+|"
+            + "(?:经|经过)[^\\n，,。！!]{1,14}(?:批|签|审|核|会签|确认|过会|盖章)[^\\n，,。！!]{0,6}(?:之后|以后|过后|后)|"
+            + "[^\\n，,。！!]{0,16}(?:签完字?|批过|批完|会签完?|审批通过|审核通过|评审通过|盖章|用印|定稿|拍板|过会)(?:之后|以后|过后|后))$");
+    /** 句内构建动作锚点（用于定位前置条件 prefix，覆盖「请直接创建台账页面」「开始做」「帮我生成」等） */
+    private static final java.util.regex.Pattern INLINE_BUILD_ANCHOR = java.util.regex.Pattern.compile(
+            "(?:(?:我(?:们)?|咱们|大家|你|您)?(?:就|便|也|再|才)?(?:可以|能|能够|会|将|要)?(?:请|麻烦|帮我|帮忙|给我)?(?:正式|直接|立刻|马上|立即|现在)?"
+            + "(?:开始(?:做|生成|开发|创建|搭建|构建|执行)?|动手(?:做|写|吧)?|开工|开干|"
+            + "直接(?:做|写|建|生成|开发|创建|搭建|构建)|立刻(?:生成|创建|开发|搭建|构建|开始)|立即(?:执行|生成|创建|开始)|马上(?:生成|创建|开发|开始)|"
+            + "按(?:照)?(?:当前|这个|以上|这份|上述|该|你的|默认)?(?:方案|计划|需求|原型|页面)(?:直接|立刻|马上)?(?:开始|做|生成|开发|创建|搭建|构建|动手|开工|执行)|"
+            + "(?:请|麻烦|帮我|帮忙|给我|我要|我想)(?:直接|立刻|马上|立即)?(?:做|写|建|生成|开发|创建|搭建|构建)(?!过)))");
+    /** 尚未发生的前置条件/未来时间/待审批触发（如「负责人签完字以后我们就可以开始做」「系统评估报告经总经理批过之后，请直接创建台账页面」「生产流程还在由工艺和安环部门会签」）：整轮否决并进入等待态 */
     private static final java.util.regex.Pattern UNFULFILLED_CONDITION = java.util.regex.Pattern.compile(
-            "(?:(?:签完字?|签好字?|签字|签批|盖章|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|评审(?:通过|完|完成)?|复核(?:通过|完|完成)?|"
-            + "核对(?:完|完成|好)?|确认(?:完|完成|好)?|通过|同意|批准|批复|批下来|回复|反馈|拍板|定稿|定案|定下来|定好|确定|敲定|搞定|落实|"
-            + "对齐|沟通(?:完|好)?|讨论(?:完|好)?|聊完|看完|读完|检查(?:完|好)?|验收(?:通过|完)?|测试(?:通过|完)?|修改(?:完|好)?|调整(?:完|好)?|"
+            "(?:(?:签完字?|签好字?|签字|签过|签批|签核|核签|会签(?:完|完成)?|联签(?:完|完成)?|盖章|用印|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|审过|复审(?:通过|完)?|终审(?:通过|完)?|评审(?:通过|完|完成)?|复核(?:通过|完|完成)?|"
+            + "核对(?:完|完成|好)?|核准|确认(?:过|完|完成|好)?|通过|同意|批准|批复|批过|批完|批好|批示|批阅|批下来|回复|反馈|拍板|点头|放行|定稿|定案|定下来|定好|确定|敲定|搞定|落实|过会|上会|立项|"
+            + "对齐|沟通(?:完|好)?|讨论(?:完|好)?|聊完|看过|看完|读完|检查(?:完|好)?|验收(?:通过|完)?|测试(?:通过|完)?|修改(?:完|好)?|调整(?:完|好)?|"
             + "整理(?:完|好)?|梳理(?:完|好)?|收集(?:完|齐)?|补充(?:完|齐)?|补齐|收齐|凑齐|备齐|发齐|传齐|发完|传完|给完|交完|提交(?:完)?|上传(?:完)?|"
-            + "拿到|收到|获取|到位|就绪|就位|准备好|备好|开完会|散会|结束|完成|完事|办完|做完|写完|改完|跑通|打通|开通|接入|生效|回来|到岗|上班|下发|发布|上线|"
-            + "[\\u4e00-\\u9fff]完(?:成|毕|事|字|会|料|表|稿)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))"
+            + "拿到|收到|获取|到位|就绪|就位|准备好|备好|开完会|散会|结束|完成|完事|办完|做完|写完|改完|跑通|打通|开通|接入|生效|回来|到岗|上班|下发|发布|上线|出来|下来|"
+            + "[\\u4e00-\\u9fff][完过](?:成|毕|事|字|会|料|表|稿)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))"
             + "[，,、\\s]*(?:我(?:们)?|咱们|大家|团队|你|您|这边|这里|它)?[，,\\s]*(?:就|便|也|再|才|还)?(?:可以|能|能够|会|将|要|继续|准备|打算)?"
-            + "(?:正式|直接|立刻|马上|立即|一起|按[^\\n。！!，,]{0,10})?"
-            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|建应用|创建应用|"
-            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板)|开发|搭建|构建|写代码|"
+            + "(?:请|请你|麻烦|帮我|帮忙|给我|替我)?(?:正式|直接|立刻|马上|立即|一起|按[^\\n。！!，,]{0,10})?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|建应用|"
+            + "创建(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张])|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张])|开发|搭建|构建|写代码|"
             + "执行(?=[，,。！!？?\\s]|$|吧|啦|了|计划|方案|构建|生成|开发)|通知你|告诉你|再说|再定|再聊|再看|发你|给你|"
             + "做(?=[，,。！!？?\\s]|$|吧|啦|了|起来|这个|它|应用|系统|页面|台账|看板|一?[个份套张]))|"
-            + "(?<!已经)(?<!已)(?:签完字?|签字|签批|盖章|审批通过|审核通过|评审通过|批准|批复|批下来|拍板|定稿|定下来|敲定|确认完|核对完|讨论完|聊完|开完会|改完|整理完|补齐|收齐|凑齐|备齐|发完|传完|拿到|收到|到位|开通)"
-            + "[，,\\s]*(?:我们|咱们|大家|你|您|我|这边)?(?:就|便)(?:可以|能|能够|会|直接|立刻|马上)?"
-            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|"
-            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|"
-            + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|批复|到位|回来|开完会|齐|完)"
-            + "[，,\\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|开始|动手|开工|做|开发|生成|写|建|搭建|构建)|"
-            + "(?:还没|尚未|还未)(?:签字|签完|签批|盖章|审批|审核|通过|批准|批复|确认|拍板|定稿|评审|对齐|准备好|备齐|收齐|补齐|凑齐|拿到|收到|到位|决定|想好|敲定)|"
-            + "(?:还在|正在)(?:等|走)(?:负责人|领导|老板|主管|部门|法务|安全)?(?:审批|审核|签字|签批|评审|确认|流程|盖章)|"
+            + "(?<!已经)(?<!已)(?:签完字?|签字|签过|签批|签核|会签完?|联签完?|盖章|用印|审批通过|审核通过|评审通过|批准|批复|批过|批完|批下来|核准|拍板|点头|放行|过会|定稿|定下来|敲定|确认过|确认完|核对完|讨论完|聊完|开完会|改完|整理完|补齐|收齐|凑齐|备齐|发完|传完|拿到|收到|到位|开通)"
+            + "[，,\\s]*(?:我们|咱们|大家|你|您|我|这边)?(?:就|便)(?:可以|能|能够|会)?(?:请|麻烦|帮我|帮忙|给我)?(?:直接|立刻|马上|立即)?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|"
+            + "创建(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张])|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张]))|"
+            + "(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\\n。！!]{0,20}(?:审核|审批|复审|终审|会签|联签|确认|通过|同意|回复|拍板|点头|放行|定下来|敲定|评审|过会|签完字?|签字|签批|签核|盖章|用印|定稿|批准|批复|批过|批示|核准|到位|回来|开完会|齐|完)"
+            + "[，,\\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|请|帮我|直接|开始|动手|开工|做|开发|生成|创建|写|建|搭建|构建)|"
             + "(?:明天|后天|大后天|下周[一二三四五六日天]?|下个?月|月底|年底|今晚|明早|明天[上下]午|过[两几]天|下个?阶段|稍后|晚点|晚些(?:时候)?|届时|到时候|到时|"
             + "预计|预期|有望|大概|大约|可能|也许|或许|打算|(?<!这个)(?<!当前)(?<!以上)(?<!这份)(?<!上述)(?<!该)(?<!按)(?<!执行)计划(?:在|于|等|下|明|后|稍|晚))"
-            + "[^\\n。！!]{0,16}(?:再|才|就|可以|能|会|要)?(?:正式|直接)?"
-            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|创建应用|"
-            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板))|"
+            + "[^\\n。！!]{0,16}(?:再|才|就|可以|能|会|要)?(?:请|帮我)?(?:正式|直接)?"
+            + "(?:开始|动手|开工|开干|启动(?=[，,。！!？?\\s]|$|开发|生成|构建|创建|搭建|项目|任务)|开发|搭建|构建|"
+            + "创建(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张])|"
+            + "生成(?=[，,。！!？?\\s]|$|吧|啦|了|应用|页面|网站|系统|代码|项目|工具|台账|看板|表单|工作台|单页|一?[个份套张]))|"
             + "(?:应该|似乎|好像|大概)(?:可以|能)?(?:开始|动手|开工|生成|开发|创建|搭建|构建)[^\\n。！!]{0,6}吧|"
             + "准备(?!(?:好了?|完毕|完成|齐全|齐了?))(?:开始|动手|开工|做成|做一个?|写一个?|建一个?|生成|开发|创建|搭建|构建))");
     /** 用户明确表示暂缓构建/仍在分步提供材料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」「先别开始做，我会分两次给你材料」）：绝不强催或触发 [[build]] */
@@ -279,9 +325,101 @@ public class AskService {
         return false;
     }
 
+    /**
+     * 按整条消息结构化判断条件是否尚未满足：
+     * 1) 进行中/未完成的会签、审批、签批状态（如「生产流程还在由工艺和安环部门会签」）；
+     * 2) 构建/开工分句之前的任意时间/条件门控分句（如「系统评估报告经总经理批过之后，请直接创建台账页面」）；
+     * 3) 构建/开工分句之后的后置等待/条件分句（如「请直接创建台账页面，等总经理批过之后」）；
+     * 同时不误伤放在直达创建命令之后的应用功能描述（如「帮我做一个报修台账，包含提交后生成工单号、工单关闭需要主管审批」）。
+     */
+    private static boolean sentenceHasUnfulfilledCondition(String sentence) {
+        if (sentence == null || sentence.isBlank()) return false;
+        if (UNFULFILLED_CONDITION.matcher(sentence).find()
+                || PENDING_APPROVAL_OR_PROCESS_STATE.matcher(sentence).find()) {
+            return true;
+        }
+        String[] rawClauses = CLAUSE_SPLIT.split(sentence);
+        List<String> clauses = new ArrayList<>(rawClauses.length);
+        for (String rc : rawClauses) {
+            String t = rc.trim();
+            if (!t.isEmpty()) clauses.add(t);
+        }
+        if (clauses.isEmpty()) return false;
+
+        int buildIdx = -1;
+        int inlineBuildStart = -1;
+        for (int i = 0; i < clauses.size(); i++) {
+            String c = clauses.get(i);
+            var m = INLINE_BUILD_ANCHOR.matcher(c);
+            if (m.find()) {
+                buildIdx = i;
+                inlineBuildStart = m.start();
+                break;
+            }
+            if (DIRECT_IMPERATIVE_BUILD.matcher(c).find()
+                    || WAITING_RELEASE_START.matcher(c).find()
+                    || START_REQUEST.matcher(c).find()) {
+                buildIdx = i;
+                inlineBuildStart = 0;
+                break;
+            }
+        }
+        // 纯状态/非构建句：若含前置审批义务（如「评估报告还需要总经理批示」），按未满足条件等待
+        if (buildIdx < 0) {
+            return PREREQUISITE_APPROVAL_MODAL.matcher(sentence).find();
+        }
+        String buildClause = clauses.get(buildIdx);
+        String inlinePrefix = inlineBuildStart > 0 ? buildClause.substring(0, inlineBuildStart).trim() : "";
+        if (!inlinePrefix.isEmpty() && isUnfulfilledGatePrefix(inlinePrefix, buildClause.substring(inlineBuildStart).trim())) {
+            return true;
+        }
+        for (int i = 0; i < buildIdx; i++) {
+            String prev = clauses.get(i);
+            if (PREREQUISITE_APPROVAL_MODAL.matcher(prev).find()) return true;
+            if (isUnfulfilledGatePrefix(prev, i == buildIdx - 1 ? buildClause : clauses.get(i + 1))) {
+                return true;
+            }
+        }
+        for (int i = buildIdx + 1; i < clauses.size(); i++) {
+            if (TRAILING_GATE_CLAUSE.matcher(clauses.get(i)).find()) return true;
+        }
+        return false;
+    }
+
+    private static boolean isUnfulfilledGatePrefix(String prefix, String nextClause) {
+        if (prefix == null || prefix.isBlank()) return false;
+        if (TEMPORAL_GATE_TAIL.matcher(prefix).find()) {
+            return true;
+        }
+        boolean fulfilled = FULFILLED_COMPLETION_MARKER.matcher(prefix).find();
+        if (!fulfilled && CONDITIONAL_GATE_LEAD.matcher(prefix).find()) {
+            return true;
+        }
+        if (!fulfilled && UNFULFILLED_PASSIVE_GATE.matcher(prefix).find()) {
+            return true;
+        }
+        if (!fulfilled && BARE_GATE_EVENT_TAIL.matcher(prefix).find()
+                && nextClause != null && CONTINGENT_CONSEQUENCE_LEAD.matcher(nextClause).find()) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean hasUnfulfilledWholeMessageCondition(String unquoted) {
+        if (unquoted == null || unquoted.isBlank()) return false;
+        if (UNFULFILLED_CONDITION.matcher(unquoted).find()
+                || PENDING_APPROVAL_OR_PROCESS_STATE.matcher(unquoted).find()) {
+            return true;
+        }
+        for (String s : splitSentences(unquoted)) {
+            if (sentenceHasUnfulfilledCondition(s)) return true;
+        }
+        return false;
+    }
+
     private static boolean sentenceHasBuildBlocker(String sentence) {
         if (sentence == null || sentence.isBlank()) return false;
-        return UNFULFILLED_CONDITION.matcher(sentence).find()
+        return sentenceHasUnfulfilledCondition(sentence)
                 || TEMPORAL_PRECONDITION.matcher(sentence).find()
                 || QUESTION_OR_CONFIRM.matcher(sentence).find()
                 || HYPOTHETICAL_CONDITIONAL.matcher(sentence).find()
@@ -296,7 +434,7 @@ public class AskService {
     private static boolean hasWholeTurnBuildVeto(String unquoted) {
         if (unquoted == null || unquoted.isBlank()) return true;
         if (DEFER_BUILD_REQUEST.matcher(unquoted).find()
-                || UNFULFILLED_CONDITION.matcher(unquoted).find()
+                || hasUnfulfilledWholeMessageCondition(unquoted)
                 || TRAILING_CAVEAT.matcher(unquoted).find()
                 || HESITATION_OR_OPTION_QUESTION.matcher(unquoted).find()) {
             return true;
@@ -326,7 +464,7 @@ public class AskService {
         String unquoted = stripQuotedMentions(clean);
         return !unquoted.isEmpty()
                 && (DEFER_BUILD_REQUEST.matcher(unquoted).find()
-                || UNFULFILLED_CONDITION.matcher(unquoted).find()
+                || hasUnfulfilledWholeMessageCondition(unquoted)
                 || TRAILING_CAVEAT.matcher(unquoted).find());
     }
 

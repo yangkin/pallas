@@ -628,6 +628,13 @@ class GroupDAutonomyTest extends IntegrationTest {
                 "签完字以后我们就可以开始做",
                 "负责人签完字我们就可以开始做",
                 "审批通过后我们就可以开始做",
+                "生产流程还在由工艺和安环部门会签",
+                "系统评估报告经总经理批过之后，请直接创建台账页面",
+                "系统评估报告经总经理批过之后请直接创建台账页面",
+                "总经理批过就请直接创建台账页面",
+                "请直接创建台账页面，等总经理批过之后",
+                "总监点头以后，帮我直接搭建看板",
+                "评估报告还需要总经理批示",
                 "预计下周开始做",
                 "我们产线目前用 Excel 做设备台账，每天三班倒。",
                 "去年我们建过一个报修系统。",
@@ -645,6 +652,13 @@ class GroupDAutonomyTest extends IntegrationTest {
         }
         assertThat(AskService.isDeferredBuildRequest("负责人签完字以后我们就可以开始做")).isTrue();
         assertThat(AskService.isDeferredBuildRequest("签完字以后我们就可以开始做")).isTrue();
+        assertThat(AskService.isDeferredBuildRequest("生产流程还在由工艺和安环部门会签")).isTrue();
+        assertThat(AskService.isDeferredBuildRequest("系统评估报告经总经理批过之后，请直接创建台账页面")).isTrue();
+        assertThat(AskService.hasExplicitBuildAuthorization("已经审批通过，按当前方案开始做", true)).isTrue();
+        assertThat(AskService.hasExplicitBuildAuthorization("总经理已经批过了，请直接创建台账页面", true)).isTrue();
+        assertThat(AskService.hasExplicitBuildAuthorization("帮我做一个设备报修台账，工单关闭需要主管审批确认", false)).isTrue();
+        assertThat(AskService.hasExplicitBuildAuthorization("帮我做一个审批中的工单统计看板", false)).isTrue();
+        assertThat(AskService.hasExplicitBuildAuthorization("帮我做一个设备台账，只是配色要简洁一点", false)).isTrue();
 
         Client c = client();
         // 2) 同一会话先发「负责人签完字以后我们就可以开始做」→ 即使助手落库 [[build:开发网站]] 与“正在创建”正文，/build（含 auto 与省略 triggerSource）仍 409 BUILD_NOT_AUTHORIZED
@@ -673,9 +687,24 @@ class GroupDAutonomyTest extends IntegrationTest {
         assertThat(c.ok(c.get("/api/conversations/" + convSign)).path("buildWaitState").asText()).isEqualTo("waiting_materials");
         assertThat(c.post("/api/conversations/" + convSign + "/build", Map.of("triggerSource", "auto")).status()).isEqualTo(409);
 
-        // 同一会话发「已经签字通过，按当前方案开始做」→ buildAuthorized=true、ready_to_build，并发双发 /build 严格只创建 1 个应用
+        // 同一会话再发会签进行中 + 经总经理批过之后请直接创建 → 保持 waiting_materials，仍 409 BUILD_NOT_AUTHORIZED
+        for (String pendingTurn : List.of(
+                "生产流程还在由工艺和安环部门会签",
+                "[slowstream] 系统评估报告经总经理批过之后，请直接创建台账页面"
+        )) {
+            Client.Res pAsk = c.send("POST", "/api/conversations/" + convSign + "/ask",
+                    Map.of("content", pendingTurn),
+                    Map.of("Accept", "text/event-stream"));
+            assertThat(pAsk.status()).isEqualTo(200);
+            assertThat(pAsk.body()).doesNotContain("[[build").contains("\"buildAuthorized\":false");
+            assertThat(c.ok(c.get("/api/conversations/" + convSign)).path("buildWaitState").asText()).isEqualTo("waiting_materials");
+            assertThat(c.post("/api/conversations/" + convSign + "/build", Map.of("triggerSource", "auto")).code())
+                    .isEqualTo("BUILD_NOT_AUTHORIZED");
+        }
+
+        // 同一会话发「已经审批通过，按当前方案开始做」→ buildAuthorized=true、ready_to_build，并发双发 /build 严格只创建 1 个应用
         Client.Res signedAsk = c.send("POST", "/api/conversations/" + convSign + "/ask",
-                Map.of("content", "已经签字通过，按当前方案开始做"),
+                Map.of("content", "已经审批通过，按当前方案开始做"),
                 Map.of("Accept", "text/event-stream"));
         assertThat(signedAsk.status()).isEqualTo(200);
         assertThat(signedAsk.body()).contains("\"buildAuthorized\":true");

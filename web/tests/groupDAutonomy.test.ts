@@ -662,21 +662,43 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
     );
   }
 
-  // 等待签字/审批态 + 后续纯提问：持续显示「等待审核」，绝不显示「已收到补充材料」
+  // 等待签字/审批态 + 后续纯提问 / 会签进行中：持续显示「等待负责人签字」与「签字通过后，回复「按当前方案开始做」」，绝不显示「已收到补充材料」
   const signWaitMsgs = [
     { role: 'user', content: '负责人签完字以后我们就可以开始做' },
     { role: 'assistant', content: '好的，等签字通过后告诉我再开始。' },
     { role: 'user', content: '状态字段有哪些可选值？' },
   ];
   assert.equal(countMaterialTurns(signWaitMsgs), 1);
+  const signBadge = resolveComposerStatusBadge({
+    surface: 'chat',
+    waitState: 'waiting_materials',
+    materialTurns: countMaterialTurns(signWaitMsgs),
+    waitReason: '负责人签完字以后我们就可以开始做',
+  });
+  assert.equal(signBadge?.label, '等待负责人签字');
+  assert.equal(signBadge?.detail, '签字通过后，回复「按当前方案开始做」');
+
+  // 实测 1：「生产流程还在由工艺和安环部门会签」（>16 字）保持等待审核/签字，绝不误计为已收到补充材料
+  assert.equal(isDeferredBuildRequest('生产流程还在由工艺和安环部门会签'), true);
+  assert.equal(isSupplementaryMaterialTurn({ role: 'user', content: '生产流程还在由工艺和安环部门会签' }), false);
+  assert.equal(
+    isSupplementaryMaterialTurn({ role: 'user', content: '系统评估报告经总经理批过之后，请直接创建台账页面' }),
+    false,
+  );
+  const countersignMsgs = [
+    { role: 'user', content: '我们先整理设备台账方案，签完字以后再开始' },
+    { role: 'assistant', content: '好的。' },
+    { role: 'user', content: '生产流程还在由工艺和安环部门会签' },
+  ];
+  assert.equal(countMaterialTurns(countersignMsgs), 1);
   assert.equal(
     resolveComposerStatusBadge({
       surface: 'chat',
       waitState: 'waiting_materials',
-      materialTurns: countMaterialTurns(signWaitMsgs),
-      waitReason: '负责人签完字以后我们就可以开始做',
+      materialTurns: countMaterialTurns(countersignMsgs),
+      waitReason: '生产流程还在由工艺和安环部门会签',
     })?.label,
-    '等待审核',
+    '等待负责人签字',
   );
 
   // 确实提供实质材料（内联规则/CSV/附件）才显示「已收到补充材料」
@@ -704,7 +726,7 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
     );
   }
 
-  // 收到材料后若用户明确转入纯等待签字，状态切换为「等待审核」
+  // 收到材料后若用户明确转入纯等待签字/会签，状态切换为「等待负责人签字」
   const afterMaterialSignWait = [
     { role: 'user', content: '先别开始，先发旧表' },
     { role: 'assistant', content: '收到。' },
@@ -720,7 +742,7 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
       materialTurns: countMaterialTurns(afterMaterialSignWait),
       waitReason: '签完字以后我们就可以开始做',
     })?.label,
-    '等待审核',
+    '等待负责人签字',
   );
   assert.equal(
     resolveComposerStatusBadge({
@@ -775,11 +797,22 @@ test('Scenario 12: no spurious retry banner under awaiting-confirm replies and a
   assert.ok(chatPanelSrc.includes('data-testid="composer-system-status"'));
   assert.ok(chatPageSrc.includes("triggerSource: opts?.manual ? 'manual_button' : 'auto'"));
   assert.ok(chatPageSrc.includes('doneMeta.buildAuthorized !== true'));
+  // 审核/等待横条必须收进 .conversation-composer 内部顶部，且 waiting_materials 期间隐藏「开始生成」
+  assert.ok(chatPageSrc.includes('className="conversation-composer-status"'));
+  assert.ok(
+    chatPageSrc.indexOf('composer conversation-composer') < chatPageSrc.indexOf('conversation-composer-status'),
+    'status bar must render inside conversation-composer',
+  );
+  assert.ok(
+    chatPageSrc.indexOf('conversation-composer-status') < chatPageSrc.indexOf('aria-label="继续输入消息"'),
+    'status bar must render above textarea inside composer',
+  );
+  assert.ok(chatPageSrc.includes("const showManualStart = !data?.appId && !building && waitState === 'ready_to_build';"));
   assert.ok(chatPanelSrc.includes("triggerSource: 'auto'"));
 });
 
 test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, background statements, and field queries while preserving fulfilled release & first-turn direct build', () => {
-  // 1) 未发生条件（含无「等/待」的「负责人签完字以后我们就可以开始做」）
+  // 1) 未发生条件（含无「等/待」的「负责人签完字以后我们就可以开始做」、被动门控「系统评估报告经总经理批过之后，请直接创建台账页面」、进行中会签「生产流程还在由工艺和安环部门会签」）
   for (const cond of [
     '负责人签完字以后我们就可以开始做',
     '签完字以后我们就可以开始做',
@@ -790,6 +823,15 @@ test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, b
     '等负责人签完字，我们就可以开始做',
     '只要负责人签字就能开始做',
     '负责人还没签字，先记下来',
+    '生产流程还在由工艺和安环部门会签',
+    '系统评估报告经总经理批过之后，请直接创建台账页面',
+    '系统评估报告经总经理批过之后请直接创建台账页面',
+    '总经理批过就请直接创建台账页面',
+    '请直接创建台账页面，等总经理批过之后',
+    '安环部门盖章之后，开始做吧',
+    '总监点头以后，帮我直接搭建看板',
+    '老王看过以后直接创建页面',
+    '评估报告还需要总经理批示',
     '预计下周开始做',
     '打算明天开始生成',
     '已经签字通过了，可以开始做了吗？',
@@ -803,7 +845,11 @@ test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, b
   }
   assert.equal(isDeferredBuildRequest('负责人签完字以后我们就可以开始做'), true);
   assert.equal(isDeferredBuildRequest('签完字以后我们就可以开始做'), true);
+  assert.equal(isDeferredBuildRequest('生产流程还在由工艺和安环部门会签'), true);
+  assert.equal(isDeferredBuildRequest('系统评估报告经总经理批过之后，请直接创建台账页面'), true);
   assert.equal(nextBuildWaitState('idle', '负责人签完字以后我们就可以开始做'), 'waiting_materials');
+  assert.equal(nextBuildWaitState('idle', '生产流程还在由工艺和安环部门会签'), 'waiting_materials');
+  assert.equal(nextBuildWaitState('idle', '系统评估报告经总经理批过之后，请直接创建台账页面'), 'waiting_materials');
 
   // 2) 普通背景陈述 & 追问字段（白名单 fail-closed，绝不因默认 return true 放行）
   for (const nonAuth of [
@@ -828,7 +874,10 @@ test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, b
 
   // 3) 同一会话条件满足后明确放行，以及 ready_to_build 后续非授权消息自动复位
   for (const release of [
+    '已经审批通过，按当前方案开始做',
     '已经签字通过，按当前方案开始做',
+    '总经理已经批过了，请直接创建台账页面',
+    '工艺和安环部门已经会签完成，按当前方案开始做',
     '负责人已经签完字了，现在按当前方案开始做',
     '不用等签字了，现在开始做',
     '审批已通过，按这个方案开始生成',
@@ -847,7 +896,10 @@ test('Scenario 13: fail-closed create-page auth blocks unfulfilled conditions, b
     '直接创建一个纯静态单页设备巡检计数器，支持加一减一重置',
     '帮我直接做一个科技蓝风格的个人番茄钟网页，单页HTML就行，直接生成',
     '帮我做一个设备报修台账，包含提交后生成工单号、审批通过后自动通知、维修完成后归档',
+    '帮我做一个设备报修台账，工单关闭需要主管审批确认',
+    '帮我做一个审批中的工单统计看板',
     '帮我做一个设备巡检页面，如果状态是异常就高亮红色',
+    '帮我做一个设备台账，只是配色要简洁一点',
     '我们目前用 Excel 记账，帮我做一个线上设备台账',
     '我想做一个设备点检统计看板',
   ]) {

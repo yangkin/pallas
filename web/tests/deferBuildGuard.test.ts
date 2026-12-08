@@ -25,6 +25,8 @@ test('DEFER_BUILD_REQUEST blocks premature auto-build on hold-off phrases while 
     '负责人签完字以后我们就可以开始做',
     '签完字以后我们就可以开始做',
     '审批通过后我们就可以开始做',
+    '生产流程还在由工艺和安环部门会签',
+    '系统评估报告经总经理批过之后，请直接创建台账页面',
   ];
   for (const s of deferred) {
     assert.equal(DEFER.test(s), true, `should defer: ${s}`);
@@ -36,6 +38,7 @@ test('DEFER_BUILD_REQUEST blocks premature auto-build on hold-off phrases while 
     'HTML页面发你了，现在基于这个页面开始开发吧',
     '就按这个开始',
     '已经签字通过，按当前方案开始做',
+    '已经审批通过，按当前方案开始做',
     '直接创建一个静态计数器',
   ];
   for (const s of starts) {

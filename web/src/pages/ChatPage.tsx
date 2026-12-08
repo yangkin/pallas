@@ -194,7 +194,7 @@ const stripBuildMarker = (text: string) =>
 const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/i.test(text);
 /** 用户明确表示暂缓构建/未发生条件/分步给料表达（供 deferBuildGuard 单测直读，与 workbenchHelpers 保持一致） */
 export const DEFER_BUILD_REQUEST =
-  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\n。！!]{0,20}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|齐|完)[，,\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|开始|动手|开工|做|开发|生成|写)|(?:签完字?|签好字?|签字|签批|盖章|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|评审(?:通过|完|完成)?|批准|批复|拍板|定稿|定下来|确认(?:完|完成)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))[，,、\s]*(?:我(?:们)?|咱们|你|您)?[，,\s]*(?:就|便|也|再|才)?(?:可以|能|能够|会|将|要)?(?:开始|动手|开工|开发|搭建|构建|生成(?=[，,。！!？?\s]|$|吧|应用|页面|网站|系统|代码|项目)|做(?=[，,。！!？?\s]|$|吧|应用|系统|页面))|(?<!已经)(?<!已)(?:签完字?|签字|审批通过|审核通过|评审通过|批准|拍板|定稿)[，,\s]*(?:我们|咱们|你|您|我)?(?:就|便)(?:可以|能|能够|会)?(?:开始|动手|开工|开发|搭建|构建|生成(?=[，,。！!\s]|$|吧|应用|页面|网站|系统|代码|项目))|(?:还没|尚未|还未)(?:签字|签完|审批|审核|通过|批准|确认|拍板|定稿|评审|准备好|收齐|补齐)|(?:还缺|还差|缺少|少了|缺了?|差了?)[^\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容|规则|权限)|(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!无需)(?<!不再)(?:等到|待到|等|待)[^\n。！!]{0,20}(?:审核|审批|会签|联签|确认|通过|同意|回复|拍板|定下来|敲定|评审|签完字?|签字|签批|盖章|定稿|批准|批过|齐|完)[，,\s]*(?:后|之后|以后|过后|再|才|就|便|可以|能|我们|咱们|请|帮我|直接|开始|动手|开工|做|开发|生成|创建|写)|(?:签完字?|签好字?|签字|签批|会签(?:完)?|盖章|审批(?:通过|完|完成)?|审核(?:通过|完|完成)?|评审(?:通过|完|完成)?|批准|批复|批过|批完|拍板|定稿|定下来|确认(?:过|完|完成)?)(?:了)?(?:之后|以后|过后|后(?![端台续果期备面]))[，,、\s]*(?:我(?:们)?|咱们|你|您)?[，,\s]*(?:就|便|也|再|才)?(?:可以|能|能够|会|将|要)?(?:请|麻烦|帮我|帮忙|给我)?(?:正式|直接|立刻|马上)?(?:开始|动手|开工|开发|搭建|构建|创建(?=[，,。！!？?\s]|$|吧|应用|页面|网站|系统|代码|项目|台账|看板)|生成(?=[，,。！!？?\s]|$|吧|应用|页面|网站|系统|代码|项目|台账|看板)|做(?=[，,。！!？?\s]|$|吧|应用|系统|页面|台账|看板))|(?<!已经)(?<!已)(?:签完字?|签字|会签完?|审批通过|审核通过|评审通过|批准|批过|拍板|定稿)[，,\s]*(?:我们|咱们|你|您|我)?(?:就|便)(?:可以|能|能够|会)?(?:请|直接)?(?:开始|动手|开工|开发|搭建|构建|创建|生成)|(?:还在|仍在|正在|尚在|还由|仍由|正由)[^\n。！!]{0,26}(?:会签|联签|签字|签批|签核|审批|审核|评审|复核|核准|批准|批示|盖章|拍板|定稿|过会|立项|报批|送审)|(?:还没|尚未|还未|暂未|仍未)(?:会签|签字|签完|签过|审批|审核|通过|批准|批过|确认|拍板|定稿|评审|准备好|收齐|补齐)|(?:还缺|还差|缺少|少了|缺了?|差了?)[^\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容|规则|权限)|(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
 export const START_REQUEST = /(?<![别不勿没非无再才后就])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|现在开始|开始吧|动手做|动手写|动手吧|开工|开干|直接做|直接生成|直接创建|直接开发|直接搭建|直接构建|立刻生成|立刻创建|立即执行|立即创建|马上生成|马上开始|马上创建|生成吧|写吧|(?:就)?按(?:照)?(?:你的|默认|这个|当前|以上|这份|上述|该)(?:默认)?(?:方案|计划)?(?:直接|立刻|马上|立即|正式)?(?:开始|做|生成|开发|创建|搭建|构建|动手|开工|执行)|材料齐了[^\n。！!]{0,16}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 const STARTED_CLAIM = /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
@@ -1061,24 +1061,25 @@ export function ChatPage() {
 
       <div className="conversation-composer-wrap">
         <div className="conversation-composer-inner">
-          {composerStatus ? (() => {
-            const pal = statusPillPalette(composerStatus.tone);
-            const showManualStart =
-              !data?.appId && !building && (waitState === 'waiting_materials' || waitState === 'ready_to_build');
-            return (
-              <div
-                className="conversation-buildbar"
-                role="status"
-                aria-live="polite"
-                title={waitReason ? `暂缓说明：${waitReason}` : composerStatus.detail}
-                style={{
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
-                  color: '#334155',
-                  gap: 8,
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {active ? (
+            <div className="conversation-buildbar">
+              <span>「{active.appName}」正在生成</span>
+              <Link to={'/apps/' + active.appId} className="text-button">去查看</Link>
+            </div>
+          ) : null}
+          <section className={`composer conversation-composer${composer.dragOver ? ' is-drag-over' : ''}`} aria-label="继续会话" {...composer.dropHandlers}>
+            <ComposerDropOverlay visible={composer.dragOver} />
+            {composerStatus ? (() => {
+              const pal = statusPillPalette(composerStatus.tone);
+              const showManualStart = !data?.appId && !building && waitState === 'ready_to_build';
+              return (
+                <div
+                  className="conversation-composer-status"
+                  data-testid="composer-status-bar"
+                  role="status"
+                  aria-live="polite"
+                  title={waitReason ? `暂缓说明：${waitReason}` : composerStatus.detail}
+                >
                   <span
                     data-testid="composer-system-status"
                     data-status-tone={composerStatus.tone}
@@ -1102,29 +1103,22 @@ export function ChatPage() {
                     />
                     {composerStatus.label}
                   </span>
-                  {composerStatus.detail ? <span style={{ fontSize: 12, color: '#475569' }}>{composerStatus.detail}</span> : null}
-                </span>
-                {showManualStart ? (
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={busy || Boolean(active)}
-                    onClick={() => void startBuild(undefined, { manual: true })}
-                  >
-                    开始生成
-                  </button>
-                ) : null}
-              </div>
-            );
-          })() : null}
-          {active ? (
-            <div className="conversation-buildbar">
-              <span>「{active.appName}」正在生成</span>
-              <Link to={'/apps/' + active.appId} className="text-button">去查看</Link>
-            </div>
-          ) : null}
-          <section className={`composer conversation-composer${composer.dragOver ? ' is-drag-over' : ''}`} aria-label="继续会话" {...composer.dropHandlers}>
-            <ComposerDropOverlay visible={composer.dragOver} />
+                  {composerStatus.detail ? (
+                    <span className="conversation-composer-status-detail">{composerStatus.detail}</span>
+                  ) : null}
+                  {showManualStart ? (
+                    <button
+                      type="button"
+                      className="text-button conversation-composer-status-action"
+                      disabled={busy || Boolean(active)}
+                      onClick={() => void startBuild(undefined, { manual: true })}
+                    >
+                      开始生成
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })() : null}
             <PasteNoticeBanner notice={composer.pasteNotice} onDismiss={composer.dismissPasteNotice} />
             <textarea
               ref={textarea}
