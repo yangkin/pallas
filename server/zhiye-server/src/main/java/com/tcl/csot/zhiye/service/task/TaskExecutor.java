@@ -128,11 +128,16 @@ public class TaskExecutor {
         this.jdbc = jdbc;
     }
 
+    private record PendingSteer(String steerId, String text) {}
+    /** 本实例已下发给 runner、尚未收到 runner `steer_applied` 回执的补充要求（进入校验/保存或终态时统一降级为 steer_deferred）。 */
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedDeque<PendingSteer>> pendingSteers =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     // ================= 入口 =================
     public void execute(TaskRow task) {
         TaskContext ctx = new TaskContext(task, Instant.now().plus(Duration.ofMinutes(props.task().maxDurationMinutes())));
         signals.onCancel(task.id(), () -> requestCancel(ctx));
-        signals.onSteer(task.id(), text -> steer(ctx, text));
+        signals.onSteer(task.id(), (text, steerId) -> steer(ctx, text, steerId));
         signals.onConfirm(task.id(), (id, accept, text) -> answerConfirm(ctx, id, accept, text));
         MDCish.set(task.id());
         try {
@@ -167,6 +172,7 @@ public class TaskExecutor {
                 clusterSandbox.markClosed(ctx.sandboxId, task, ctx.cancelRequested ? "cancelled" : "task_finished");
             }
             tokens.revoke(task.id());
+            pendingSteers.remove(task.id());
             signals.remove(task.id());
             try { Files.deleteIfExists(props.runtimePath().resolve("draft-previews").resolve(task.id() + ".meta")); } catch (Exception ignored) {}
             if (ctx.cleanupOnExit) cleanup(ctx);
@@ -174,16 +180,76 @@ public class TaskExecutor {
         }
     }
 
-    /** 对话中途补充：只在 agent 正在执行 prompt 时转给 runner；正在等「继续」或「方案确认」时，补充的话直接作为用户的回复 */
-    private boolean steer(TaskContext ctx, String text) {
+    /** 对话中途补充：只在 agent 正在执行 prompt 时转给 runner；正在等「继续」或「方案确认」时拦截只读提问，避免误提交确认卡 */
+    private boolean steer(TaskContext ctx, String text, String steerId) {
         String waiting = ctx.pendingConfirmId;
         if (waiting != null && ("continue".equals(ctx.pendingConfirmKind) || "choice".equals(ctx.pendingConfirmKind))) {
-            return answerConfirm(ctx, waiting, true, text);
+            if (com.tcl.csot.zhiye.service.chat.AskService.isReadOnlyAnalysisQuestion(text)
+                    || com.tcl.csot.zhiye.service.chat.AskService.isStopReasonQuery(text)) {
+                throw new IllegalStateException("当前任务正在等待确认，只读提问不会自动提交确认结果");
+            }
+            boolean answered = answerConfirm(ctx, waiting, true, text);
+            if (answered) {
+                emitSteerApplied(ctx.id(), steerId, text, "confirm_answered");
+            }
+            return answered;
         }
         var r = ctx.runner;
         if (r == null || !r.alive() || ctx.cancelRequested || !"prompt".equals(ctx.currentCommand)) return false;
-        r.sendAsync("steer", Json.obj().put("text", text));
+        String sid = steerId == null ? "" : steerId.trim();
+        pendingSteers.computeIfAbsent(ctx.id(), k -> new java.util.concurrent.ConcurrentLinkedDeque<>())
+                .addLast(new PendingSteer(sid, text));
+        ObjectNode cmd = Json.obj().put("text", text);
+        if (!sid.isEmpty()) cmd.put("steerId", sid);
+        r.sendAsync("steer", cmd);
         return true;
+    }
+
+    /** 记录 runner 回报的真实 steer_applied 回执，移除待确认记录并推送 SSE 事件。 */
+    public void emitSteerApplied(String taskId, String steerId, String text, String status) {
+        String resolvedId = steerId == null ? "" : steerId.trim();
+        String safeText = text == null ? "" : text;
+        var q = pendingSteers.get(taskId);
+        if (q != null) {
+            PendingSteer matched = null;
+            if (!resolvedId.isEmpty()) {
+                for (PendingSteer ps : q) {
+                    if (resolvedId.equals(ps.steerId())) { matched = ps; break; }
+                }
+            }
+            if (matched == null && !safeText.isEmpty()) {
+                for (PendingSteer ps : q) {
+                    if (safeText.equals(ps.text())) { matched = ps; break; }
+                }
+            }
+            if (matched != null) {
+                q.remove(matched);
+                if (resolvedId.isEmpty() && matched.steerId() != null) resolvedId = matched.steerId();
+            }
+        }
+        ObjectNode p = Json.obj()
+                .put("text", safeText)
+                .put("status", status == null || status.isBlank() ? "applied" : status)
+                .put("deliveryStatus", TaskSignals.STEER_APPLIED_CURRENT_TURN)
+                .put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_APPLIED_CURRENT_TURN));
+        if (!resolvedId.isEmpty()) p.put("steerId", resolvedId);
+        events.emit(taskId, "steer_applied", p);
+    }
+
+    /** 当任务进入 VERIFYING/COMMITTING 或结束时，把尚未收到 runner `steer_applied` 的补充要求诚实降级为 steer_deferred（已安排到下一轮）。 */
+    public void deferUnappliedSteers(String taskId, String note) {
+        var q = pendingSteers.remove(taskId);
+        if (q == null || q.isEmpty()) return;
+        for (PendingSteer ps; (ps = q.pollFirst()) != null; ) {
+            Map<String, Object> notice = new LinkedHashMap<>();
+            if (ps.steerId() != null && !ps.steerId().isBlank()) notice.put("steerId", ps.steerId());
+            notice.put("text", ps.text() == null ? "" : ps.text());
+            notice.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
+            notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
+            notice.put("expired", true);
+            notice.put("note", note);
+            events.emit(taskId, "steer_deferred", notice);
+        }
     }
 
     static final List<String> CLOUD_CONFIRM_ITEMS = List.of(
@@ -309,6 +375,9 @@ public class TaskExecutor {
             throw new TaskContext.Fail("worker_lost", "任务状态已改变（" + s + "）");
         }
         events.status(ctx.id(), status, label, effProg);
+        if ("VERIFYING".equals(status) || "COMMITTING".equals(status)) {
+            deferUnappliedSteers(ctx.id(), "任务已进入校验/保存阶段，该补充要求未能在当前编写轮次采用，请安排到下一轮。");
+        }
     }
 
     /** 用户停止任务时保存「任务中断前自动保存」版本；失败只记日志，不影响停止流程。 */
@@ -404,23 +473,26 @@ public class TaskExecutor {
         ctx.cleanupOnExit = true;
     }
 
-    /** 任务结束时安全过期尚未被 worker 消费的跨实例 steer 信号，并发出降级提示事件。 */
+    /** 任务结束时安全过期尚未收到 steer_applied 的本地/跨实例 steer 信号，并发出 steer_deferred 降级提示事件。 */
     private void expirePendingSteerSignals(String taskId) {
         try {
-            List<String> expiredTexts = jdbc.sql("""
+            deferUnappliedSteers(taskId, "任务已先结束，该补充要求未能在当前轮次采用，已安排到下一轮。");
+            record ExpiredSteer(String steerId, String text) {}
+            List<ExpiredSteer> expiredRows = jdbc.sql("""
                     update task_signal set consumed_at = now()
                      where task_id = ? and kind = 'steer' and consumed_at is null
-                     returning payload->>'text'
-                    """).param(taskId).query(String.class).list();
-            for (String raw : expiredTexts) {
-                String t = raw == null ? "" : raw;
+                     returning payload->>'steerId' as steer_id, payload->>'text' as text
+                    """).param(taskId).query((rs, i) -> new ExpiredSteer(rs.getString("steer_id"), rs.getString("text"))).list();
+            for (ExpiredSteer row : expiredRows) {
+                String t = row.text() == null ? "" : row.text();
                 Map<String, Object> notice = new LinkedHashMap<>();
+                if (row.steerId() != null && !row.steerId().isBlank()) notice.put("steerId", row.steerId());
                 notice.put("text", t);
                 notice.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
                 notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
                 notice.put("expired", true);
-                notice.put("note", "任务已先结束，该补充要求未能在当前轮注入，请安排到下一轮。");
-                events.emit(taskId, "steer", notice);
+                notice.put("note", "任务已先结束，该补充要求未能在当前轮注入，已安排到下一轮。");
+                events.emit(taskId, "steer_deferred", notice);
             }
         } catch (Exception ignored) {
             // 清理过期信号失败不能阻断终态事件发送
@@ -2564,14 +2636,11 @@ public class TaskExecutor {
                 events.emit(ctx.id(), "todo", Map.of("items", items));
                 syncProgressFromTodos(ctx, items);
             }
-            case "steer_applied" -> {
-                ObjectNode p = Json.obj()
-                        .put("text", ev.path("text").asText(""))
-                        .put("status", ev.path("status").asText("applied"))
-                        .put("deliveryStatus", TaskSignals.STEER_APPLIED_CURRENT_TURN)
-                        .put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_APPLIED_CURRENT_TURN));
-                events.emit(ctx.id(), "steer_applied", p);
-            }
+            case "steer_applied" -> emitSteerApplied(
+                    ctx.id(),
+                    ev.path("steerId").asText(""),
+                    ev.path("text").asText(""),
+                    ev.path("status").asText("applied"));
             case "log" -> events.emit(ctx.id(), "log", Map.of("line", ev.path("line").asText()));
             case "turn" -> {
                 int n = ev.path("n").asInt(0);

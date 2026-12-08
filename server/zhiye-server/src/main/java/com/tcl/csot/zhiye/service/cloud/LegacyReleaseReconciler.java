@@ -33,12 +33,17 @@ public class LegacyReleaseReconciler implements ApplicationRunner {
         // 只读 site 网关进程不主动写库，由控制面 api 进程统一执行启动对齐
         if (profiles.contains("site") && !profiles.contains("api")) return;
         try {
-            List<Map<String, Object>> audits = cloud.reconcileAllLegacyPublishedApps();
+            List<Map<String, Object>> audits = reconcileNow();
             if (!audits.isEmpty()) {
-                log.warn("启动自检已完成 {} 个分叉老应用的线上快照隔离对齐，详见各应用的 published_reconcile_audit 核对清单", audits.size());
+                log.warn("启动自检已完成 {} 个遗留老应用（含分叉及同版本控制台改访问配置）的线上快照隔离对齐，详见各应用的 published_reconcile_audit 核对清单", audits.size());
             }
         } catch (Exception e) {
             log.warn("启动老应用线上快照对齐异常（将在首次访问时按需重试）：{}", e.getMessage());
         }
+    }
+
+    /** 执行全量未初始化老应用的线上快照对齐（覆盖版本分叉与同版本发布后改访问配置两类场景）。 */
+    public List<Map<String, Object>> reconcileNow() {
+        return cloud.reconcileAllLegacyPublishedApps();
     }
 }

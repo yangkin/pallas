@@ -103,6 +103,14 @@ public class ConversationController {
         final String modelRef = body.path("model").asText("");
         final String billingType = body.path("billingType").asText("");
         final boolean waitingMaterials = com.tcl.csot.zhiye.repository.ConversationRepository.WAIT_MATERIALS.equals(p.buildWaitState());
+        final boolean buildAuthorized = p.buildAuthorized() && !waitingMaterials;
+        final boolean stripBuildMarkers = !buildAuthorized;
+        final String blockedReasonCode = waitingMaterials
+                ? "waiting_materials"
+                : (AskService.isDeferredBuildRequest(p.content())
+                        ? "deferred_build"
+                        : (AskService.isAdvisoryQuestion(p.content()) ? "advisory_question" : "unauthorized_build"));
+        final java.util.concurrent.atomic.AtomicBoolean rogueBuildStripped = new java.util.concurrent.atomic.AtomicBoolean(false);
         final StringBuilder markerHold = new StringBuilder();
         Threads.start("conv-ask", () -> {
             try {
@@ -115,11 +123,17 @@ public class ConversationController {
                                 return;
                             }
                             run.saved().set(true);
-                            String contentToSave = waitingMaterials
-                                    ? ConversationService.stripAllBuildMarkers(reply.content())
-                                    : reply.content();
-                            if (waitingMaterials && contentToSave.isBlank() && reply.content() != null && !reply.content().isBlank()) {
-                                contentToSave = "已记录当前内容，等待你补充后续材料。准备好后请说「材料齐了，开始做」。";
+                            String rawReply = reply.content();
+                            if (stripBuildMarkers && ConversationService.containsBuildMarker(rawReply)) {
+                                rogueBuildStripped.set(true);
+                            }
+                            String contentToSave = stripBuildMarkers
+                                    ? ConversationService.stripAllBuildMarkers(rawReply)
+                                    : rawReply;
+                            if (stripBuildMarkers && contentToSave.isBlank() && rawReply != null && !rawReply.isBlank()) {
+                                contentToSave = waitingMaterials
+                                        ? "已记录当前内容，等待你补充后续材料。准备好后请说「材料齐了，开始做」。"
+                                        : "当前尚未收到明确的创建授权，暂未启动应用创建。如需开始搭建，请明确说「开始做」或「直接生成」。";
                             }
                             conversations.saveAssistant(ws, id, contentToSave, reply.thinking());
                         },
@@ -131,10 +145,14 @@ public class ConversationController {
                             }
                             if (run.stop().get()) throw new java.io.IOException("用户停止了回答");
                             Object outboundData = data;
-                            String text = Json.M.valueToTree(data).path("text").asText("");
-                            if (waitingMaterials && "delta".equals(name)) {
+                            JsonNode dataTree = Json.M.valueToTree(data);
+                            String text = dataTree.path("text").asText("");
+                            if (stripBuildMarkers && "delta".equals(name)) {
                                 String combined = markerHold.toString() + text;
                                 markerHold.setLength(0);
+                                if (ConversationService.containsBuildMarker(combined)) {
+                                    rogueBuildStripped.set(true);
+                                }
                                 String cleaned = ConversationService.stripAllBuildMarkersInline(combined);
                                 int holdFrom = trailingPartialBuildMarkerIndex(cleaned);
                                 if (holdFrom >= 0) {
@@ -144,21 +162,36 @@ public class ConversationController {
                                 if (cleaned.isEmpty()) return;
                                 text = cleaned;
                                 outboundData = Json.obj().put("text", cleaned);
-                            } else if (waitingMaterials && "reset_delta".equals(name)) {
+                            } else if (stripBuildMarkers && "reset_delta".equals(name)) {
                                 markerHold.setLength(0);
-                            } else if (waitingMaterials && "done".equals(name) && !markerHold.isEmpty()) {
-                                String tail = ConversationService.stripAllBuildMarkersInline(markerHold.toString());
-                                markerHold.setLength(0);
-                                if (!tail.isEmpty()) {
-                                    try {
-                                        emitter.send(SseEmitter.event().name("delta").data(Json.write(Json.obj().put("text", tail)), MediaType.APPLICATION_JSON));
-                                        lastSendAt[0] = System.currentTimeMillis();
-                                        shown.append(tail);
-                                    } catch (java.io.IOException | IllegalStateException gone) {
-                                        run.stop().set(true);
-                                        throw gone;
+                            } else if ("done".equals(name)) {
+                                if (stripBuildMarkers && !markerHold.isEmpty()) {
+                                    String held = markerHold.toString();
+                                    markerHold.setLength(0);
+                                    if (ConversationService.containsBuildMarker(held)) {
+                                        rogueBuildStripped.set(true);
+                                    }
+                                    String tail = ConversationService.stripAllBuildMarkersInline(held);
+                                    if (!tail.isEmpty()) {
+                                        try {
+                                            emitter.send(SseEmitter.event().name("delta").data(Json.write(Json.obj().put("text", tail)), MediaType.APPLICATION_JSON));
+                                            lastSendAt[0] = System.currentTimeMillis();
+                                            shown.append(tail);
+                                        } catch (java.io.IOException | IllegalStateException gone) {
+                                            run.stop().set(true);
+                                            throw gone;
+                                        }
                                     }
                                 }
+                                com.fasterxml.jackson.databind.node.ObjectNode doneObj = dataTree != null && dataTree.isObject()
+                                        ? ((com.fasterxml.jackson.databind.node.ObjectNode) dataTree).deepCopy()
+                                        : Json.obj();
+                                doneObj.put("buildAuthorized", buildAuthorized);
+                                doneObj.put("buildWaitState", p.buildWaitState());
+                                if (!buildAuthorized && rogueBuildStripped.get()) {
+                                    doneObj.put("buildBlockedReason", blockedReasonCode);
+                                }
+                                outboundData = doneObj;
                             }
                             try {
                                 if (now - lastSendAt[0] > 300) {
@@ -234,7 +267,7 @@ public class ConversationController {
     }
 
     private static final java.util.regex.Pattern PARTIAL_BUILD_MARKER_TAIL =
-            java.util.regex.Pattern.compile("\\[(?:\\[(?:b(?:u(?:i(?:l(?:d(?::[^\\]\\r\\n]*)?)?)?)?)?)?)?\\]?$");
+            java.util.regex.Pattern.compile("\\[(?:\\[(?:b(?:u(?:i(?:l(?:d(?::[^\\]\\r\\n]*)?)?)?)?)?)?)?\\]?$", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /** 查找流式片段末尾尚未闭合的 `[[build...` 前缀起点；无则返回 -1。 */
     private static int trailingPartialBuildMarkerIndex(String text) {

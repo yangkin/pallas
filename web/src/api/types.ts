@@ -176,6 +176,8 @@ export interface ReleaseManifest {
   previousPublishedVersionId?: string | null;
   previousPublishedVersionNumber?: number | null;
   isUpgrade: boolean;
+  cloudEnabled?: boolean;
+  physicalTables?: string[];
   access?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig };
   declaredMenus?: AppMenuDef[];
   declaredRoles?: AppRoleDef[];
@@ -197,6 +199,30 @@ export interface PublishConfigDrift {
   currentDraftAccess?: { level: string; members: string[]; admins: string[]; rbac?: AppRbacConfig } | null;
   currentDraftMemberDetails?: PublishAccessMember[];
   currentDraftAdminDetails?: PublishAccessMember[];
+  submittedCloudEnabled?: boolean;
+  currentCloudEnabled?: boolean;
+  submittedCloudUnavailable?: boolean;
+  cloudDriftReason?: string | null;
+  missingTables?: string[];
+  incompatibleColumns?: string[];
+  canApplySubmitted?: boolean;
+  canApplyCurrent?: boolean;
+}
+
+export interface ReleaseHistoryItem {
+  id: string;
+  versionId: string;
+  versionNumber: number;
+  accessLevel: string;
+  source: 'publish' | 'approve' | 'rollback' | 'promote' | string;
+  actionKind?: string;
+  triggerKind?: string;
+  actor?: string | null;
+  note?: string | null;
+  backupStatus: 'succeeded' | 'skipped_oversize' | 'failed' | 'not_applicable' | string;
+  backupSnapshotId?: string | null;
+  backupDetail?: AutoBackupOutcome | null;
+  createdAt: string;
 }
 
 export interface LiveRollbackPreview {
@@ -807,13 +833,17 @@ export interface MonolithEnvVar {
 export interface MonolithRelease {
   id: string;
   versionId: string | null;
+  versionNumber?: number | null;
   slot?: 'live' | 'preview' | string;
   status: 'building' | 'succeeded' | 'failed';
   imageRef: string | null;
   durationMs?: number | null;
   promotedFromReleaseId?: string | null;
   errorCategory?: string | null;
+  formallyPublished?: boolean;
+  isCurrentLive?: boolean;
   rollbackable?: boolean;
+  rollbackBlockedReason?: string | null;
   zeroRebuildReady?: boolean;
   error: string | null;
   startedAt: string;
@@ -925,6 +955,7 @@ export interface MonolithServiceStatus {
   status: 'building' | 'running' | 'sleeping' | 'stopped' | 'failed';
   desiredVersionId?: string | null;
   runningVersionId?: string | null;
+  publishedVersionId?: string | null;
   previewVersionId?: string | null;
   previewStatus?: string | null;
   liveReady?: boolean;

@@ -5,6 +5,7 @@ import type { TaskStreamState, TimelineItem, ToolItem } from '../api/sse';
 import type { StepDetail, Task } from '../api/types';
 import { useCode } from '../lib/codeStore';
 import { Markdown, splitNext } from '../lib/markdown';
+import { resolveSteerDelivery, steerDeliveryLabel, type SteerDeliveryEntry } from '../lib/workbenchHelpers';
 
 
 const TOOL_ICON: Record<string, string> = {
@@ -37,8 +38,10 @@ function taskDuration(task: Task | null): string | null {
 }
 
 export interface SteerDeliveryInfo {
+  steerId?: string;
   status: string;
   label: string;
+  detail?: string;
 }
 
 interface Props {
@@ -47,8 +50,10 @@ interface Props {
   finished: boolean;
   /** 只要步骤汇总那一行（完成后的消息里用，文字由消息本身显示） */
   summaryOnly?: boolean;
-  /** 按补充内容索引的真实投递状态（applied_current_turn / pending_steer / queued_next_round） */
+  /** 按补充内容索引的真实投递状态（received / applied_current_turn / pending_steer / queued_next_round） */
   steerDeliveries?: Record<string, SteerDeliveryInfo>;
+  /** 两阶段投递账本（优先按 steerId / messageId 精确匹配，实时随 steer_applied / steer_deferred SSE 翻转） */
+  steerEntries?: ReadonlyArray<SteerDeliveryEntry>;
 }
 
 /** 写/改文件步骤的统计：创建几个、编辑几个、增删多少行 */
@@ -219,7 +224,7 @@ function LiveActivityBar({ stream, items }: { stream: TaskStreamState; items: Ti
 }
 
 /** 生成视图：文字、思考、步骤、阶段、检查按事件顺序交错。 */
-export function Timeline({ stream, finished, summaryOnly = false, steerDeliveries }: Props) {
+export function Timeline({ stream, finished, summaryOnly = false, steerDeliveries, steerEntries }: Props) {
   const tools = useMemo(() => new Map(stream.tools.map((t) => [t.id, t])), [stream.tools]);
   const items = stream.timeline.filter((x) => !(finished && x.kind === 'thinking'));
   const fileSteps = stream.tools.filter((t) => t.state === 'end' && (t.name === 'write' || t.name === 'edit' || t.name === 'multi_edit'));
@@ -270,7 +275,7 @@ export function Timeline({ stream, finished, summaryOnly = false, steerDeliverie
           </div>
         ) : null}
         {texts.map((x) => (
-          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} />
+          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} steerEntries={steerEntries} />
         ))}
       </div>
     );
@@ -282,7 +287,7 @@ export function Timeline({ stream, finished, summaryOnly = false, steerDeliverie
         x.kind === 'group' ? (
           <GroupRow key={x.key} ids={x.ids} tools={tools} taskId={stream.taskId} />
         ) : (
-          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} />
+          <TimelineRow key={x.key} item={x} tools={tools} taskId={stream.taskId} steerDeliveries={steerDeliveries} steerEntries={steerEntries} />
         ),
       )}
       <LiveActivityBar stream={stream} items={items} />
@@ -305,11 +310,13 @@ function TimelineRow({
   tools,
   taskId,
   steerDeliveries,
+  steerEntries,
 }: {
   item: TimelineItem;
   tools: Map<string, ToolItem>;
   taskId: string | null;
   steerDeliveries?: Record<string, SteerDeliveryInfo>;
+  steerEntries?: ReadonlyArray<SteerDeliveryEntry>;
 }) {
   switch (item.kind) {
     case 'text':
@@ -350,24 +357,34 @@ function TimelineRow({
         </div>
       );
     case 'steer': {
-      const meta = item as TimelineItem & { deliveryStatus?: string; deliveryLabel?: string };
+      const meta = item as TimelineItem & {
+        steerId?: string;
+        messageId?: string;
+        deliveryStatus?: string;
+        deliveryLabel?: string;
+        deliveryDetail?: string;
+      };
+      const entry = steerEntries?.length
+        ? resolveSteerDelivery(steerEntries, { steerId: meta.steerId, messageId: meta.messageId, text: item.text })
+        : undefined;
       const tracked = steerDeliveries?.[item.text];
-      const status = meta.deliveryStatus ?? tracked?.status;
-      const label =
-        meta.deliveryLabel ??
-        tracked?.label ??
-        (status === 'applied_current_turn'
-          ? '已用于本轮'
-          : status === 'queued_next_round'
-            ? '已安排到下一轮'
-            : status === 'pending_steer'
-              ? '等待本轮处理'
-              : '');
+      const rank = (s?: string) => (s === 'applied_current_turn' || s === 'queued_next_round' ? 2 : s ? 1 : 0);
+      const best =
+        rank(meta.deliveryStatus) >= rank(entry?.status) && rank(meta.deliveryStatus) >= rank(tracked?.status)
+          ? { status: meta.deliveryStatus, label: meta.deliveryLabel, detail: meta.deliveryDetail }
+          : rank(entry?.status) >= rank(tracked?.status)
+            ? { status: entry?.status, label: entry?.label, detail: entry?.detail }
+            : { status: tracked?.status, label: tracked?.label, detail: tracked?.detail };
+      const status = best.status;
+      const label = best.label || (status ? steerDeliveryLabel(status) : '');
+      const detail = best.detail;
       return (
         <div className="tl-steer">
           <span className="steer-tag">补充要求</span>
           {label ? (
             <span
+              data-steer-status={status || undefined}
+              title={detail || undefined}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

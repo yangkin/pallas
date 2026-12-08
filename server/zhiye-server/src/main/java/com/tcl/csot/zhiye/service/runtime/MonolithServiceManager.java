@@ -95,6 +95,12 @@ public class MonolithServiceManager {
     private com.tcl.csot.zhiye.util.ServerPort serverPort;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.core.env.Environment springEnv;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.app.AppService appService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.tcl.csot.zhiye.service.app.ReleaseSnapshotService releaseSnapshots;
     private volatile Boolean siteOnlyOverride;
     private final java.net.http.HttpClient internalHttp = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(5))
@@ -179,8 +185,43 @@ public class MonolithServiceManager {
         }
     }
 
-    /** 手动一键将已验证的预览槽位晋升至线上（0 重建零停机切流）。 */
+    /** 线上回退部署到线上槽位：优先复用指定 releaseId 或同版本预构建产物/镜像（0 重建秒级切流），且保留独立的草稿预览槽位。 */
+    public ServiceRow rollbackDeploy(AppRow app, VersionRow ver, String preferredReleaseId) throws Exception {
+        synchronized (lockFor(app.id())) {
+            ensureInitializedLocked(app, ver);
+            Optional<PrebuiltCand> cand = Optional.empty();
+            if (preferredReleaseId != null && !preferredReleaseId.isBlank()) {
+                cand = findPrebuiltCandidateByReleaseId(app.id(), ver.id(), preferredReleaseId);
+            }
+            if (cand.isEmpty()) {
+                cand = findPrebuiltCandidate(app.id(), ver.id());
+            }
+            if (cand.isPresent()) {
+                PrebuiltCand c = cand.get();
+                return deployWithPrebuiltCandidateLocked(app, ver, c.id(), c.imageRef(), c.artifactDir(), "rollback");
+            }
+            return deployLocked(app, ver);
+        }
+    }
+
+    /** 当运行时切流已成功但后续数据库指针提交异常时，尽力将线上槽位恢复回原运行版本，避免运行态与 published_version_id 漂移。 */
+    public void bestEffortRevertLiveDeploy(AppRow app, String previousVersionId) {
+        if (app == null || previousVersionId == null || previousVersionId.isBlank()) return;
+        try {
+            VersionRow prev = versions.find(previousVersionId).filter(v -> v.appId().equals(app.id())).orElse(null);
+            if (prev == null) return;
+            rollbackDeploy(app, prev, null);
+        } catch (Exception e) {
+            log.warn("发布数据库回滚后自动恢复单体服务旧版本失败 app={} prevVer={}: {}", app.id(), previousVersionId, e.getMessage());
+        }
+    }
+
+    /** 手动一键将已验证的预览槽位晋升至线上（0 重建零停机切流，并同步更新统一发布状态 published_version_id / deployment / app_release_snapshot）。 */
     public Map<String, Object> promotePreview(String ws, String appId) throws Exception {
+        return promotePreview(ws, appId, null);
+    }
+
+    public Map<String, Object> promotePreview(String ws, String appId, String actor) throws Exception {
         AppRow app = requireServiceApp(ws, appId);
         ServiceRow cur = find(app.id()).orElseThrow(() -> ApiException.notFound("单体服务配置"));
         String prevVid = cur.previewVersionId();
@@ -189,6 +230,16 @@ public class MonolithServiceManager {
         }
         VersionRow ver = versions.find(prevVid).filter(v -> v.appId().equals(app.id()))
                 .orElseThrow(() -> ApiException.notFound("预览版本"));
+        if (appService != null) {
+            Map<String, Object> pubRes = appService.publishApproved(
+                    ws, appId, ver.id(), null, null, "promote", actor, "预览槽位零重建晋升上线");
+            Map<String, Object> view = statusView(ws, appId);
+            view.put("siteUrl", pubRes.get("siteUrl"));
+            view.put("publishedVersionId", pubRes.get("versionId"));
+            view.put("releaseSnapshotId", pubRes.get("releaseSnapshotId"));
+            view.put("autoBackup", pubRes.get("autoBackup"));
+            return view;
+        }
         synchronized (lockFor(app.id())) {
             deployOrPromoteLocked(app, ver);
             clearPreviewSlotLocked(app);
@@ -196,8 +247,12 @@ public class MonolithServiceManager {
         return statusView(ws, appId);
     }
 
-    /** 秒级回滚到历史发布记录（命中不可变产物快照或已有镜像时 0 重建零停机切流）。 */
+    /** 秒级回滚到历史发布记录：严格复用统一发布/回退规则，拒绝从未正式上线的预览构建（409 VERSION_NOT_PUBLISHED），并同步切换运行服务、published_version_id、权限快照、deployment 与 app_release_snapshot。 */
     public Map<String, Object> rollbackToRelease(String ws, String appId, String releaseId) throws Exception {
+        return rollbackToRelease(ws, appId, releaseId, null);
+    }
+
+    public Map<String, Object> rollbackToRelease(String ws, String appId, String releaseId, String actor) throws Exception {
         AppRow app = requireServiceApp(ws, appId);
         record RelTarget(String id, String versionId, String status, String imageRef, String artifactDir) {}
         RelTarget rel = jdbc.sql("select id, version_id, status, image_ref, artifact_dir from app_service_release where id = ? and app_id = ?")
@@ -213,10 +268,111 @@ public class MonolithServiceManager {
         }
         VersionRow ver = versions.find(rel.versionId()).filter(v -> v.appId().equals(app.id()))
                 .orElseThrow(() -> ApiException.notFound("目标版本"));
+        if (!formallyPublishedVersionIds(app.id()).contains(ver.id())) {
+            throw new ApiException(HttpStatus.CONFLICT, "VERSION_NOT_PUBLISHED",
+                    "V" + ver.number() + " 仅预览构建，尚未正式上线，不能通过回滚直接切到线上；请走右上角「发布」正式上线审批");
+        }
+        if (appService != null) {
+            Map<String, Object> rbRes = appService.rollbackLive(ws, appId, ver.id(), actor, rel.id());
+            Map<String, Object> view = statusView(ws, appId);
+            view.put("ok", true);
+            view.put("publishedVersionId", rbRes.get("publishedVersionId"));
+            view.put("publishedVersionNumber", rbRes.get("publishedVersionNumber"));
+            view.put("previousPublishedVersionId", rbRes.get("previousPublishedVersionId"));
+            view.put("previousPublishedVersionNumber", rbRes.get("previousPublishedVersionNumber"));
+            view.put("releaseSnapshotId", rbRes.get("releaseSnapshotId"));
+            view.put("restoredFromSnapshot", rbRes.get("restoredFromSnapshot"));
+            view.put("autoBackup", rbRes.get("autoBackup"));
+            return view;
+        }
         synchronized (lockFor(app.id())) {
             deployWithPrebuiltCandidateLocked(app, ver, rel.id(), rel.imageRef(), rel.artifactDir(), "rollback");
         }
         return statusView(ws, appId);
+    }
+
+    /** 查询该应用所有曾经正式上线过的版本 ID（app_release_snapshot ∪ deployment，绝不含仅预览构建） */
+    public Set<String> formallyPublishedVersionIds(String appId) {
+        if (appId == null || appId.isBlank()) return Set.of();
+        if (releaseSnapshots != null) {
+            return releaseSnapshots.previouslyPublishedVersionIds(appId);
+        }
+        return new LinkedHashSet<>(jdbc.sql("""
+                select distinct version_id from app_release_snapshot where app_id = ?
+                union
+                select distinct version_id from deployment where app_id = ?
+                """).params(appId, appId).query(String.class).list());
+    }
+
+    /** 查询单体服务最近 15 条构建/发布记录（含 formallyPublished / isCurrentLive / rollbackable / rollbackBlockedReason） */
+    public List<Map<String, Object>> listReleases(String ws, String appId) {
+        AppRow app = requireServiceApp(ws, appId);
+        ServiceRow s = find(app.id()).orElse(null);
+        if (s == null) return List.of();
+        return buildReleaseRows(app, s);
+    }
+
+    private List<Map<String, Object>> buildReleaseRows(AppRow app, ServiceRow s) {
+        Set<String> publishedVerIds = formallyPublishedVersionIds(app.id());
+        Map<String, Integer> verNumbers = new HashMap<>();
+        jdbc.sql("select id, number from version where app_id = ?").param(app.id()).query(rs -> {
+            verNumbers.put(rs.getString(1), rs.getInt(2));
+        });
+        String currentPubVid = app.publishedVersionId();
+        boolean hasLivePublished = currentPubVid != null && !currentPubVid.isBlank();
+        String runningVid = s == null ? null : s.runningVersionId();
+
+        return jdbc.sql("""
+                select id, version_id, slot, status, image_ref, artifact_dir, duration_ms,
+                       promoted_from_release_id, error_category, error, started_at, finished_at
+                  from app_service_release
+                 where app_id = ?
+                 order by started_at desc
+                 limit 15
+                """)
+                .param(app.id()).query((rs, i) -> {
+                    Map<String, Object> rm = new LinkedHashMap<>();
+                    String st = rs.getString("status");
+                    String vid = rs.getString("version_id");
+                    String artDir = rs.getString("artifact_dir");
+                    boolean hasSnap = artDir != null && !artDir.isBlank() && Files.isDirectory(Path.of(artDir));
+                    boolean succeeded = "succeeded".equals(st);
+                    boolean formallyPublished = vid != null && !vid.isBlank() && publishedVerIds.contains(vid);
+                    boolean isCurrentLive = hasLivePublished && vid != null && vid.equals(currentPubVid)
+                            && (runningVid == null || vid.equals(runningVid));
+                    boolean rollbackable = succeeded && vid != null && !vid.isBlank()
+                            && formallyPublished && !isCurrentLive && hasLivePublished;
+                    String blockedReason = null;
+                    if (!succeeded) {
+                        blockedReason = "failed".equals(st) ? "构建失败，无法回滚" : "构建进行中，暂不可回滚";
+                    } else if (vid == null || vid.isBlank()) {
+                        blockedReason = "该记录缺少版本信息，无法回滚";
+                    } else if (!formallyPublished) {
+                        blockedReason = "仅预览构建，尚未正式上线，请走右上角「发布」正式上线审批";
+                    } else if (isCurrentLive) {
+                        blockedReason = "当前已是线上版本";
+                    } else if (!hasLivePublished) {
+                        blockedReason = "应用当前未上线，请走右上角「发布」重新上线";
+                    }
+                    rm.put("id", rs.getString("id"));
+                    rm.put("versionId", vid);
+                    rm.put("versionNumber", vid == null ? null : verNumbers.get(vid));
+                    rm.put("slot", rs.getString("slot"));
+                    rm.put("status", st);
+                    rm.put("imageRef", rs.getString("image_ref"));
+                    rm.put("durationMs", rs.getObject("duration_ms") == null ? null : rs.getLong("duration_ms"));
+                    rm.put("promotedFromReleaseId", rs.getString("promoted_from_release_id"));
+                    rm.put("errorCategory", rs.getString("error_category"));
+                    rm.put("error", rs.getString("error"));
+                    rm.put("formallyPublished", formallyPublished);
+                    rm.put("isCurrentLive", isCurrentLive);
+                    rm.put("rollbackable", rollbackable);
+                    rm.put("rollbackBlockedReason", blockedReason);
+                    rm.put("zeroRebuildReady", succeeded && (hasSnap || (props.isK8s() && rs.getString("image_ref") != null)));
+                    rm.put("startedAt", Db.iso(Db.ts(rs, "started_at")));
+                    rm.put("finishedAt", Db.iso(Db.ts(rs, "finished_at")));
+                    return rm;
+                }).list();
     }
 
     /**
@@ -1348,6 +1504,7 @@ public class MonolithServiceManager {
         m.put("status", effectiveStatus(s));
         m.put("desiredVersionId", s.desiredVersionId());
         m.put("runningVersionId", s.runningVersionId());
+        m.put("publishedVersionId", app.publishedVersionId());
         m.put("previewVersionId", s.previewVersionId());
         String effPreviewStatus = effectivePreviewStatus(app, s);
         m.put("previewStatus", effPreviewStatus);
@@ -1374,35 +1531,7 @@ public class MonolithServiceManager {
         m.put("envVars", envList);
         m.put("platformInjectedEnv", buildPlatformInjectedEnvSummary(app, s));
 
-        List<Map<String, Object>> releases = jdbc.sql("""
-                select id, version_id, slot, status, image_ref, artifact_dir, duration_ms,
-                       promoted_from_release_id, error_category, error, started_at, finished_at
-                  from app_service_release
-                 where app_id = ?
-                 order by started_at desc
-                 limit 15
-                """)
-                .param(app.id()).query((rs, i) -> {
-                    Map<String, Object> rm = new LinkedHashMap<>();
-                    String st = rs.getString("status");
-                    String artDir = rs.getString("artifact_dir");
-                    boolean hasSnap = artDir != null && !artDir.isBlank() && Files.isDirectory(Path.of(artDir));
-                    rm.put("id", rs.getString("id"));
-                    rm.put("versionId", rs.getString("version_id"));
-                    rm.put("slot", rs.getString("slot"));
-                    rm.put("status", st);
-                    rm.put("imageRef", rs.getString("image_ref"));
-                    rm.put("durationMs", rs.getObject("duration_ms") == null ? null : rs.getLong("duration_ms"));
-                    rm.put("promotedFromReleaseId", rs.getString("promoted_from_release_id"));
-                    rm.put("errorCategory", rs.getString("error_category"));
-                    rm.put("error", rs.getString("error"));
-                    rm.put("rollbackable", "succeeded".equals(st) && rs.getString("version_id") != null);
-                    rm.put("zeroRebuildReady", "succeeded".equals(st) && (hasSnap || (props.isK8s() && rs.getString("image_ref") != null)));
-                    rm.put("startedAt", Db.iso(Db.ts(rs, "started_at")));
-                    rm.put("finishedAt", Db.iso(Db.ts(rs, "finished_at")));
-                    return rm;
-                }).list();
-        m.put("releases", releases);
+        m.put("releases", buildReleaseRows(app, s));
         m.put("canPromotePreview", s.previewVersionId() != null && !s.previewVersionId().isBlank()
                 && ("running".equals(effPreviewStatus) || "sleeping".equals(effPreviewStatus)));
         if (s.lastError() != null && !s.lastError().isBlank()) {
@@ -1578,6 +1707,22 @@ public class MonolithServiceManager {
     }
 
     private record PrebuiltCand(String id, String imageRef, String artifactDir) {}
+
+    private Optional<PrebuiltCand> findPrebuiltCandidateByReleaseId(String appId, String versionId, String releaseId) {
+        Optional<PrebuiltCand> cand = jdbc.sql("""
+                select id, image_ref, artifact_dir
+                  from app_service_release
+                 where id = ? and app_id = ? and version_id = ? and status = 'succeeded'
+                 limit 1
+                """).params(releaseId, appId, versionId)
+                .query((rs, i) -> new PrebuiltCand(rs.getString("id"), rs.getString("image_ref"), rs.getString("artifact_dir")))
+                .optional();
+        if (cand.isEmpty()) return Optional.empty();
+        PrebuiltCand c = cand.get();
+        boolean hasLocalSnap = c.artifactDir() != null && !c.artifactDir().isBlank() && Files.isDirectory(Path.of(c.artifactDir()).resolve("work"));
+        boolean hasK8sImage = props.isK8s() && c.imageRef() != null && !c.imageRef().isBlank();
+        return (hasLocalSnap || hasK8sImage) ? Optional.of(c) : Optional.empty();
+    }
 
     private Optional<PrebuiltCand> findPrebuiltCandidate(String appId, String versionId) {
         Optional<PrebuiltCand> previewCand = jdbc.sql("""

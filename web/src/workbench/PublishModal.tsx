@@ -21,6 +21,7 @@ import { copyText, fmtTime } from '../lib/format';
 import { toast } from '../lib/store';
 import { Modal } from '../components/Modal';
 import { Select } from '../components/Select';
+import { renderBackupBadge } from '../components/Versions';
 import { ACCESS_OPTIONS, AccessForm, type AccessFormState } from './CloudConsole';
 
 export function formatChineseDate(iso: string | null | undefined): string {
@@ -362,6 +363,7 @@ interface Props {
   hasLocalDraft: boolean;
   commitDraft: () => Promise<Task | null>;
   onTaskStarted: (t: Task) => void;
+  onOpenReleaseHistory?: () => void;
   onClose: () => void;
 }
 
@@ -407,7 +409,7 @@ const EMPTY_FORM: PublishRegistrationForm = {
   techAndData: '',
 };
 
-export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, onClose }: Props) {
+export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, onOpenReleaseHistory, onClose }: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const invalidate = useInvalidateApp();
@@ -441,6 +443,12 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
     queryKey: ['access', app.id],
     queryFn: () => api.access(app.id),
   });
+  const releasesQ = useQuery({
+    queryKey: ['releases', app.id],
+    queryFn: () => api.releases(app.id),
+    staleTime: 10_000,
+  });
+  const recentReleases = (releasesQ.data ?? []).slice(0, 3);
   const reviewRequired = reviewQ.data?.reviewRequired ?? meta?.publishReviewRequired ?? true;
   const currentPending = reviewQ.data?.currentPending ?? null;
   const latestRequest = reviewQ.data?.latestRequest ?? null;
@@ -562,6 +570,8 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
         setSiteUrl(res.siteUrl);
         setPublishBackup(res.autoBackup ?? null);
         invalidate(app.id);
+        void qc.invalidateQueries({ queryKey: ['releases', app.id] });
+        void qc.invalidateQueries({ queryKey: ['service-status', app.id] });
         setStep('done');
         const bk = res.autoBackup;
         if (bk?.status === 'succeeded') {
@@ -576,7 +586,12 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
       }
     } catch (err) {
       invalidate(app.id);
-      setError(errorMessage(err));
+      if (err instanceof ApiError && (err.code === 'PUBLISH_IN_PROGRESS' || err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE')) {
+        setError(err.message);
+        void reviewQ.refetch();
+      } else {
+        setError(errorMessage(err));
+      }
       setStep('form');
     }
   };
@@ -603,10 +618,17 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
     try {
       await api.unpublish(app.id);
       invalidate(app.id);
+      void qc.invalidateQueries({ queryKey: ['releases', app.id] });
+      void qc.invalidateQueries({ queryKey: ['service-status', app.id] });
       toast('站点已下线。');
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'PUBLISH_IN_PROGRESS') {
+        setError(err.message);
+        invalidate(app.id);
+      } else {
+        setError(errorMessage(err));
+      }
     }
   };
 
@@ -760,7 +782,44 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           verify={activePending.verifySummary ?? activePending.submittedSnapshot?.verifySummary}
           legacyAudit={activePending.submittedSnapshot?.legacyReconcileAudit}
         />
-        {activePending.configDrift?.hasDrift ? (
+        {activePending.configDrift?.submittedCloudUnavailable ? (
+          <div
+            role="alert"
+            style={{
+              border: '1.5px solid #ef4444',
+              background: '#fef2f2',
+              borderRadius: 10,
+              padding: 10,
+              fontSize: 12,
+              color: '#991b1b',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            <b>⚠ 提审时的云数据库配置已不可用（SUBMITTED_CLOUD_CONFIG_UNAVAILABLE）</b>
+            <p style={{ margin: 0, lineHeight: 1.5 }}>
+              {activePending.configDrift.cloudDriftReason ||
+                '提审后云数据库被关闭或物理表结构发生变更，管理员无法按原提审快照直接发布。'}
+            </p>
+            {(activePending.configDrift.missingTables?.length ?? 0) > 0 ? (
+              <div style={{ fontSize: 11.5 }}>
+                缺失数据表：<code>{activePending.configDrift.missingTables!.join('、')}</code>
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
+              <span style={{ fontSize: 11.5 }}>请重新启用云数据库/恢复表结构，或撤回申请修改后重提。</span>
+              <button
+                type="button"
+                className="subtle-button"
+                style={{ fontSize: 11, padding: '2px 8px', marginLeft: 'auto' }}
+                onClick={() => void reviewQ.refetch()}
+              >
+                <Icon name="refresh" /> 刷新差异
+              </button>
+            </div>
+          </div>
+        ) : activePending.configDrift?.hasDrift ? (
           <div
             role="alert"
             style={{
@@ -1136,6 +1195,67 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
         <p className="notice-box">有未保存的编辑，提交审核前会先存成新版本。</p>
       ) : cloudOn && !app.publishedVersionId ? (
         <p className="notice-box">预览和线上共用一份数据，测试数据可先在「云服务」里清空。</p>
+      ) : null}
+
+      {recentReleases.length > 0 ? (
+        <div
+          aria-label="最近发布与备份记录"
+          style={{
+            border: '1px solid #e2e8f0',
+            borderRadius: 10,
+            padding: '10px 12px',
+            background: '#f8fafc',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <b style={{ color: '#0f172a', fontSize: 12.5 }}>最近发布与回退备份记录</b>
+            {onOpenReleaseHistory ? (
+              <button
+                type="button"
+                className="text-button"
+                style={{ fontSize: 11.5, color: '#2563eb' }}
+                onClick={() => {
+                  onClose();
+                  onOpenReleaseHistory();
+                }}
+              >
+                查看全部 ({releasesQ.data?.length ?? recentReleases.length}) →
+              </button>
+            ) : null}
+          </div>
+          {recentReleases.map((r) => {
+            const isRb = (r.actionKind || r.source) === 'rollback';
+            return (
+              <div
+                key={r.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  padding: '5px 8px',
+                  background: '#fff',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 7,
+                }}
+              >
+                <span style={{ color: '#334155', fontSize: 11.5 }}>
+                  <b>{isRb ? `回退至 V${r.versionNumber}` : `V${r.versionNumber}`}</b>
+                  {' · '}
+                  {r.actor || '创作者'}
+                  {' · '}
+                  {fmtTime(r.createdAt)}
+                </span>
+                {renderBackupBadge(r)}
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
       {error && !blocked.tables.length && !blocked.sources.length ? (

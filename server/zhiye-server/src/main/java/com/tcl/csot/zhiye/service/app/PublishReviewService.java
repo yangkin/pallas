@@ -54,6 +54,8 @@ public class PublishReviewService {
     private com.tcl.csot.zhiye.service.admin.AdminAuthService adminAuth;
     @Autowired(required = false)
     private ReleaseSnapshotService releaseSnapshots;
+    @Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager txManager;
 
     public PublishReviewService(JdbcClient jdbc,
                                 AppRepository apps,
@@ -355,7 +357,6 @@ public class PublishReviewService {
     }
 
     /** 管理员审核通过并立即正式发布上线（兼容旧调用）。 */
-    @Transactional
     public Map<String, Object> adminApprove(String reqId, String comment, String actor) {
         return adminApprove(reqId, comment, actor, null, null);
     }
@@ -373,14 +374,37 @@ public class PublishReviewService {
 
     /**
      * 管理员审核通过并立即正式发布上线：
-     * - 通过 SELECT ... FOR UPDATE 串行锁定同一张发布单，确保并发审批只有唯一最终结果；
-     * - 校验提审期间访问范围、成员/管理员名单、RBAC 或表策略是否发生漂移；
+     * - 先获取应用级发布生命周期互斥锁（与 rollbackLive / unpublish / publish 严格串行，且在事务提交后释放）；
+     * - 再通过 SELECT ... FOR UPDATE 串行锁定同一张发布单，确保并发审批/驳回只有唯一最终结果；
+     * - 校验提审期间访问范围、成员/管理员名单、RBAC、云数据库启用状态/物理表结构及表策略是否发生漂移；
+     * - 若选择按提审配置发布（applyMode=submitted）但云数据库被关闭或物理表结构不可用，明确返回 409 SUBMITTED_CLOUD_CONFIG_UNAVAILABLE；
      * - 只要传入 expectedFingerprint（包括打开抽屉时无漂移的场景），一律核验是否与当前最新指纹一致，防止打开后二次漂移；
      * - 按审批人确认的配置（提审快照或已验指纹的最新草稿具体策略）精确发布上线，并将实际生效快照与自动备份结果写入审计记录。
      */
-    @Transactional
-    @SuppressWarnings("unchecked")
     public Map<String, Object> adminApprove(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
+        String[] pre = jdbc.sql("select app_id, status, reviewer_actor from publish_request where id = ?")
+                .param(reqId)
+                .query((rs, i) -> new String[]{rs.getString("app_id"), rs.getString("status"), rs.getString("reviewer_actor")})
+                .optional()
+                .orElseThrow(() -> ApiException.notFound("发布审核申请"));
+        if (!"pending".equals(pre[1])) {
+            String by = pre[2] == null ? "" : pre[2].trim();
+            throw ApiException.conflict("ALREADY_REVIEWED",
+                    "该发布申请已" + (by.isEmpty() ? "" : "由「" + by + "」") + "处理完成（当前状态："
+                            + reviewStatusLabel(pre[1]) + "），请刷新查看最终结果。");
+        }
+        String preAppId = pre[0];
+        return appService.withPublishLifecycleLock(preAppId, "审批发布上线", () -> {
+            if (txManager != null) {
+                var tt = new org.springframework.transaction.support.TransactionTemplate(txManager);
+                return tt.execute(st -> adminApproveLocked(reqId, comment, actor, applyMode, expectedFingerprint));
+            }
+            return adminApproveLocked(reqId, comment, actor, applyMode, expectedFingerprint);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> adminApproveLocked(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
         // 1. 行级锁锁定该发布单，防止两位管理员并发重复审批或审批与驳回交叉覆盖
         Map<String, Object> locked = jdbc.sql("select * from publish_request where id = ? for update").param(reqId)
                 .query((rs, i) -> mapRequest(rs)).optional()
@@ -437,10 +461,18 @@ public class PublishReviewService {
         AccessService.Access effectiveAccess;
         Map<String, JsonNode> effectivePolicies = null;
         Map<String, Object> effectiveManifest;
+        boolean explicitEmptySchema = false;
         AppRow app = apps.findById(appId).orElseThrow(() -> ApiException.notFound("应用"));
         VersionRow ver = versions.find(versionId).orElseThrow(() -> ApiException.notFound("版本"));
 
         if (useSubmitted && releaseSnapshots != null && submittedSnapNode != null) {
+            Map<String, Object> cloudAvail = releaseSnapshots.evaluateSubmittedCloudAvailability(app, versionId, submittedSnapNode);
+            if (!Boolean.TRUE.equals(cloudAvail.get("available"))) {
+                String reason = Objects.toString(cloudAvail.get("cloudDriftReason"),
+                        "提审时的云数据库配置在审批前已不可用，无法按提审快照原样发布，请刷新差异后重新确认。");
+                throw new ApiException(HttpStatus.CONFLICT, "SUBMITTED_CLOUD_CONFIG_UNAVAILABLE", reason);
+            }
+            explicitEmptySchema = !app.isService() && !releaseSnapshots.parseCloudEnabledFromSnapshot(submittedSnapNode);
             AccessService.Access parsed = releaseSnapshots.parseAccessFromSnapshot(submittedSnapNode);
             effectiveAccess = parsed != null ? parsed : accessService.get(appId);
             Map<String, JsonNode> parsedPols = releaseSnapshots.parseTablePoliciesFromSnapshot(submittedSnapNode);
@@ -468,7 +500,7 @@ public class PublishReviewService {
 
         // 真正执行发布上线（支持静态/云应用与单体全栈服务，严格按确认后的访问与策略快照生效）
         Map<String, Object> pubRes = appService.publishApproved(
-                ws, appId, versionId, effectiveAccess, effectivePolicies, "approve", actor, releaseNote);
+                ws, appId, versionId, effectiveAccess, effectivePolicies, "approve", actor, releaseNote, explicitEmptySchema);
         String siteUrl = Objects.toString(pubRes.get("siteUrl"), "");
         Object autoBackup = pubRes.get("autoBackup");
         Object releaseSnapshotId = pubRes.get("releaseSnapshotId");

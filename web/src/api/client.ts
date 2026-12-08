@@ -361,6 +361,25 @@ export interface HandoverReport {
   }>;
 }
 
+export interface HandoverVerifyCheckItem {
+  ok?: boolean;
+  status?: string;
+  summary?: string;
+  verificationScope?: 'live_read_write_probe' | 'live_read_probe' | 'config_only' | 'db_record' | string;
+  verificationScopeLabel?: string;
+  nextManualStep?: string | null;
+  writeProbe?: {
+    requested?: boolean;
+    ok?: boolean;
+    mode?: string;
+    table?: string;
+    rolledBack?: boolean;
+    detail?: string;
+    error?: string;
+  };
+  [key: string]: unknown;
+}
+
 export interface HandoverVerifyResult {
   ok: boolean;
   appId: string;
@@ -369,8 +388,9 @@ export interface HandoverVerifyResult {
   needsReauth: boolean;
   verifiedAt: string;
   actor: string;
-  checks: Record<string, Record<string, unknown>>;
+  checks: Record<string, HandoverVerifyCheckItem>;
   recoveryActions: HandoverRecoveryAction[];
+  writeProbe?: HandoverVerifyCheckItem['writeProbe'];
 }
 
 export interface AdminTransferAppResponse {
@@ -945,6 +965,8 @@ export const api = {
     request<SkillHubInstall>('/api/skillhub/installs', { method: 'POST', body: { skillId, versionId } }),
 
   // 发布与安全切回
+  releases: (appId: string) =>
+    request<import('./types').ReleaseHistoryItem[]>(`/api/apps/${enc(appId)}/releases`),
   releasePreview: (appId: string, versionId?: string) =>
     request<import('./types').ReleaseManifest>(`/api/apps/${enc(appId)}/release-preview` + qs({ versionId })),
   rollbackLivePreview: (appId: string, versionId: string) =>
@@ -996,6 +1018,8 @@ export const api = {
     request<import('./types').MonolithLogs>(`/api/apps/${enc(appId)}/service/logs?tail=${tail}`),
   serviceDockerfile: (appId: string) =>
     request<import('./types').MonolithDockerfile>(`/api/apps/${enc(appId)}/service/dockerfile`),
+  serviceReleases: (appId: string) =>
+    request<import('./types').MonolithRelease[]>(`/api/apps/${enc(appId)}/service/releases`),
   servicePromotePreview: (appId: string) =>
     request<import('./types').MonolithServiceStatus>(`/api/apps/${enc(appId)}/service/promote`, { method: 'POST' }),
   serviceRollbackRelease: (appId: string, releaseId: string) =>

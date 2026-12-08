@@ -13,6 +13,7 @@ import com.tcl.csot.zhiye.service.assistant.AppAssistantService;
 import com.tcl.csot.zhiye.service.assistant.AssistantDataAggregator;
 import com.tcl.csot.zhiye.service.cloud.CloudPolicy;
 import com.tcl.csot.zhiye.service.cloud.CloudService;
+import com.tcl.csot.zhiye.service.connector.EnterpriseConnectorService;
 import com.tcl.csot.zhiye.service.llm.LlmRoute;
 import com.tcl.csot.zhiye.service.llm.LlmRouter;
 import com.tcl.csot.zhiye.service.llm.UsageHook;
@@ -234,7 +235,19 @@ class GroupCAssistantAccuracyTest {
                 .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
         assertThat(AppAssistantService.classifyResponseMode("今天异常有几条"))
                 .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
+        assertThat(AppAssistantService.classifyResponseMode("昨天日报有哪些待处理巡检"))
+                .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
+        assertThat(AppAssistantService.classifyResponseMode("解释日报里这一列"))
+                .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
+        assertThat(AppAssistantService.classifyResponseMode("解释一下巡检日报里的状态列"))
+                .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
+        assertThat(AppAssistantService.classifyResponseMode("日报里备注字段是什么意思"))
+                .isEqualTo(AppAssistantService.ResponseMode.DIRECT_LOOKUP);
         assertThat(AppAssistantService.classifyResponseMode("给我一份可以转发的班组汇总"))
+                .isEqualTo(AppAssistantService.ResponseMode.REPORT);
+        assertThat(AppAssistantService.classifyResponseMode("帮我生成一份可转发的巡检周报"))
+                .isEqualTo(AppAssistantService.ResponseMode.REPORT);
+        assertThat(AppAssistantService.classifyResponseMode("写一份正式分析报告"))
                 .isEqualTo(AppAssistantService.ResponseMode.REPORT);
     }
 
@@ -297,13 +310,46 @@ class GroupCAssistantAccuracyTest {
             assertThat(AppAssistantService.reconcileProseWithVerifiedMetric(
                     "共 5 条记录，其中 **3** 条未处理。", List.of(vm))).isNull();
 
-            // 矛盾的正文（把 3 行说成 2 条或 4 条）自动追加系统核验口径
-            String note2 = AppAssistantService.reconcileProseWithVerifiedMetric("昨天还有 **2** 条未处理。", List.of(vm));
-            assertThat(note2).isNotNull().contains("**3** 条").contains("A班 2").contains("B班 1");
-            String note4 = AppAssistantService.reconcileProseWithVerifiedMetric("昨天共有 4 条待处理。", List.of(vm));
-            assertThat(note4).isNotNull().contains("**3** 条");
+            // 矛盾的正文（把 3 行说成 2 条或 4 条）→ 单一权威结论原地替换，不再保留“2 条 + 系统核验口径 3 条”的矛盾双结论
+            String fixed2 = AppAssistantService.reconcileProseWithVerifiedMetric("昨天还有 **2** 条未处理。", List.of(vm));
+            assertThat(fixed2).isEqualTo("昨天还有 **3** 条未处理。");
+            assertThat(fixed2).doesNotContain("2 条").doesNotContain("**2**").doesNotContain("系统核验口径");
 
-            // non_blank_field_count=2 与 matchedRows=3 区分
+            String fixed4 = AppAssistantService.reconcileProseWithVerifiedMetric("昨天共有 4 条待处理。", List.of(vm));
+            assertThat(fixed4).isEqualTo("昨天共有 3 条待处理。");
+            assertThat(fixed4).doesNotContain("4 条");
+
+            // 原地纠偏保护日期、行 ID、设备码、序号与正确的分组小计
+            String fixedProtected = AppAssistantService.reconcileProseWithVerifiedMetric(
+                    "2026-12-06 巡检中，设备 EQ-A2（id 13，第 2 条）等合计 2 条待处理（A班 2 条、B班 1 条）。",
+                    List.of(vm));
+            assertThat(fixedProtected)
+                    .isEqualTo("2026-12-06 巡检中，设备 EQ-A2（id 13，第 2 条）等合计 3 条待处理（A班 2 条、B班 1 条）。");
+
+            // 裸主计数（无量词）正确替换，但不误伤“共 2 组”或“2 个月”
+            assertThat(AppAssistantService.reconcileProseWithVerifiedMetric("剩余 2", List.of(vm)))
+                    .isEqualTo("剩余 3");
+            assertThat(AppAssistantService.reconcileProseWithVerifiedMetric("近 2 个月共 2 组数据，待处理 3 条。", List.of(vm)))
+                    .isNull();
+            assertThat(AppAssistantService.reconcileProseWithVerifiedMetric("共 2 组数据，合计 2 条。", List.of(vm)))
+                    .isEqualTo("共 2 组数据，合计 3 条。");
+
+            // 分组小计本身也错（A班 1 + B班 1 != 3）或出现多个不同矛盾主数字 → 回退为干净单一权威结论
+            String fixedBadGroups = AppAssistantService.reconcileProseWithVerifiedMetric(
+                    "共 2 条：A班 1 条、B班 1 条。", List.of(vm));
+            assertThat(fixedBadGroups).isNotNull()
+                    .contains("**3** 条")
+                    .contains("A班 2 条")
+                    .contains("B班 1 条")
+                    .doesNotContain("共 2 条");
+            String fixedAmbiguous = AppAssistantService.reconcileProseWithVerifiedMetric(
+                    "共 2 条未处理，合计 4 条。", List.of(vm));
+            assertThat(fixedAmbiguous).isNotNull()
+                    .contains("**3** 条")
+                    .doesNotContain("共 2 条")
+                    .doesNotContain("合计 4 条");
+
+            // non_blank_field_count=2 与 matchedRows=3 区分（单一主数字 3 条 + 内联非空说明）
             JsonNode nbArgs = Json.read("""
                     {
                       "datasetId": "ds_1",
@@ -317,8 +363,11 @@ class GroupCAssistantAccuracyTest {
             ObjectNode nbVm = AppAssistantService.buildVerifiedMetricFromAggregate(nbArgs, agg.aggregate(dsId, nbArgs));
             assertThat(nbVm.path("value").asInt()).isEqualTo(3);
             assertThat(nbVm.path("nonBlankCount").asInt()).isEqualTo(2);
-            String nbNote = AppAssistantService.reconcileProseWithVerifiedMetric("共 2 条未处理。", List.of(nbVm));
-            assertThat(nbNote).isNotNull().contains("**3** 条").contains("非空计数为 2 条");
+            String nbFixed = AppAssistantService.reconcileProseWithVerifiedMetric("共 2 条未处理。", List.of(nbVm));
+            assertThat(nbFixed).isNotNull()
+                    .startsWith("共 3 条未处理")
+                    .contains("非空计数为 2 条")
+                    .doesNotContain("共 2 条");
 
             // normalizeCloudAggregateSpec: dateGroupBy {field, grain} -> {column, unit} & where 数组 -> 逗号分隔
             ObjectNode normalized = AppAssistantService.normalizeCloudAggregateSpec(Json.read("""
@@ -526,12 +575,314 @@ class GroupCAssistantAccuracyTest {
         assertThat(provEv.path("verifiedMetrics").get(0).path("value").asInt()).isEqualTo(3);
         assertThat(provEv.path("steps").get(1).path("ok").asBoolean()).isFalse();
 
-        // DIRECT_LOOKUP 事后核验纠偏：模型口误 2 条 → 追加系统核验 3 条 + done 携带 verifiedValue=3 & verifiedCorrected=true
-        assertThat(deltas.toString()).contains("系统核验口径").contains("**3** 条");
+        // DIRECT_LOOKUP 事后核验纠偏：模型口误 2 条 → reset_delta + 单一权威结论 3 条（绝不同时出现 2 条与尾注）
+        long resetCount = events.stream().filter(e -> "reset_delta".equals(e.getKey())).count();
+        assertThat(resetCount).isGreaterThanOrEqualTo(1);
+        assertThat(deltas.toString()).isEqualTo("昨天还有 **3** 条未处理。");
+        assertThat(deltas.toString()).doesNotContain("2 条").doesNotContain("**2**").doesNotContain("系统核验口径");
+
+        // done 事件始终包含 verifiedMetrics、expectedVerifiedMetric、verifiedValue、verifiedCorrected、canonicalContent
         JsonNode doneEv = events.stream().filter(e -> "done".equals(e.getKey())).map(Map.Entry::getValue).findFirst().orElseThrow();
         assertThat(doneEv.path("incomplete").asBoolean(false)).isFalse();
         assertThat(doneEv.path("verifiedValue").asInt()).isEqualTo(3);
         assertThat(doneEv.path("verifiedCorrected").asBoolean()).isTrue();
+        assertThat(doneEv.path("canonicalContent").asText()).isEqualTo("昨天还有 **3** 条未处理。");
+        assertThat(doneEv.path("expectedVerifiedMetric").asBoolean()).isTrue();
+        assertThat(doneEv.path("verifiedMetrics")).hasSize(1);
+        assertThat(doneEv.path("verifiedMetrics").get(0).path("value").asInt()).isEqualTo(3);
+
+        // provenance 逐源凭据身份：云表为 visitor，cloud/metrics.json 与文档为 repo_snapshot
+        List<JsonNode> provSources = new ArrayList<>();
+        provEv.path("sources").forEach(provSources::add);
+        assertThat(provSources).anySatisfy(s -> {
+            assertThat(s.path("name").asText()).contains("inspections");
+            assertThat(s.path("authIdentity").asText()).isEqualTo("visitor");
+            assertThat(s.path("authLabel").asText()).contains("当前访客本人权限").contains("zhangsan").contains("supervisor");
+            assertThat(s.path("totalRows").asInt()).isEqualTo(3);
+            assertThat(s.path("returnedRows").asInt()).isEqualTo(3);
+            assertThat(s.path("partial").asBoolean()).isFalse();
+        });
+        assertThat(provSources).anySatisfy(s -> {
+            assertThat(s.path("authIdentity").asText()).isEqualTo("repo_snapshot");
+            assertThat(s.path("authLabel").asText()).isEqualTo("已发布应用文档快照");
+        });
+    }
+
+    @Test
+    void computesTrueGlobalAggregationsWithoutSummingGroupAvgMinMax() {
+        AssistantDataAggregator agg = new AssistantDataAggregator();
+
+        // 1) 等规模分组：A=[2, 2] (avg=2), B=[6, 6] (avg=6) -> 全局 avg=4, min=2, max=6, sum=16（绝不是 8！）
+        String equalDs = agg.store("equal_scores", Json.read("""
+                [
+                  {"team": "A", "score": 2},
+                  {"team": "A", "score": 2},
+                  {"team": "B", "score": 6},
+                  {"team": "B", "score": 6}
+                ]
+                """)).path("datasetId").asText();
+        ObjectNode eqRes = agg.aggregate(equalDs, Json.read("""
+                {
+                  "groupBy": ["team"],
+                  "metrics": [
+                    {"op": "avg", "field": "score", "alias": "avg_score"},
+                    {"op": "min", "field": "score", "alias": "min_score"},
+                    {"op": "max", "field": "score", "alias": "max_score"},
+                    {"op": "sum", "field": "score", "alias": "sum_score"}
+                  ]
+                }
+                """));
+        assertThat(eqRes.path("metricTotals").path("avg_score").asDouble()).isEqualTo(4.0);
+        assertThat(eqRes.path("metricTotals").path("min_score").asDouble()).isEqualTo(2.0);
+        assertThat(eqRes.path("metricTotals").path("max_score").asDouble()).isEqualTo(6.0);
+        assertThat(eqRes.path("metricTotals").path("sum_score").asDouble()).isEqualTo(16.0);
+        assertThat(eqRes.path("metricModes").path("avg_score").path("weighted").asBoolean()).isTrue();
+
+        // 2) 不等规模分组：A=[2, 2, 2] (3行, avg=2), B=[6] (1行, avg=6) -> 全局加权 avg=(6+6)/4=3（绝不是 8，也不是非加权 4！）
+        String weightedDs = agg.store("weighted_scores", Json.read("""
+                [
+                  {"team": "A", "score": 2},
+                  {"team": "A", "score": 2},
+                  {"team": "A", "score": 2},
+                  {"team": "B", "score": 6}
+                ]
+                """)).path("datasetId").asText();
+        JsonNode avgArgs = Json.read("""
+                {
+                  "groupBy": ["team"],
+                  "metrics": [
+                    {"op": "avg", "field": "score", "alias": "avg_score"},
+                    {"op": "min", "field": "score", "alias": "min_score"},
+                    {"op": "max", "field": "score", "alias": "max_score"}
+                  ]
+                }
+                """);
+        ObjectNode wRes = agg.aggregate(weightedDs, avgArgs);
+        assertThat(wRes.path("metricTotals").path("avg_score").asDouble()).isEqualTo(3.0);
+        assertThat(wRes.path("metricTotals").path("min_score").asDouble()).isEqualTo(2.0);
+        assertThat(wRes.path("metricTotals").path("max_score").asDouble()).isEqualTo(6.0);
+
+        ObjectNode wVm = AppAssistantService.buildVerifiedMetricFromAggregate(avgArgs, wRes);
+        assertThat(wVm.path("aggregationOp").asText()).isEqualTo("avg");
+        assertThat(wVm.path("value").asDouble()).isEqualTo(3.0);
+        assertThat(wVm.path("weighted").asBoolean()).isTrue();
+        assertThat(wVm.has("groupSum")).isFalse();
+
+        // 3) 含 null 值行不计入 avg 分母：A=[2, null], B=[6] -> (2+6)/2 = 4
+        String nullDs = agg.store("null_scores", Json.read("""
+                [
+                  {"team": "A", "score": 2},
+                  {"team": "A", "score": null},
+                  {"team": "B", "score": 6}
+                ]
+                """)).path("datasetId").asText();
+        ObjectNode nullRes = agg.aggregate(nullDs, Json.read("""
+                {"groupBy": ["team"], "metrics": [{"op": "avg", "field": "score", "alias": "avg_score"}]}
+                """));
+        assertThat(nullRes.path("metricTotals").path("avg_score").asDouble()).isEqualTo(4.0);
+        assertThat(nullRes.path("metricModes").path("avg_score").path("nonNullCount").asInt()).isEqualTo(2);
+
+        // 4) cloud_aggregate 分组 avg/min/max/sum：绝不对 avg/min/max 求和成 8
+        ObjectNode caAvgWeighted = AppAssistantService.buildVerifiedMetricFromCloudAggregate(
+                "scores",
+                Json.read("{\"groupBy\":[\"team\"],\"avg\":[\"score\"],\"count\":true}"),
+                List.of(
+                        Map.of("team", "A", "avg_score", 2, "count", 3),
+                        Map.of("team", "B", "avg_score", 6, "count", 1)));
+        assertThat(caAvgWeighted.path("aggregationOp").asText()).isEqualTo("avg");
+        assertThat(caAvgWeighted.path("value").asDouble()).isEqualTo(3.0);
+        assertThat(caAvgWeighted.path("weighted").asBoolean()).isTrue();
+        assertThat(caAvgWeighted.path("matchedRows").asInt()).isEqualTo(4);
+        assertThat(caAvgWeighted.has("groupSum")).isFalse();
+
+        ObjectNode caAvgNoWeight = AppAssistantService.buildVerifiedMetricFromCloudAggregate(
+                "scores",
+                Json.read("{\"groupBy\":[\"team\"],\"avg\":[\"score\"],\"count\":false}"),
+                List.of(
+                        Map.of("team", "A", "avg_score", 2),
+                        Map.of("team", "B", "avg_score", 6)));
+        assertThat(caAvgNoWeight.path("aggregationOp").asText()).isEqualTo("avg");
+        assertThat(caAvgNoWeight.get("value").isNull()).isTrue();
+        assertThat(caAvgNoWeight.path("totalOmitted").asBoolean()).isTrue();
+        assertThat(caAvgNoWeight.path("weighted").asBoolean()).isFalse();
+        assertThat(caAvgNoWeight.has("groupSum")).isFalse();
+
+        ObjectNode caMin = AppAssistantService.buildVerifiedMetricFromCloudAggregate(
+                "scores",
+                Json.read("{\"groupBy\":[\"team\"],\"min\":[\"score\"]}"),
+                List.of(Map.of("team", "A", "min_score", 2), Map.of("team", "B", "min_score", 6)));
+        assertThat(caMin.path("aggregationOp").asText()).isEqualTo("min");
+        assertThat(caMin.path("value").asDouble()).isEqualTo(2.0);
+        assertThat(caMin.has("groupSum")).isFalse();
+
+        ObjectNode caMax = AppAssistantService.buildVerifiedMetricFromCloudAggregate(
+                "scores",
+                Json.read("{\"groupBy\":[\"team\"],\"max\":[\"score\"]}"),
+                List.of(Map.of("team", "A", "max_score", 2), Map.of("team", "B", "max_score", 6)));
+        assertThat(caMax.path("aggregationOp").asText()).isEqualTo("max");
+        assertThat(caMax.path("value").asDouble()).isEqualTo(6.0);
+        assertThat(caMax.has("groupSum")).isFalse();
+    }
+
+    @Test
+    void tracksExplicitPartialCoverageScopeAndGroupTruncation() {
+        AssistantDataAggregator agg = new AssistantDataAggregator();
+        // 源表共 30 行，但仅返回 3 行
+        ObjectNode desc = agg.storeTableRows("云表:inspections", List.of(
+                Map.of("id", 1, "shift", "A班", "status", "待处理"),
+                Map.of("id", 2, "shift", "A班", "status", "待处理"),
+                Map.of("id", 3, "shift", "B班", "status", "待处理")
+        ), 30);
+        assertThat(desc.path("sourceTotalRows").asInt()).isEqualTo(30);
+        assertThat(desc.path("returnedRows").asInt()).isEqualTo(3);
+        assertThat(desc.path("truncated").asBoolean()).isTrue();
+        assertThat(desc.path("partial").asBoolean()).isTrue();
+        assertThat(desc.path("coverageNote").asText()).contains("3").contains("30").contains("部分数据");
+
+        JsonNode spec = Json.read("""
+                {"groupBy": ["shift"], "metrics": [{"op": "count", "alias": "cnt"}], "limit": 1}
+                """);
+        ObjectNode aggOut = agg.aggregate(desc.path("datasetId").asText(), spec);
+        assertThat(aggOut.path("sourceTotalRows").asInt()).isEqualTo(30);
+        assertThat(aggOut.path("returnedRows").asInt()).isEqualTo(3);
+        assertThat(aggOut.path("matchedRows").asInt()).isEqualTo(3);
+        assertThat(aggOut.path("groupCount").asInt()).isEqualTo(2);
+        assertThat(aggOut.path("returnedGroupCount").asInt()).isEqualTo(1);
+        assertThat(aggOut.path("truncated").asBoolean()).isTrue();
+        assertThat(aggOut.path("groupTruncated").asBoolean()).isTrue();
+        assertThat(aggOut.path("partial").asBoolean()).isTrue();
+        assertThat(aggOut.path("coverageNote").asText()).contains("3 / 共 30").contains("1 / 共 2");
+
+        ObjectNode vm = AppAssistantService.buildVerifiedMetricFromAggregate(spec, aggOut);
+        assertThat(vm.path("sourceTotalRows").asInt()).isEqualTo(30);
+        assertThat(vm.path("totalRows").asInt()).isEqualTo(30);
+        assertThat(vm.path("returnedRows").asInt()).isEqualTo(3);
+        assertThat(vm.path("matchedRows").asInt()).isEqualTo(3);
+        assertThat(vm.path("groupCount").asInt()).isEqualTo(2);
+        assertThat(vm.path("returnedGroupCount").asInt()).isEqualTo(1);
+        assertThat(vm.path("truncated").asBoolean()).isTrue();
+        assertThat(vm.path("groupTruncated").asBoolean()).isTrue();
+        assertThat(vm.path("partial").asBoolean()).isTrue();
+        assertThat(vm.path("coverageNote").asText()).contains("部分数据");
+
+        // cloud_aggregate 命中 1000 组上限时标记 groupTruncated / truncated / partial
+        List<Map<String, Object>> thousandGroups = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            thousandGroups.add(Map.of("shift", "S" + i, "count", 1));
+        }
+        ObjectNode capVm = AppAssistantService.buildVerifiedMetricFromCloudAggregate(
+                "inspections", Json.read("{\"groupBy\":[\"shift\"],\"count\":true}"), thousandGroups);
+        assertThat(capVm.path("groupCount").asInt()).isEqualTo(1000);
+        assertThat(capVm.path("returnedGroupCount").asInt()).isEqualTo(200);
+        assertThat(capVm.path("groupTruncated").asBoolean()).isTrue();
+        assertThat(capVm.path("truncated").asBoolean()).isTrue();
+        assertThat(capVm.path("partial").asBoolean()).isTrue();
+        assertThat(capVm.path("coverageNote").asText()).contains("1000");
+    }
+
+    @Test
+    void separatesPerSourceCredentialIdentitiesAcrossVisitorConnectorAppCredentialAndSnapshot() throws Exception {
+        // 1) 云表身份标签区分：访客本人 / 预览角色 / 作者管理员预览 / 匿名
+        CloudPolicy.Who emp = new CloudPolicy.Who("u2", "lisi", "李四", false, null, Set.of("ops"), Set.of(), false);
+        assertThat(AppAssistantService.resolveCloudAuthLabel(emp, true)).contains("当前访客本人权限").contains("lisi").contains("ops");
+        CloudPolicy.Who previewRole = new CloudPolicy.Who("u1", "author", "作者", false, "preview", Set.of("inspector"), Set.of(), false);
+        assertThat(AppAssistantService.resolveCloudAuthLabel(previewRole, false)).contains("预览身份").contains("inspector");
+        CloudPolicy.Who previewAdmin = new CloudPolicy.Who("u1", "author", "作者", true, "preview");
+        assertThat(AppAssistantService.resolveCloudAuthLabel(previewAdmin, false)).contains("作者/管理员权限").contains("预览");
+        assertThat(AppAssistantService.resolveCloudAuthLabel(CloudPolicy.Who.ANON, true)).contains("访客公开视图");
+
+        // 2) 多源混查流式对话：同时查询云表(visitor, 3/30 部分)、数据源(app_credential)、飞书多维表(connector)、指标快照(repo_snapshot)
+        AppAssistantConfigService configs = mock(AppAssistantConfigService.class);
+        AppRepository apps = mock(AppRepository.class);
+        VersionRepository versions = mock(VersionRepository.class);
+        GitService git = mock(GitService.class);
+        CloudService cloud = mock(CloudService.class);
+        DataSourceService sources = mock(DataSourceService.class);
+        EnterpriseConnectorService connectors = mock(EnterpriseConnectorService.class);
+        UpstreamClient upstream = mock(UpstreamClient.class);
+        LlmRouter router = mock(LlmRouter.class);
+        UsageHook usage = mock(UsageHook.class);
+
+        AppRow app = new AppRow(
+                "app_m", "ws_m", "综合看板", true, "日常开发", "多源看板",
+                "", "", "", false, "", "", false, "ready", "create", null, "template",
+                true, "sc", List.of(), "ver_d", "ver_p", Instant.now(), Instant.now(), null);
+        when(apps.findById("app_m")).thenReturn(Optional.of(app));
+        when(versions.find("ver_d")).thenReturn(Optional.of(new VersionRow(
+                "ver_d", "app_m", 1, "V1", "build", "sha_d", "tree_d", null, null, null, null, false, "", Instant.now())));
+        when(git.readFile("app_m", "sha_d", "cloud/metrics.json"))
+                .thenReturn(Optional.of("{\"metrics\":[{\"key\":\"m1\",\"label\":\"待办\",\"table\":\"t1\"}]}".getBytes(StandardCharsets.UTF_8)));
+        when(git.readFile(eq("app_m"), eq("sha_d"), argThat(p -> !"cloud/metrics.json".equals(p)))).thenReturn(Optional.empty());
+        when(configs.runtimeConfig("app_m")).thenReturn(new AppAssistantConfigService.AppConfig(
+                "app_m", true, "builtin-default", "综合助手", "", "", "", List.of(), List.of(), null,
+                AppAssistantConfigService.Capabilities.ALL, Instant.now().toString()));
+        when(router.forWorkspace(eq("ws_m"), any())).thenReturn(
+                new LlmRoute("http://mock.local/v1", "k", "deepseek-v4", "mock", Map.of(), null, "mock/deepseek-v4", true, false));
+        when(cloud.isOn("app_m")).thenReturn(true);
+        when(cloud.canReadTable(eq("app_m"), eq("t1"), any(), eq(false))).thenReturn(true);
+        when(cloud.tables("app_m", false)).thenReturn(List.of(Map.of("name", "t1", "columns", Map.of("id", "int"))));
+        CloudService.Cloud draftCloud = new CloudService.Cloud("app_m", "on", "app_app_m", "cloud/app_m/", new CloudService.Instant0("now"), false);
+        when(cloud.forSite("app_m")).thenReturn(draftCloud);
+        when(cloud.listWithCap(eq(draftCloud), eq("t1"), anyMap(), any(), eq(5000))).thenReturn(Map.of(
+                "rows", List.of(Map.of("id", 1), Map.of("id", 2), Map.of("id", 3)),
+                "total", 30L));
+        DataSourceService.Source erpSrc = new DataSourceService.Source(
+                "src_1", "ws_m", "erp_api", "ERP接口", "外部工单", "GET", "https://erp.local/api",
+                List.of(), "", "bearer", "", "", "", "2026-10-15T00:00:00Z");
+        when(sources.boundSources("app_m")).thenReturn(List.of(erpSrc));
+        when(sources.query(eq("app_m"), eq("erp_api"), any(), anyString(), any()))
+                .thenReturn(Map.of("data", Map.of("rows", List.of(Map.of("order", "O1")), "total", 1)));
+        when(connectors.listEnabledForWorkspace("ws_m")).thenReturn(List.of(
+                Map.of("id", "conn_bt1", "kind", "feishu_bitable", "name", "巡检多维表")));
+        when(connectors.bitableList(eq("conn_bt1"), eq("app_m"), anyMap()))
+                .thenReturn(Map.of("data", Map.of("items", List.of(Map.of("record_id", "r1", "fields", Map.of("k", "v"))), "total", 5, "has_more", true)));
+
+        AtomicInteger step = new AtomicInteger();
+        when(upstream.send(any(), eq("POST"), eq("/chat/completions"), any(byte[].class))).thenAnswer(inv -> switch (step.getAndIncrement()) {
+            case 0 -> fakeSseTool("c1", "cloud_query", "{\"table\":\"t1\",\"limit\":3}");
+            case 1 -> fakeSseTool("c2", "source_query", "{\"key\":\"erp_api\"}");
+            case 2 -> fakeSseTool("c3", "bitable_list", "{\"connectorId\":\"conn_bt1\"}");
+            default -> fakeSseText("已核对三方来源（云表仅返回 3/30 行）。");
+        });
+
+        AppAssistantService svc = new AppAssistantService(configs, apps, versions, git, cloud, sources, upstream, router, usage);
+        var connField = AppAssistantService.class.getDeclaredField("connectors");
+        connField.setAccessible(true);
+        connField.set(svc, connectors);
+
+        List<Map.Entry<String, JsonNode>> evs = new ArrayList<>();
+        svc.chatStream("app_m", previewRole, "preview_assistant",
+                Json.obj().put("message", "对比三方数据"), () -> false,
+                (ev, data) -> evs.add(Map.entry(ev, Json.M.valueToTree(data))));
+
+        JsonNode prov = evs.stream().filter(e -> "provenance".equals(e.getKey())).map(Map.Entry::getValue).findFirst().orElseThrow();
+        assertThat(prov.path("visitorScope").asText()).contains("外部源按各自凭据").doesNotContain("全部按员工本人权限");
+        List<JsonNode> srcList = new ArrayList<>();
+        prov.path("sources").forEach(srcList::add);
+        assertThat(srcList).anySatisfy(s -> {
+            assertThat(s.path("authIdentity").asText()).isEqualTo("visitor");
+            assertThat(s.path("totalRows").asInt()).isEqualTo(30);
+            assertThat(s.path("returnedRows").asInt()).isEqualTo(3);
+            assertThat(s.path("partial").asBoolean()).isTrue();
+        });
+        assertThat(srcList).anySatisfy(s -> {
+            assertThat(s.path("authIdentity").asText()).isEqualTo("app_credential");
+            assertThat(s.path("authLabel").asText()).isEqualTo("数据源/应用凭据");
+        });
+        assertThat(srcList).anySatisfy(s -> {
+            assertThat(s.path("authIdentity").asText()).isEqualTo("connector");
+            assertThat(s.path("authLabel").asText()).isEqualTo("飞书连接器/机器人身份");
+            assertThat(s.path("partial").asBoolean()).isTrue();
+        });
+        assertThat(srcList).anySatisfy(s -> {
+            assertThat(s.path("authIdentity").asText()).isEqualTo("repo_snapshot");
+            assertThat(s.path("authLabel").asText()).isEqualTo("草稿应用文档快照");
+        });
+
+        JsonNode done = evs.stream().filter(e -> "done".equals(e.getKey())).map(Map.Entry::getValue).findFirst().orElseThrow();
+        assertThat(done.path("expectedVerifiedMetric").asBoolean()).isFalse();
+        assertThat(done.path("verifiedMetrics").isArray()).isTrue();
+        assertThat(done.path("verifiedMetrics")).isEmpty();
     }
 
     private static HttpResponse<InputStream> fakeSseTool(String id, String fnName, String argsJson) {

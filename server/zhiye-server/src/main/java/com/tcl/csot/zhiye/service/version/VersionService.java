@@ -138,9 +138,12 @@ public class VersionService {
             String snapLabel = "rollback".equals(source)
                     ? "线上切回 V" + v.number() + " 前自动备份"
                     : "发布 V" + v.number() + " 上线前自动备份";
-            // 独立 REQUIRES_NEW 事务中执行，失败或超限绝不污染发布/回退主事务，并返回明确状态
+            // 独立 REQUIRES_NEW 事务必须在 apps.lock(appId)（FOR UPDATE）之前执行：
+            // 否则子连接向 app_cloud_data_snapshot 插入行时校验 app_id 外键（FOR KEY SHARE）会与当前事务的 FOR UPDATE 产生单线程自死锁。
             backupOutcome = dataSnapshots.captureAutoWithOutcome(appId, kind, snapLabel, actor);
         }
+        apps.lock(appId);
+        app = apps.findById(appId).orElseThrow();
         com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot schemaSnap =
                 com.tcl.csot.zhiye.service.cloud.CloudService.PublishedSchemaSnapshot.EMPTY;
         if (cloudService != null) {

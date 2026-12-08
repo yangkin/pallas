@@ -31,12 +31,15 @@ import org.springframework.stereotype.Service;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -58,6 +61,7 @@ public class AppAssistantService {
     private static final int MAX_TOKENS_WRAPUP = 6144;
     private static final int MAX_TOKENS_REPORT = 8192;
     private static final int MAX_CLOUD_AGG_ROWS = 200;
+    private static final int CLOUD_AGG_DB_GROUP_CAP = 1000;
     private static final int PER_MINUTE = 40;
     private static final Pattern NEGATED_REPORT_CLAUSE = Pattern.compile(
             "(?:别|不要|不用|不必|不需要|无需|勿|先别|先不要|千万别|暂不|不需|不想|拒绝)"
@@ -81,7 +85,8 @@ public class AppAssistantService {
     private static final Pattern STRICT_DIRECT_INTENT = Pattern.compile(
             "(只告诉我|只要数字|只给数字|只看数字|只需告诉我|只需数字|直接告诉我|一句话告诉我|一句话回答|别展开|不用展开|不要展开|只要结果|简短回答)");
     private static final Pattern SIMPLE_LOOKUP_INTENT = Pattern.compile(
-            "(还有几条|还有几|有几条|有几个|几条|几个|几项|几件|多少条|多少个|条数|数量|总数|一共有多少|总共多少|一共多少|是多少|占比多少|最新一条|是谁|有没有|是否还有)");
+            "(还有几条|还有几|有几条|有几个|几条|几个|几项|几件|多少条|多少个|条数|数量|总数|一共有多少|总共多少|一共多少|是多少|占比多少|最新一条|是谁|有没有|是否还有"
+                    + "|有哪些|哪几条|哪几个|哪几项|哪几件|解释一下|解释下|解释|是什么意思|什么意思|含义|代表什么|指什么|代表啥|指啥|口径是什么|怎么定义|这一列|这一行|是什么)");
     private static final Pattern CAUSAL_COMPARE_INTENT = Pattern.compile(
             "(为什么|为何|原因|归因|驱动|拉动|贡献|拖累|导致|怎么多了|怎么少了|怎么会"
                     + "|(?:比|较|对比|相比).{0,8}(?:昨天|昨日|前天|上周|上月|上个月|上季|去年|同期|\\d+月|Q[1-4])"
@@ -101,9 +106,13 @@ public class AppAssistantService {
                     + "|\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}日?"
                     + "|(?:^|[^\\d])\\d{1,2}月\\d{1,2}[日号](?:$|[^\\d]))");
     private static final Pattern PROSE_COUNT_CLAIM_RE = Pattern.compile(
-            "(?:^|[^\\d\\-/.:年])\\*{0,2}(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\*{0,2}\\s*(?:条记录|条|项|件|个|笔|单|例|行)");
+            "(?<![A-Za-z0-9_\\-/.:年#第])(\\*{0,2})(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(\\*{0,2})\\s*(?:条记录|条|项|件|个(?!月|小时|钟头|工作日|季度|星期|周|年|天|日)|笔|单|例|行)");
     private static final Pattern PROSE_HEADLINE_TOTAL_RE = Pattern.compile(
-            "(?:一共|总共|合计|总计|共有|共|还有|待处理|未处理|没处理|总数|条数|数量)[^，。；;\\n\\d]{0,6}?\\*{0,2}(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\*{0,2}\\s*(?:条记录|条|项|件|个|笔|单|例|行)");
+            "(一共|总共|合计|总计|共有|共|还有|另有|仍有|剩余|剩|目前有|当前有|查到|找到|命中|匹配|存在|有|待处理|未处理|没处理|总数|条数|数量)[^，,。；;！!？?（()）\\n\\d]{0,6}?(\\*{0,2})(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(\\*{0,2})\\s*(?:条记录|条|项|件|个(?!月|小时|钟头|工作日|季度|星期|周|年|天|日)|笔|单|例|行)");
+    private static final Pattern PROSE_HEADLINE_BARE_RE = Pattern.compile(
+            "(一共|总共|合计|总计|共有|共|剩余|总数(?:为|是|:|：)|条数(?:为|是|:|：)|数量(?:为|是|:|：))\\s*(\\*{0,2})(\\d+(?:,\\d{3})*)(\\*{0,2})(?=$|[ \\t]*(?:$|[,，。；;！!？?)）\\r\\n]))");
+    private static final Pattern ID_OR_ORDINAL_PREFIX_RE = Pattern.compile(
+            "(?i)(?:(?:^|[^a-z0-9_])id\\s*[:：#]?\\s*|编号\\s*[:：#]?\\s*|第\\s*|#)$");
     private static final Pattern BREAKDOWN_OR_VISUAL_INTENT = Pattern.compile(
             "(画图|图表|柱状图|折线图|饼图|按.{1,8}(汇总|分组|对比|统计|拆解)|明细|列表|排行|top\\s*\\d)",
             Pattern.CASE_INSENSITIVE);
@@ -377,17 +386,19 @@ public class AppAssistantService {
         List<Map<String, Object>> readableTables = cloudOn
                 ? filterReadableTables(app.id(), cloud.tables(app.id(), publishedScope), effectiveWho, publishedScope)
                 : List.of();
-        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, publishedScope, readableTables, boundSources, wsBitables, allowedMcpKeys,
-                pageCtx, pageDatasets, reqBody.get("history"), userText, !tools.isEmpty(), mode, queryScope);
-
         List<Map<String, Object>> provenance = Collections.synchronizedList(new ArrayList<>());
         List<ExecutedStep> executedSteps = Collections.synchronizedList(new ArrayList<>());
         List<ObjectNode> verifiedMetrics = Collections.synchronizedList(new ArrayList<>());
         List<RoundUsage> completedRoundUsages = Collections.synchronizedList(new ArrayList<>());
         List<Map<String, Object>> tableScopes = buildTableScopes(readableTables);
+        ArrayNode msgs = buildMessages(app, cfg, who, cloudOn, publishedScope, readableTables, boundSources, wsBitables, allowedMcpKeys,
+                pageCtx, pageDatasets, reqBody.get("history"), userText, !tools.isEmpty(), mode, queryScope, provenance);
         if (pageCtx != null && pageCtx.isObject() && !pageCtx.isEmpty()) {
             String pt = pageCtx.path("title").asText("").trim();
-            provenance.add(provItem(pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30), "page", null, "当前屏幕可见内容"));
+            provenance.add(buildProvenanceSource(
+                    pt.isEmpty() ? "当前页面数据" : "页面：" + cap(pt, 30),
+                    "page", null, null, null, false,
+                    "当前屏幕可见内容", "page_dom", "当前页面可见摘要"));
         }
 
         long chatStartedMs = System.currentTimeMillis();
@@ -447,7 +458,7 @@ public class AppAssistantService {
                             msg = "模型服务暂时不可用（HTTP " + res.statusCode() + "），请点击「重试」再试一次";
                         }
                         if (!executedSteps.isEmpty()) {
-                            emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                            emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                     "UPSTREAM_HTTP_" + res.statusCode(), msg, "基于已获取的数据生成最终结论", answer);
                         } else {
                             sink.emit("error", Json.obj().put("code", apiErrCode).put("message", msg));
@@ -472,7 +483,7 @@ public class AppAssistantService {
                     }
                     if (hasPartial) {
                         recordAssistantError(app, route, 502, round, "STREAM_IO_PARTIAL", String.valueOf(ioEx.getMessage()));
-                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                 "STREAM_INTERRUPTED",
                                 "响应在生成过程中连接中断，当前内容未完成，请点击「重试」使用原问题重新生成。",
                                 "接收完整回复正文");
@@ -497,7 +508,7 @@ public class AppAssistantService {
                     }
                     recordAssistantError(app, route, 502, round, "STREAM_ERROR", readRes.streamError());
                     if (!executedSteps.isEmpty()) {
-                        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                 "STREAM_ERROR",
                                 "已完成数据查询，但模型在生成正文时中断（" + cap(readRes.streamError(), 80) + "）。",
                                 "基于已获取的数据生成最终结论", answer);
@@ -520,7 +531,7 @@ public class AppAssistantService {
                     }
                     recordAssistantError(app, route, 502, round, "STREAM_EOF_EMPTY", "upstream EOF without [DONE] or finish_reason");
                     if (!executedSteps.isEmpty()) {
-                        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                 "STREAM_INTERRUPTED",
                                 "已完成数据查询，但模型在返回最终正文前连接中断。",
                                 "基于已获取的数据生成最终结论", answer);
@@ -545,13 +556,13 @@ public class AppAssistantService {
                         }
                         if (readRes.streamError() != null) {
                             recordAssistantError(app, route, 502, round, "STREAM_ERROR_PARTIAL", readRes.streamError());
-                            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                     "STREAM_ERROR",
                                     "响应在生成过程中中断（" + cap(readRes.streamError(), 80) + "），当前内容未完成。",
                                     "完成剩余回复正文");
                         } else {
                             recordAssistantError(app, route, 502, round, "STREAM_EOF_PARTIAL", "upstream EOF without [DONE] or finish_reason");
-                            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                                     "STREAM_INTERRUPTED",
                                     "模型连接提前断开（未收到结束标记），当前内容未完成。",
                                     "接收完整回复正文");
@@ -571,7 +582,7 @@ public class AppAssistantService {
                                     appId, round, readRes.finishReason(), roundThinking.length());
                             totalTokens = runControlledWrapUpAndFinalize(
                                     app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
-                                    provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, totalTokens, uid, round,
+                                    provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, publishedScope, totalTokens, uid, round,
                                     readRes.finishReason(), roundThinking.length(), false, chatStartedMs);
                             return;
                         }
@@ -610,7 +621,7 @@ public class AppAssistantService {
                         sink.emit("delta", Json.obj().put("text", cleanText));
                     }
                     finalizeWithAutoContinue(app, route, msgs, mode, maxTokens, compat, cancelled,
-                            answer, sink, provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, totalTokens, uid, round, readRes.finishReason(), chatStartedMs);
+                            answer, sink, provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, publishedScope, totalTokens, uid, round, readRes.finishReason(), chatStartedMs);
                     return;
                 }
 
@@ -696,20 +707,21 @@ public class AppAssistantService {
             if (answer.toString().isBlank()) {
                 runControlledWrapUpAndFinalize(
                         app, route, msgs, mode, maxTokens, compat, cancelled, answer, sink,
-                        provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, totalTokens, uid, MAX_TOOL_ROUNDS,
+                        provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, publishedScope, totalTokens, uid, MAX_TOOL_ROUNDS,
                         "max_rounds", 0, true, chatStartedMs);
                 return;
             }
             if (hasMalformedClosedReportBlock(answer.toString())) {
                 recordAssistantError(app, route, 200, currentRound, "MALFORMED_REPORT_BLOCK", "closed :::report JSON invalid");
-                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                         "MALFORMED_REPORT_BLOCK",
                         "报告块 JSON 格式异常，无法解析为完整报告，当前内容未完成，请点击「重试」使用原问题重新生成。",
                         "生成合法的 :::report JSON 结构");
                 return;
             }
             boolean corrected = applyVerifiedNumberCheckIfNeeded(mode, answer, verifiedMetrics, sink);
-            emitProvenanceAndDone(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, totalTokens, appId, uid, corrected);
+            emitProvenanceAndDone(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, publishedScope, totalTokens, appId, uid,
+                    corrected, corrected ? answer.toString() : null);
             recordAssistantDone(app, route, uid, mode, currentRound, executedSteps.size(), totalTokens, answer.length(), chatStartedMs);
         } catch (Exception e) {
             if (cancelled.getAsBoolean()) return;
@@ -722,10 +734,10 @@ public class AppAssistantService {
                         ? "模型响应超时，当前内容未完成，请点击「重试」或缩小查询范围。"
                         : "分析过程遇到临时网络波动，当前内容未完成，请点击「重试」。";
                 if (!answer.toString().isBlank()) {
-                    emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                    emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                             isTimeout ? "TIMEOUT" : "STREAM_INTERRUPTED", friendly, "完成剩余回复正文");
                 } else if (!executedSteps.isEmpty()) {
-                    emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps,
+                    emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps,
                             isTimeout ? "TIMEOUT" : "STREAM_INTERRUPTED", friendly, "基于已获取的数据生成最终结论", answer);
                 } else {
                     sink.emit("error", Json.obj().put("code", "AI_UNAVAILABLE").put("message", friendly));
@@ -764,7 +776,7 @@ public class AppAssistantService {
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
             List<Map<String, Object>> provenance, List<Map<String, Object>> tableScopes,
             List<ObjectNode> verifiedMetrics, List<ExecutedStep> executedSteps,
-            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who,
+            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who, boolean publishedScope,
             long totalTokens, String uid, int round, String priorFinishReason, int priorThinkingLen,
             boolean reachedMaxRounds, long chatStartedMs) throws Exception {
         sink.emit("status", Json.obj().put("label", "已获取数据，正在基于已有结果生成最终回复…"));
@@ -815,7 +827,7 @@ public class AppAssistantService {
                     }
                     if (wrapRead.streamError() != null) {
                         recordAssistantError(app, route, 502, round, "WRAP_STREAM_ERROR_PARTIAL", wrapRead.streamError());
-                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps,
+                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps,
                                 "STREAM_ERROR",
                                 "收尾回复在生成过程中中断（" + cap(wrapRead.streamError(), 80) + "），当前内容未完成。",
                                 "完成剩余回复正文");
@@ -823,14 +835,14 @@ public class AppAssistantService {
                     }
                     if (wrapRead.isPrematureEof()) {
                         recordAssistantError(app, route, 502, round, "WRAP_EOF_PARTIAL", "wrap-up EOF without [DONE]");
-                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps,
+                        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps,
                                 "STREAM_INTERRUPTED",
                                 "收尾回复连接提前断开，当前内容未完成。",
                                 "接收完整回复正文");
                         return totalTokens;
                     }
                     finalizeWithAutoContinue(app, route, wrapMsgs, mode, wrapMaxTokens, compat, cancelled,
-                            answer, sink, provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, totalTokens, uid, round, wrapRead.finishReason(), chatStartedMs);
+                            answer, sink, provenance, tableScopes, verifiedMetrics, executedSteps, completedRoundUsages, who, publishedScope, totalTokens, uid, round, wrapRead.finishReason(), chatStartedMs);
                     return totalTokens;
                 }
                 if (wrapRead.streamError() != null) {
@@ -855,7 +867,7 @@ public class AppAssistantService {
             if (cancelled.getAsBoolean()) return totalTokens;
             recordAssistantError(app, route, 502, round, "WRAP_EXCEPTION", String.valueOf(wrapEx.getMessage()));
             if (!answer.toString().isBlank()) {
-                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps,
+                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps,
                         "STREAM_INTERRUPTED",
                         "收尾回复在生成过程中中断，当前内容未完成。",
                         "完成剩余回复正文");
@@ -872,7 +884,7 @@ public class AppAssistantService {
         String uncompletedStep = reachedMaxRounds
                 ? "在工具查询达到轮次上限后汇总最终结论"
                 : "基于已查询到的数据生成最终结论";
-        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps,
+        emitUnfinishedAfterTools(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps,
                 failReason, failDetail + "，当前内容未完成。", uncompletedStep, answer);
         return totalTokens;
     }
@@ -883,7 +895,7 @@ public class AppAssistantService {
             CompatFlags compat, BooleanSupplier cancelled, StringBuilder answer, Sink sink,
             List<Map<String, Object>> provenance, List<Map<String, Object>> tableScopes,
             List<ObjectNode> verifiedMetrics, List<ExecutedStep> executedSteps,
-            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who,
+            List<RoundUsage> completedRoundUsages, CloudPolicy.Who who, boolean publishedScope,
             long totalTokens, String uid, int round, String finishReason, long chatStartedMs) throws Exception {
         boolean initialLength = "length".equalsIgnoreCase(finishReason);
         boolean initialUnclosed = hasUnclosedVisualBlock(answer.toString());
@@ -934,20 +946,21 @@ public class AppAssistantService {
                 String uncompletedStep = stillUnclosed ? "补全并闭合报告/组件内容" : "补全剩余回复内容";
                 recordAssistantError(app, route, 200, round, reason,
                         "initialFinish=" + finishReason + ", contOk=" + contOk + ", contFinish=" + contFinish + ", stillUnclosed=" + stillUnclosed);
-                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps, reason, message, uncompletedStep);
+                emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps, reason, message, uncompletedStep);
                 return;
             }
         }
         if (hasMalformedClosedReportBlock(answer.toString())) {
             recordAssistantError(app, route, 200, round, "MALFORMED_REPORT_BLOCK", "closed :::report block contains invalid JSON");
-            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, app.id(), uid, executedSteps,
+            emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, app.id(), uid, executedSteps,
                     "MALFORMED_REPORT_BLOCK",
                     "报告块 JSON 格式异常，无法解析为完整报告，当前内容未完成，请点击「重试」使用原问题重新生成。",
                     "生成合法的 :::report JSON 结构");
             return;
         }
         boolean corrected = applyVerifiedNumberCheckIfNeeded(mode, answer, verifiedMetrics, sink);
-        emitProvenanceAndDone(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, totalTokens, app.id(), uid, corrected);
+        emitProvenanceAndDone(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, publishedScope, totalTokens, app.id(), uid,
+                corrected, corrected ? answer.toString() : null);
         recordAssistantDone(app, route, uid, mode, round, executedSteps.size(), totalTokens, answer.length(), chatStartedMs);
     }
 
@@ -1306,10 +1319,13 @@ public class AppAssistantService {
     private boolean applyVerifiedNumberCheckIfNeeded(ResponseMode mode, StringBuilder answer,
                                                      List<ObjectNode> verifiedMetrics, Sink sink) throws Exception {
         if (mode != ResponseMode.DIRECT_LOOKUP || verifiedMetrics == null || verifiedMetrics.isEmpty()) return false;
-        String note = buildVerifiedNumberPrefixOrNote(answer.toString(), verifiedMetrics);
-        if (note == null || note.isBlank()) return false;
-        answer.append(note);
-        sink.emit("delta", Json.obj().put("text", note));
+        String original = answer.toString();
+        String canonical = reconcileProseWithVerifiedMetric(original, verifiedMetrics);
+        if (canonical == null || canonical.isBlank() || canonical.equals(original)) return false;
+        answer.setLength(0);
+        answer.append(canonical);
+        sink.emit("reset_delta", Json.obj());
+        sink.emit("delta", Json.obj().put("text", canonical));
         return true;
     }
 
@@ -1317,21 +1333,29 @@ public class AppAssistantService {
                                        List<Map<String, Object>> tableScopes,
                                        List<ObjectNode> verifiedMetrics,
                                        List<ExecutedStep> executedSteps,
-                                       CloudPolicy.Who who,
+                                       CloudPolicy.Who who, boolean publishedScope,
                                        long totalTokens, String appId, String uid,
-                                       boolean verifiedCorrected) throws Exception {
-        emitProvenance(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, totalTokens, appId, uid);
+                                       boolean verifiedCorrected, String canonicalContent) throws Exception {
+        emitProvenance(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, publishedScope, totalTokens, appId, uid);
         ObjectNode done = Json.obj().put("tokens", totalTokens);
-        if (verifiedMetrics != null && !verifiedMetrics.isEmpty()) {
-            ArrayNode vmArr = done.putArray("verifiedMetrics");
+        ArrayNode vmArr = done.putArray("verifiedMetrics");
+        boolean hasVerified = false;
+        if (verifiedMetrics != null) {
             synchronized (verifiedMetrics) {
+                hasVerified = !verifiedMetrics.isEmpty();
                 for (ObjectNode vm : verifiedMetrics) vmArr.add(vm);
-                ObjectNode latest = verifiedMetrics.get(verifiedMetrics.size() - 1);
-                if (latest.has("value") && !latest.get("value").isNull()) {
-                    done.set("verifiedValue", latest.get("value"));
+                if (hasVerified) {
+                    ObjectNode latest = verifiedMetrics.get(verifiedMetrics.size() - 1);
+                    if (latest.has("value") && !latest.get("value").isNull()) {
+                        done.set("verifiedValue", latest.get("value"));
+                    }
                 }
             }
-            if (verifiedCorrected) done.put("verifiedCorrected", true);
+        }
+        done.put("expectedVerifiedMetric", hasVerified);
+        if (verifiedCorrected && canonicalContent != null && !canonicalContent.isBlank()) {
+            done.put("verifiedCorrected", true);
+            done.put("canonicalContent", canonicalContent);
         }
         sink.emit("done", done);
     }
@@ -1339,11 +1363,11 @@ public class AppAssistantService {
     private void emitIncompleteDone(Sink sink, List<Map<String, Object>> provenance,
                                     List<Map<String, Object>> tableScopes,
                                     List<ObjectNode> verifiedMetrics,
-                                    CloudPolicy.Who who,
+                                    CloudPolicy.Who who, boolean publishedScope,
                                     long totalTokens, String appId, String uid,
                                     List<ExecutedStep> executedSteps, String reason,
                                     String message, String uncompletedStep) throws Exception {
-        emitProvenance(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, totalTokens, appId, uid);
+        emitProvenance(sink, provenance, tableScopes, verifiedMetrics, executedSteps, who, publishedScope, totalTokens, appId, uid);
         ObjectNode done = Json.obj()
                 .put("tokens", totalTokens)
                 .put("incomplete", true)
@@ -1355,19 +1379,22 @@ public class AppAssistantService {
         for (ExecutedStep s : executedSteps) {
             if (s.ok()) cs.add(s.displayText());
         }
-        if (verifiedMetrics != null && !verifiedMetrics.isEmpty()) {
-            ArrayNode vmArr = done.putArray("verifiedMetrics");
+        ArrayNode vmArr = done.putArray("verifiedMetrics");
+        boolean hasVerified = false;
+        if (verifiedMetrics != null) {
             synchronized (verifiedMetrics) {
+                hasVerified = !verifiedMetrics.isEmpty();
                 for (ObjectNode vm : verifiedMetrics) vmArr.add(vm);
             }
         }
+        done.put("expectedVerifiedMetric", hasVerified);
         sink.emit("done", done);
     }
 
     private void emitUnfinishedAfterTools(Sink sink, List<Map<String, Object>> provenance,
                                           List<Map<String, Object>> tableScopes,
                                           List<ObjectNode> verifiedMetrics,
-                                          CloudPolicy.Who who,
+                                          CloudPolicy.Who who, boolean publishedScope,
                                           long totalTokens, String appId, String uid,
                                           List<ExecutedStep> executedSteps, String reason,
                                           String message, String uncompletedStep,
@@ -1387,29 +1414,32 @@ public class AppAssistantService {
             answer.append(text);
             sink.emit("delta", Json.obj().put("text", text));
         }
-        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, totalTokens, appId, uid, executedSteps, reason, message, uncompletedStep);
+        emitIncompleteDone(sink, provenance, tableScopes, verifiedMetrics, who, publishedScope, totalTokens, appId, uid, executedSteps, reason, message, uncompletedStep);
     }
 
     private void emitProvenance(Sink sink, List<Map<String, Object>> provenance,
                                 List<Map<String, Object>> tableScopes,
                                 List<ObjectNode> verifiedMetrics,
                                 List<ExecutedStep> executedSteps,
-                                CloudPolicy.Who who,
+                                CloudPolicy.Who who, boolean publishedScope,
                                 long totalTokens, String appId, String uid) throws Exception {
         usage.after(appId, uid, "ai", totalTokens);
-        String roleSuffix = (who != null && !who.anonymous() && who.roles() != null && !who.roles().isEmpty())
-                ? "，角色：" + String.join("/", who.roles())
-                : "";
-        String scope = who == null || who.anonymous()
-                ? "访客公开视图"
-                : (who.admin() ? "管理员视角（" + who.loginName() + roleSuffix + "）" : "员工本人权限（" + who.loginName() + roleSuffix + "）");
+        List<Map<String, Object>> deduped = dedupProvenance(provenance);
+        boolean hasExternalCredentialSource = deduped.stream().anyMatch(s -> {
+            Object ai = s.get("authIdentity");
+            return "connector".equals(ai) || "app_credential".equals(ai);
+        });
+        String cloudLabel = resolveCloudAuthLabel(who, publishedScope);
+        String scope = hasExternalCredentialSource
+                ? "云表：" + cloudLabel + "；外部源按各自凭据（见逐源标签）"
+                : cloudLabel;
         ObjectNode prov = Json.obj();
         prov.put("visitorScope", scope);
         if (who != null && !who.anonymous() && who.roles() != null && !who.roles().isEmpty()) {
             ArrayNode rolesArr = prov.putArray("visitorRoles");
             for (String r : who.roles()) rolesArr.add(r);
         }
-        prov.set("sources", Json.M.valueToTree(dedupProvenance(provenance)));
+        prov.set("sources", Json.M.valueToTree(deduped));
         if (tableScopes != null && !tableScopes.isEmpty()) {
             prov.set("tableScopes", Json.M.valueToTree(tableScopes));
         }
@@ -1456,6 +1486,10 @@ public class AppAssistantService {
                     if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     CloudPolicy.Who effectiveWho = who == null ? CloudPolicy.Who.ANON : who;
                     var tables = filterReadableTables(app.id(), cloud.tables(app.id(), publishedScope), effectiveWho, publishedScope);
+                    String authLabel = resolveCloudAuthLabel(effectiveWho, publishedScope);
+                    provenance.add(buildProvenanceSource("云表结构目录", "cloud", tables.size(),
+                            tables.size(), tables.size(), false,
+                            authLabel + " · 可访问表结构", "visitor", authLabel));
                     yield new ToolExecResult(Json.write(tables), "共 " + tables.size() + " 张可访问云表");
                 }
                 case "cloud_query" -> {
@@ -1513,51 +1547,86 @@ public class AppAssistantService {
                     int rc = stored.path("rowCount").asInt(0);
                     boolean truncated = srcTotal > rc;
                     stored.put("sourceTotal", srcTotal);
+                    stored.put("sourceTotalRows", srcTotal);
+                    stored.put("returnedRows", rc);
                     stored.put("truncated", truncated);
+                    stored.put("partial", truncated);
+                    if (truncated) {
+                        stored.put("coverageNote", "仅获取 " + rc + " / 共 " + srcTotal + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论");
+                    }
                     if (startOffset > 0) stored.put("offset", startOffset);
 
-                    provenance.add(provItem("云表 `" + table + "`", "cloud", rc,
-                            truncated ? "按访客权限只读查询（已拉取 " + rc + "/" + srcTotal + " 行）" : "按访客权限只读查询"));
+                    String cloudAuthLabel = resolveCloudAuthLabel(effectiveWho, publishedScope);
+                    provenance.add(buildProvenanceSource("云表 `" + table + "`", "cloud", rc,
+                            srcTotal, rc, truncated,
+                            truncated ? cloudAuthLabel + " · 只读查询（已拉取 " + rc + "/" + srcTotal + " 行，部分数据）"
+                                    : cloudAuthLabel + " · 只读查询",
+                            "visitor", cloudAuthLabel));
                     yield new ToolExecResult(Json.write(stored),
-                            truncated ? "读取 " + rc + "/" + srcTotal + " 行" : "读取 " + rc + " 行");
+                            truncated ? "读取 " + rc + "/" + srcTotal + " 行（部分）" : "读取 " + rc + " 行");
                 }
                 case "cloud_aggregate" -> {
                     if (!cloudOn) yield new ToolExecResult("当前应用未启用云服务数据库。", "云表未启用", false);
                     String table = args.path("table").asText("").trim();
                     if (table.isEmpty()) yield new ToolExecResult("缺少 table 参数", "参数缺失", false);
                     CloudService.Cloud c = publishedScope ? cloud.forPublishedSite(app.id()) : cloud.forSite(app.id());
+                    CloudPolicy.Who effectiveWho = who == null ? CloudPolicy.Who.ANON : who;
                     ObjectNode normalizedSpec = normalizeCloudAggregateSpec(args.get("spec") != null ? args.get("spec") : args);
-                    var rows = cloud.aggregate(c, table, normalizedSpec,
-                            who == null ? CloudPolicy.Who.ANON : who);
+                    var rows = cloud.aggregate(c, table, normalizedSpec, effectiveWho);
                     int totalGroups = rows.size();
                     ObjectNode stored = aggregator.storeTableRows("云表聚合:" + table, rows, totalGroups);
-                    boolean truncated = totalGroups > MAX_CLOUD_AGG_ROWS;
-                    var outRows = truncated ? rows.subList(0, MAX_CLOUD_AGG_ROWS) : rows;
+                    boolean sliced = totalGroups > MAX_CLOUD_AGG_ROWS;
+                    var outRows = sliced ? rows.subList(0, MAX_CLOUD_AGG_ROWS) : rows;
+                    int returnedGroupCount = outRows.size();
                     ObjectNode verified = buildVerifiedMetricFromCloudAggregate(table, normalizedSpec, rows);
-                    provenance.add(provItem("云表 `" + table + "`", "cloud", totalGroups,
-                            truncated ? "数据库精确聚合（已截断前 " + MAX_CLOUD_AGG_ROWS + " 组）" : "数据库精确聚合"));
+                    boolean hasGroupBy = verified != null && verified.path("groupBy").size() > 0;
+                    boolean hitDbCap = hasGroupBy && totalGroups >= CLOUD_AGG_DB_GROUP_CAP;
+                    boolean groupTruncated = sliced || hitDbCap;
+                    boolean partial = groupTruncated;
+                    String cloudAuthLabel = resolveCloudAuthLabel(effectiveWho, publishedScope);
+                    provenance.add(buildProvenanceSource("云表 `" + table + "`", "cloud", totalGroups,
+                            totalGroups, returnedGroupCount, partial,
+                            hitDbCap ? cloudAuthLabel + " · 数据库精确聚合（已达 " + CLOUD_AGG_DB_GROUP_CAP + " 组上限，部分数据）"
+                                    : (sliced ? cloudAuthLabel + " · 数据库精确聚合（已截断前 " + MAX_CLOUD_AGG_ROWS + "/" + totalGroups + " 组）"
+                                    : cloudAuthLabel + " · 数据库精确聚合"),
+                            "visitor", cloudAuthLabel));
                     Map<String, Object> aggBody = new LinkedHashMap<>();
                     aggBody.put("table", table);
                     aggBody.put("datasetId", stored.path("datasetId").asText());
                     aggBody.put("sourceTotal", totalGroups);
                     aggBody.put("groupCount", totalGroups);
+                    aggBody.put("returnedGroupCount", returnedGroupCount);
+                    aggBody.put("truncated", hitDbCap);
+                    aggBody.put("groupTruncated", groupTruncated);
+                    aggBody.put("partial", partial);
                     if (verified != null && verified.has("matchedRows")) {
-                        int mr = verified.path("matchedRows").asInt(0);
+                        long mr = verified.path("matchedRows").asLong(0L);
+                        aggBody.put("sourceTotalRows", mr);
+                        aggBody.put("returnedRows", mr);
                         aggBody.put("matchedRows", mr);
                         aggBody.put("matchedRowCount", mr);
                         aggBody.put("grandTotal", mr);
-                        if (verified.path("groupBy").size() > 0) {
-                            aggBody.put("groupCountSum", mr);
-                            aggBody.put("groupSumMatchesTotal", true);
+                        if (verified.has("aggregationOp")) {
+                            aggBody.put("aggregationOp", verified.path("aggregationOp").asText());
                         }
+                        if (hasGroupBy && "count".equals(verified.path("aggregationOp").asText(""))) {
+                            aggBody.put("groupCountSum", mr);
+                            aggBody.put("groupSumMatchesTotal", !hitDbCap);
+                        }
+                    } else {
+                        aggBody.put("sourceTotalRows", totalGroups);
+                        aggBody.put("returnedRows", returnedGroupCount);
                     }
                     aggBody.put("rows", outRows);
-                    if (truncated) {
-                        aggBody.put("truncated", true);
+                    if (groupTruncated) {
                         aggBody.put("totalGroups", totalGroups);
+                        String note = verified != null && verified.hasNonNull("coverageNote")
+                                ? verified.path("coverageNote").asText()
+                                : "分组仅返回前 " + returnedGroupCount + " / 共 " + totalGroups + " 组，以下统计可能仅覆盖部分数据";
+                        aggBody.put("coverageNote", note);
                     }
                     yield new ToolExecResult(Json.write(aggBody),
-                            truncated ? "返回前 " + MAX_CLOUD_AGG_ROWS + "/" + totalGroups + " 组聚合" : "返回 " + totalGroups + " 组聚合",
+                            groupTruncated ? "返回前 " + returnedGroupCount + "/" + totalGroups + " 组聚合（部分）" : "返回 " + totalGroups + " 组聚合",
                             true, verified);
                 }
                 case "source_list" -> {
@@ -1585,11 +1654,16 @@ public class AppAssistantService {
                     JsonNode params = args.has("params") && args.get("params").isObject() ? args.get("params") : Json.obj();
                     Map<String, Object> res = sources.query(app.id(), matched.key(), params, origin, visitorLogin);
                     JsonNode dataNode = Json.M.valueToTree(res.get("data"));
-                    ObjectNode stored = aggregator.store("数据源:" + matched.name(), dataNode);
+                    int upstreamTotal = extractUpstreamTotal(dataNode);
+                    ObjectNode stored = aggregator.store("数据源:" + matched.name(), dataNode, upstreamTotal);
                     int rc = stored.path("rowCount").asInt(0);
+                    int srcTotal = stored.path("sourceTotalRows").asInt(rc);
                     boolean truncated = stored.path("truncated").asBoolean(false);
-                    provenance.add(provItem("数据源「" + matched.name() + "」", "source", rc,
-                            truncated ? "已截断至前 " + rc + " 行" : "实时只读查询"));
+                    provenance.add(buildProvenanceSource("数据源「" + matched.name() + "」", "source", rc,
+                            srcTotal, rc, truncated,
+                            truncated ? "数据源/应用凭据 · 只读查询（已取 " + rc + "/" + srcTotal + " 行，部分数据）"
+                                    : "数据源/应用凭据 · 实时只读查询",
+                            "app_credential", "数据源/应用凭据"));
                     ObjectNode ret = Json.obj();
                     ret.put("source", matched.name());
                     ret.put("key", matched.key());
@@ -1597,7 +1671,8 @@ public class AppAssistantService {
                     // 如果接口返回的是单对象/SQL文本/短元数据，也附上截断后的原始文本方便模型理解
                     String rawStr = Json.write(dataNode);
                     if (rc <= 1 && rawStr.length() <= 6000) ret.set("raw", dataNode);
-                    yield new ToolExecResult(Json.write(ret), rc > 0 ? "获取 " + rc + " 条记录" : "已返回结果");
+                    yield new ToolExecResult(Json.write(ret),
+                            truncated ? "获取 " + rc + "/" + srcTotal + " 条记录（部分）" : (rc > 0 ? "获取 " + rc + " 条记录" : "已返回结果"));
                 }
                 case "bitable_list" -> {
                     if (connectors == null || wsBitables.isEmpty()) yield new ToolExecResult("当前未配置可用的飞书多维表格。", "未配置", false);
@@ -1608,20 +1683,46 @@ public class AppAssistantService {
                         if (cid.isEmpty() && wsBitables.size() == 1) cid = String.valueOf(wsBitables.get(0).get("id"));
                         else yield new ToolExecResult("指定的飞书多维表格不存在或未启用。", "未启用", false);
                     }
+                    final String resolvedCid = cid;
+                    String bitableName = wsBitables.stream()
+                            .filter(b -> resolvedCid.equals(String.valueOf(b.get("id"))))
+                            .map(b -> b.get("name") == null ? "" : String.valueOf(b.get("name")).trim())
+                            .filter(s -> !s.isEmpty())
+                            .findFirst()
+                            .orElse("");
                     Map<String, Object> opts = new LinkedHashMap<>();
                     opts.put("pageSize", Math.max(1, Math.min(100, args.path("pageSize").asInt(100))));
                     if (!args.path("pageToken").asText("").isBlank()) opts.put("pageToken", args.path("pageToken").asText(""));
-                    Map<String, Object> res = connectors.bitableList(cid, app.id(), opts);
-                    ObjectNode stored = aggregator.store("飞书多维表格:" + cid, Json.M.valueToTree(res));
+                    Map<String, Object> res = connectors.bitableList(resolvedCid, app.id(), opts);
+                    JsonNode resTree = Json.M.valueToTree(res);
+                    int upstreamTotal = extractUpstreamTotal(resTree);
+                    ObjectNode stored = aggregator.store("飞书多维表格:" + resolvedCid, resTree, upstreamTotal);
                     int rc = stored.path("rowCount").asInt(0);
-                    provenance.add(provItem("飞书多维表格", "bitable", rc, "实时只读同步"));
+                    int srcTotal = stored.path("sourceTotalRows").asInt(rc);
+                    boolean hasMore = res.get("data") instanceof Map<?, ?> dmCheck && Boolean.TRUE.equals(dmCheck.get("has_more"));
+                    boolean partial = stored.path("truncated").asBoolean(false) || hasMore;
+                    if (partial) {
+                        stored.put("partial", true);
+                        if (!stored.has("coverageNote")) {
+                            stored.put("coverageNote", srcTotal > rc
+                                    ? "仅获取 " + rc + " / 共 " + srcTotal + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论"
+                                    : "仅获取当前分页 " + rc + " 行（has_more=true，仍有后续分页），不可当成全量结论");
+                        }
+                    }
+                    String provName = bitableName.isEmpty() ? "飞书多维表格" : "飞书多维表格「" + cap(bitableName, 24) + "」";
+                    provenance.add(buildProvenanceSource(provName, "bitable", rc,
+                            srcTotal > rc ? srcTotal : (partial ? null : rc), rc, partial,
+                            partial ? "飞书连接器/机器人身份 · 只读同步（部分数据）" : "飞书连接器/机器人身份 · 实时只读同步",
+                            "connector", "飞书连接器/机器人身份"));
                     ObjectNode out = Json.obj();
                     out.set("dataset", stored);
                     if (res.get("data") instanceof Map<?, ?> dm) {
                         out.put("has_more", Boolean.TRUE.equals(dm.get("has_more")));
                         if (dm.get("page_token") != null) out.put("page_token", String.valueOf(dm.get("page_token")));
                     }
-                    yield new ToolExecResult(Json.write(out), "读取 " + rc + " 条记录");
+                    yield new ToolExecResult(Json.write(out),
+                            partial && srcTotal > rc ? "读取 " + rc + "/" + srcTotal + " 条记录（部分）"
+                                    : (partial ? "读取 " + rc + " 条记录（仍有分页）" : "读取 " + rc + " 条记录"));
                 }
                 case "mcp_call" -> {
                     if (mcpRegistry == null || allowedMcpKeys.isEmpty()) yield new ToolExecResult("当前助手未挂载企业知识库/MCP。", "未挂载", false);
@@ -1633,7 +1734,13 @@ public class AppAssistantService {
                     JsonNode toolArgs = args.has("arguments") && args.get("arguments").isObject() ? args.get("arguments") : Json.obj();
                     Map<String, Object> res = mcpRegistry.callToolForWorkspace(app.workspaceId(), srv, tool, toolArgs, "app-assistant", app.id());
                     String content = res.get("content") == null ? Json.write(res) : String.valueOf(res.get("content"));
-                    provenance.add(provItem("知识库/MCP「" + res.getOrDefault("serverName", srv) + "」", "mcp", null, "实时知识检索"));
+                    String srvName = String.valueOf(res.getOrDefault("serverName", srv));
+                    boolean isFeishu = (srv + " " + srvName).toLowerCase(Locale.ROOT).contains("feishu")
+                            || srvName.contains("飞书");
+                    String mcpAuthLabel = isFeishu ? "飞书连接器/机器人身份" : "连接器/MCP 服务凭据";
+                    provenance.add(buildProvenanceSource("知识库/MCP「" + srvName + "」", "mcp", null,
+                            null, null, false, mcpAuthLabel + " · 实时知识检索",
+                            "connector", mcpAuthLabel));
                     yield new ToolExecResult(cap(content, 8000), "命中知识片段");
                 }
                 case "aggregate_dataset" -> {
@@ -1644,8 +1751,10 @@ public class AppAssistantService {
                     }
                     int gc = agg.path("groupCount").asInt(0);
                     int mr = agg.path("matchedRows").asInt(0);
+                    boolean aggPartial = agg.path("partial").asBoolean(false);
                     ObjectNode verified = buildVerifiedMetricFromAggregate(args, agg);
-                    yield new ToolExecResult(Json.write(agg), "精确汇总 " + mr + " 行 → " + gc + " 组", true, verified);
+                    String aggSummary = "精确汇总 " + mr + " 行 → " + gc + " 组" + (aggPartial ? "（部分数据）" : "");
+                    yield new ToolExecResult(Json.write(agg), aggSummary, true, verified);
                 }
                 case "compare_periods" -> {
                     String dsId = args.path("datasetId").asText("").trim();
@@ -1686,10 +1795,11 @@ public class AppAssistantService {
                                     List<DataSourceService.Source> boundSources,
                                     List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
                                     JsonNode pageCtx, List<ObjectNode> pageDatasets, JsonNode history, String userText,
-                                    boolean hasTools, ResponseMode mode, QueryScope queryScope) {
+                                    boolean hasTools, ResponseMode mode, QueryScope queryScope,
+                                    List<Map<String, Object>> provenance) {
         ArrayNode msgs = Json.M.createArrayNode();
         msgs.addObject().put("role", "system").put("content",
-                buildSystemPrompt(app, cfg, who, cloudOn, publishedScope, readableTables, boundSources, wsBitables, allowedMcpKeys, hasTools, mode, queryScope));
+                buildSystemPrompt(app, cfg, who, cloudOn, publishedScope, readableTables, boundSources, wsBitables, allowedMcpKeys, hasTools, mode, queryScope, provenance));
         if (history != null && history.isArray()) {
             int start = Math.max(0, history.size() - MAX_MESSAGES);
             for (int i = start; i < history.size(); i++) {
@@ -1738,7 +1848,8 @@ public class AppAssistantService {
                                      boolean cloudOn, boolean publishedScope, List<Map<String, Object>> readableTables,
                                      List<DataSourceService.Source> boundSources,
                                      List<Map<String, Object>> wsBitables, List<String> allowedMcpKeys,
-                                     boolean hasTools, ResponseMode mode, QueryScope queryScope) {
+                                     boolean hasTools, ResponseMode mode, QueryScope queryScope,
+                                     List<Map<String, Object>> provenance) {
         StringBuilder sb = new StringBuilder();
         String assistantName = cfg.name() == null || cfg.name().isBlank() ? AppAssistantConfigService.DEFAULT_NAME : cfg.name();
         var now = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault());
@@ -1849,9 +1960,15 @@ public class AppAssistantService {
             }
             sb.append("）\n");
         }
+        String snapshotAuthLabel = publishedScope ? "已发布应用文档快照" : "草稿应用文档快照";
         String activeVersionId = publishedScope ? app.publishedVersionId() : app.currentVersionId();
         List<MetricDefinition> metricDefs = loadMetricDefinitions(app.id(), activeVersionId);
         if (!metricDefs.isEmpty()) {
+            if (provenance != null) {
+                provenance.add(buildProvenanceSource("指标定义 `cloud/metrics.json`", "repo_snapshot", metricDefs.size(),
+                        null, null, false, snapshotAuthLabel + " · 统一指标口径",
+                        "repo_snapshot", snapshotAuthLabel));
+            }
             sb.append("\n【统一指标口径（cloud/metrics.json，看板/助手/报告唯一权威定义，必须严格复用）】\n");
             for (MetricDefinition md : metricDefs) {
                 sb.append("- `").append(md.key()).append("`");
@@ -1878,6 +1995,11 @@ public class AppAssistantService {
         }
         String repoBrief = loadRepoKnowledge(app, publishedScope);
         if (!repoBrief.isEmpty()) {
+            if (provenance != null) {
+                provenance.add(buildProvenanceSource("应用文档快照", "repo_snapshot", null,
+                        null, null, false, snapshotAuthLabel + " · 应用结构与说明参考",
+                        "repo_snapshot", snapshotAuthLabel));
+            }
             sb.append("\n【应用结构参考】\n").append(repoBrief).append('\n');
         }
         if (cloudOn && readableTables != null && !readableTables.isEmpty()) {
@@ -2045,7 +2167,7 @@ public class AppAssistantService {
             ObjectNode sq = Json.obj();
             sq.putObject("key").put("type", "string").put("description", "数据源 key");
             sq.putObject("params").put("type", "object").put("description", "请求参数对象（JSON 请求体请传 _body）");
-            tools.add(tool("source_query", "以当前访客身份实时调用应用已绑定的企业数据源，并将结果自动存入数据集返回 datasetId 供确定性统计", sq, "key"));
+            tools.add(tool("source_query", "使用已配置的数据源/应用凭据实时调用应用已绑定的企业数据源，并将结果自动存入数据集返回 datasetId 供确定性统计", sq, "key"));
         }
         if (hasBitables) {
             ObjectNode bl = Json.obj();
@@ -2364,20 +2486,90 @@ public class AppAssistantService {
         return raw.replaceFirst("^正在", "").replaceAll("[…\\.]+$", "").trim();
     }
 
-    private static Map<String, Object> provItem(String name, String kind, Integer rows, String scope) {
+    /** 如实描述云表查询所用的当前调用者身份标签（区分访客本人、预览角色、作者/管理员与匿名公开视图）。 */
+    public static String resolveCloudAuthLabel(CloudPolicy.Who who, boolean publishedScope) {
+        if (who == null || who.anonymous()) {
+            return "访客公开视图";
+        }
+        boolean hasRoles = who.roles() != null && !who.roles().isEmpty();
+        String rolesText = hasRoles ? String.join("/", who.roles()) : "";
+        String roleSuffix = hasRoles ? "，角色：" + rolesText : "";
+        String login = who.loginName() == null || who.loginName().isBlank() ? "已登录用户" : who.loginName();
+        if (!publishedScope && "preview".equals(who.via())) {
+            if (hasRoles) {
+                return "预览身份（按所选角色权限：" + rolesText + "）";
+            }
+            if (who.admin() || who.consoleAdmin()) {
+                return "作者/管理员权限（预览：" + login + "）";
+            }
+            return "预览身份（" + login + "）";
+        }
+        if (who.admin() || who.consoleAdmin()) {
+            return "作者/管理员权限（" + login + roleSuffix + "）";
+        }
+        return "当前访客本人权限（" + login + roleSuffix + "）";
+    }
+
+    /** 构造逐源溯源条目，显式携带实际凭据身份（authIdentity/authLabel）与覆盖范围（totalRows/returnedRows/partial）。 */
+    public static Map<String, Object> buildProvenanceSource(
+            String name, String kind, Integer rows,
+            Integer totalRows, Integer returnedRows, boolean partial,
+            String scope, String authIdentity, String authLabel) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("name", name);
         m.put("kind", kind);
         if (rows != null) m.put("rows", rows);
+        if (totalRows != null) m.put("totalRows", totalRows);
+        if (returnedRows != null) m.put("returnedRows", returnedRows);
+        if (partial || totalRows != null || returnedRows != null) m.put("partial", partial);
         m.put("scope", scope);
+        if (authIdentity != null && !authIdentity.isBlank()) m.put("authIdentity", authIdentity);
+        if (authLabel != null && !authLabel.isBlank()) m.put("authLabel", authLabel);
         return m;
+    }
+
+    private static int extractUpstreamTotal(JsonNode node) {
+        if (node == null || !node.isObject()) return -1;
+        for (String key : List.of("total", "totalCount", "total_count", "totalElements", "totalRows")) {
+            JsonNode v = node.get(key);
+            if (v != null && v.isNumber()) {
+                int iv = v.asInt(-1);
+                if (iv >= 0) return iv;
+            }
+        }
+        JsonNode data = node.get("data");
+        if (data != null && data.isObject()) {
+            for (String key : List.of("total", "totalCount", "total_count", "totalElements", "totalRows")) {
+                JsonNode v = data.get(key);
+                if (v != null && v.isNumber()) {
+                    int iv = v.asInt(-1);
+                    if (iv >= 0) return iv;
+                }
+            }
+        }
+        return -1;
     }
 
     private static List<Map<String, Object>> dedupProvenance(List<Map<String, Object>> list) {
         Map<String, Map<String, Object>> map = new LinkedHashMap<>();
-        for (var item : list) {
-            String key = item.get("kind") + ":" + item.get("name");
-            map.put(key, item);
+        synchronized (list) {
+            for (var item : list) {
+                String key = item.get("kind") + ":" + item.get("name") + ":" + item.getOrDefault("authIdentity", "");
+                Map<String, Object> prev = map.get(key);
+                if (prev == null) {
+                    map.put(key, new LinkedHashMap<>(item));
+                } else {
+                    boolean prevPartial = Boolean.TRUE.equals(prev.get("partial"));
+                    boolean nextPartial = Boolean.TRUE.equals(item.get("partial"));
+                    Map<String, Object> merged = new LinkedHashMap<>(item);
+                    if (prevPartial && !nextPartial) {
+                        merged.put("partial", true);
+                        if (prev.get("totalRows") != null) merged.put("totalRows", prev.get("totalRows"));
+                        if (prev.get("returnedRows") != null) merged.put("returnedRows", prev.get("returnedRows"));
+                    }
+                    map.put(key, merged);
+                }
+            }
         }
         return new ArrayList<>(map.values());
     }
@@ -2442,7 +2634,9 @@ public class AppAssistantService {
     public static ObjectNode buildVerifiedMetricFromAggregate(JsonNode args, ObjectNode agg) {
         if (agg == null || agg.has("error")) return null;
         int matchedRows = agg.path("matchedRows").asInt(0);
-        int totalRows = agg.path("totalRows").asInt(matchedRows);
+        int returnedRows = agg.path("returnedRows").asInt(agg.path("totalRows").asInt(matchedRows));
+        int sourceTotalRows = Math.max(returnedRows, agg.path("sourceTotalRows").asInt(agg.path("sourceTotal").asInt(returnedRows)));
+        boolean truncated = agg.path("truncated").asBoolean(agg.path("truncatedSource").asBoolean(returnedRows < sourceTotalRows));
         String sourceLabel = agg.path("sourceLabel").asText("").trim();
         String table = sourceLabel.replaceFirst("^(?:云表聚合:|云表:|数据源:|页面表格:|飞书多维表格:)", "").trim();
 
@@ -2461,6 +2655,8 @@ public class AppAssistantService {
 
         ObjectNode vm = Json.obj();
         boolean isCount = "count".equals(primaryOp);
+        boolean isAdditive = isCount || "sum".equals(primaryOp);
+        vm.put("aggregationOp", primaryOp);
         String countMode = agg.path("countMode").asText(isCount ? (primaryField == null ? "row_count" : "non_blank_field_count") : "");
         if (isCount) {
             vm.put("label", "count".equals(primaryAlias) ? "匹配记录数" : primaryAlias);
@@ -2478,12 +2674,19 @@ public class AppAssistantService {
             vm.put("label", primaryAlias);
             JsonNode tot = agg.path("metricTotals").get(primaryAlias);
             if (tot != null && tot.isNumber()) vm.set("value", tot.deepCopy());
-            else vm.put("value", matchedRows);
+            else vm.putNull("value");
             vm.put("unit", "distinct_count".equals(primaryOp) ? "个" : "");
+            if ("avg".equals(primaryOp)) {
+                vm.put("weighted", true);
+                vm.put("aggregationNote", "按全部命中行加权计算的全局均值");
+            }
         }
         vm.put("matchedRows", matchedRows);
         vm.put("grandTotal", agg.path("grandTotal").asInt(matchedRows));
-        vm.put("totalRows", totalRows);
+        vm.put("totalRows", sourceTotalRows);
+        vm.put("sourceTotalRows", sourceTotalRows);
+        vm.put("returnedRows", returnedRows);
+        vm.put("truncated", truncated);
 
         List<String> groupCols = new ArrayList<>();
         if (args != null && args.has("groupBy") && args.get("groupBy").isArray()) {
@@ -2500,6 +2703,25 @@ public class AppAssistantService {
         ArrayNode gbArr = vm.putArray("groupBy");
         for (String g : groupCols) gbArr.add(g);
 
+        int rawRowSize = agg.path("rows").isArray() ? agg.path("rows").size() : 0;
+        int groupCount = groupCols.isEmpty() ? 0 : agg.path("groupCount").asInt(rawRowSize);
+        int returnedGroupCount = groupCols.isEmpty() ? 0 : agg.path("returnedGroupCount").asInt(rawRowSize);
+        boolean groupTruncated = !groupCols.isEmpty()
+                && agg.path("groupTruncated").asBoolean(agg.path("truncatedGroups").asBoolean(returnedGroupCount < groupCount));
+        boolean partial = agg.path("partial").asBoolean(truncated || groupTruncated);
+        vm.put("groupCount", groupCount);
+        vm.put("returnedGroupCount", returnedGroupCount);
+        vm.put("groupTruncated", groupTruncated);
+        vm.put("partial", partial);
+        if (partial) {
+            String note = agg.path("coverageNote").asText("").trim();
+            if (note.isEmpty()) {
+                note = AssistantDataAggregator.buildCoverageNote(truncated, returnedRows, sourceTotalRows,
+                        groupTruncated, returnedGroupCount, groupCount, matchedRows);
+            }
+            if (note != null && !note.isBlank()) vm.put("coverageNote", note);
+        }
+
         ArrayNode groupsArr = vm.putArray("groups");
         if (!groupCols.isEmpty() && agg.path("rows").isArray()) {
             int maxGroups = Math.min(20, agg.path("rows").size());
@@ -2513,13 +2735,15 @@ public class AppAssistantService {
                 if (gv != null && gv.isNumber()) gi.set("value", gv.deepCopy());
                 else gi.put("value", 0);
             }
-            if (isCount) {
-                vm.put("groupSum", agg.path("groupCountSum").asInt(matchedRows));
-            } else {
-                JsonNode tot = agg.path("metricTotals").get(primaryAlias);
-                if (tot != null && tot.isNumber()) vm.set("groupSum", tot.deepCopy());
+            if (isAdditive) {
+                if (isCount) {
+                    vm.put("groupSum", agg.path("groupCountSum").asInt(matchedRows));
+                } else {
+                    JsonNode tot = agg.path("metricTotals").get(primaryAlias);
+                    if (tot != null && tot.isNumber()) vm.set("groupSum", tot.deepCopy());
+                }
+                vm.put("groupSumMatchesTotal", agg.path("groupSumMatchesTotal").asBoolean(true));
             }
-            vm.put("groupSumMatchesTotal", agg.path("groupSumMatchesTotal").asBoolean(true));
         }
 
         String[] filterAndDate = summarizeFilters(args == null ? null : args.get("filters"));
@@ -2530,62 +2754,52 @@ public class AppAssistantService {
         return vm;
     }
 
-    /** 基于 cloud_aggregate 精确输出构造前端系统渲染用的 verified_metric 结构化载荷。 */
+    /** 基于 cloud_aggregate 精确输出构造前端系统渲染用的 verified_metric 结构化载荷（绝不对分组 avg/min/max 求和）。 */
     public static ObjectNode buildVerifiedMetricFromCloudAggregate(String table, JsonNode spec, List<Map<String, Object>> rows) {
         if (rows == null) return null;
         boolean hasCountCol = rows.stream().anyMatch(r -> r != null && r.containsKey("count") && r.get("count") != null);
         long countSum = 0L;
         if (hasCountCol) {
             for (Map<String, Object> r : rows) {
-                java.math.BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get("count"));
+                BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get("count"));
                 if (d != null) countSum += d.longValue();
             }
         }
-        String primaryCol = hasCountCol ? "count" : null;
-        boolean isCount = hasCountCol;
-        if (primaryCol == null && spec != null) {
+        String primaryOp = null;
+        String primaryCol = null;
+        if (spec != null) {
             for (String fn : List.of("sum", "avg", "min", "max")) {
                 if (spec.path(fn).isArray() && !spec.path(fn).isEmpty()) {
-                    primaryCol = fn + "_" + spec.path(fn).get(0).asText("");
-                    break;
+                    String colName = spec.path(fn).get(0).asText("").trim();
+                    if (!colName.isEmpty()) {
+                        primaryOp = fn;
+                        primaryCol = fn + "_" + colName;
+                        break;
+                    }
                 }
             }
         }
-        if (primaryCol == null && rows.isEmpty() && (spec == null || spec.path("count").asBoolean(true))) {
+        if (primaryCol == null && hasCountCol) {
+            primaryOp = "count";
             primaryCol = "count";
-            isCount = true;
         }
-        if (primaryCol == null) return null;
-
-        ObjectNode vm = Json.obj();
-        if (isCount) {
-            vm.put("label", "匹配记录数");
-            vm.put("value", countSum);
-            vm.put("unit", "条");
-            vm.put("countMode", "row_count");
-            vm.put("matchedRows", countSum);
-            vm.put("grandTotal", countSum);
-            vm.put("totalRows", countSum);
-        } else {
-            java.math.BigDecimal sumVal = java.math.BigDecimal.ZERO;
-            boolean any = false;
-            for (Map<String, Object> r : rows) {
-                java.math.BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
-                if (d != null) { sumVal = sumVal.add(d); any = true; }
+        if (primaryCol == null && !rows.isEmpty() && rows.get(0) != null) {
+            for (String k : rows.get(0).keySet()) {
+                for (String fn : List.of("sum", "avg", "min", "max")) {
+                    if (k != null && k.startsWith(fn + "_") && k.length() > fn.length() + 1) {
+                        primaryOp = fn;
+                        primaryCol = k;
+                        break;
+                    }
+                }
+                if (primaryCol != null) break;
             }
-            vm.put("label", primaryCol);
-            if (any) {
-                java.math.BigDecimal norm = sumVal.stripTrailingZeros();
-                if (norm.scale() <= 0) vm.put("value", norm.longValue());
-                else vm.put("value", norm.doubleValue());
-            } else {
-                vm.put("value", 0);
-            }
-            vm.put("unit", "");
-            vm.put("matchedRows", hasCountCol ? countSum : rows.size());
-            vm.put("grandTotal", hasCountCol ? countSum : rows.size());
-            vm.put("totalRows", hasCountCol ? countSum : rows.size());
         }
+        if (primaryCol == null && rows.isEmpty() && (spec == null || spec.path("count").asBoolean(true))) {
+            primaryOp = "count";
+            primaryCol = "count";
+        }
+        if (primaryCol == null || primaryOp == null) return null;
 
         List<String> groupCols = new ArrayList<>();
         if (spec != null && spec.path("groupBy").isArray()) {
@@ -2605,6 +2819,111 @@ public class AppAssistantService {
                 dgb.fieldNames().forEachRemaining(k -> { if (!groupCols.contains(k)) groupCols.add(k); });
             }
         }
+
+        int groupCount = groupCols.isEmpty() ? 0 : rows.size();
+        int returnedGroupCount = groupCols.isEmpty() ? 0 : Math.min(rows.size(), MAX_CLOUD_AGG_ROWS);
+        boolean hitDbCap = !groupCols.isEmpty() && rows.size() >= CLOUD_AGG_DB_GROUP_CAP;
+        boolean groupTruncated = !groupCols.isEmpty() && (rows.size() > MAX_CLOUD_AGG_ROWS || hitDbCap);
+        boolean truncated = hitDbCap;
+        boolean partial = truncated || groupTruncated;
+        long matchedRowCount = hasCountCol ? countSum : rows.size();
+
+        ObjectNode vm = Json.obj();
+        vm.put("aggregationOp", primaryOp);
+        boolean isCount = "count".equals(primaryOp);
+        boolean isSum = "sum".equals(primaryOp);
+        boolean isAdditive = isCount || isSum;
+        if (isCount) {
+            vm.put("label", "匹配记录数");
+            vm.put("value", countSum);
+            vm.put("unit", "条");
+            vm.put("countMode", "row_count");
+        } else {
+            vm.put("label", primaryCol);
+            vm.put("unit", "");
+            switch (primaryOp) {
+                case "sum" -> {
+                    BigDecimal sumVal = BigDecimal.ZERO;
+                    boolean any = false;
+                    for (Map<String, Object> r : rows) {
+                        BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
+                        if (d != null) { sumVal = sumVal.add(d); any = true; }
+                    }
+                    putCleanDecimal(vm, "value", any ? sumVal : BigDecimal.ZERO);
+                }
+                case "min" -> {
+                    BigDecimal minVal = null;
+                    for (Map<String, Object> r : rows) {
+                        BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
+                        if (d != null && (minVal == null || d.compareTo(minVal) < 0)) minVal = d;
+                    }
+                    putCleanDecimal(vm, "value", minVal);
+                }
+                case "max" -> {
+                    BigDecimal maxVal = null;
+                    for (Map<String, Object> r : rows) {
+                        BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
+                        if (d != null && (maxVal == null || d.compareTo(maxVal) > 0)) maxVal = d;
+                    }
+                    putCleanDecimal(vm, "value", maxVal);
+                }
+                case "avg" -> {
+                    if (rows.size() == 1) {
+                        BigDecimal single = AssistantDataAggregator.toDecimal(rows.get(0) == null ? null : rows.get(0).get(primaryCol));
+                        putCleanDecimal(vm, "value", single);
+                        vm.put("weighted", hasCountCol);
+                    } else if (hasCountCol) {
+                        BigDecimal weightedSum = BigDecimal.ZERO;
+                        BigDecimal totalWeight = BigDecimal.ZERO;
+                        boolean missingWeight = false;
+                        for (Map<String, Object> r : rows) {
+                            BigDecimal d = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
+                            if (d == null) continue;
+                            BigDecimal w = AssistantDataAggregator.toDecimal(r.get("count"));
+                            if (w == null || w.compareTo(BigDecimal.ZERO) <= 0) {
+                                missingWeight = true;
+                                break;
+                            }
+                            weightedSum = weightedSum.add(d.multiply(w));
+                            totalWeight = totalWeight.add(w);
+                        }
+                        if (!missingWeight && totalWeight.compareTo(BigDecimal.ZERO) > 0) {
+                            BigDecimal avgVal = weightedSum.divide(totalWeight, 4, RoundingMode.HALF_UP);
+                            putCleanDecimal(vm, "value", avgVal);
+                            vm.put("weighted", true);
+                            vm.put("aggregationNote", "按各组行数（count）加权计算的全局均值");
+                        } else {
+                            vm.putNull("value");
+                            vm.put("weighted", false);
+                            vm.put("totalOmitted", true);
+                            vm.put("aggregationNote", "缺少完整分组行数权重（count），已省略全局汇总值以免误将分组均值相加");
+                        }
+                    } else {
+                        vm.putNull("value");
+                        vm.put("weighted", false);
+                        vm.put("totalOmitted", true);
+                        vm.put("aggregationNote", "缺少各组行数权重（count），已省略全局汇总值以免误将分组均值相加");
+                    }
+                }
+                default -> vm.putNull("value");
+            }
+        }
+        vm.put("matchedRows", matchedRowCount);
+        vm.put("grandTotal", matchedRowCount);
+        vm.put("totalRows", matchedRowCount);
+        vm.put("sourceTotalRows", matchedRowCount);
+        vm.put("returnedRows", matchedRowCount);
+        vm.put("groupCount", groupCount);
+        vm.put("returnedGroupCount", returnedGroupCount);
+        vm.put("truncated", truncated);
+        vm.put("groupTruncated", groupTruncated);
+        vm.put("partial", partial);
+        if (hitDbCap) {
+            vm.put("coverageNote", "分组数达到数据库上限（" + CLOUD_AGG_DB_GROUP_CAP + " 组），结果可能仅覆盖部分数据，不可当成全量结论");
+        } else if (groupTruncated) {
+            vm.put("coverageNote", "分组仅返回前 " + returnedGroupCount + " / 共 " + groupCount + " 组");
+        }
+
         ArrayNode gbArr = vm.putArray("groupBy");
         for (String g : groupCols) gbArr.add(g);
 
@@ -2620,17 +2939,13 @@ public class AppAssistantService {
                 }
                 ObjectNode gi = groupsArr.addObject();
                 gi.put("key", String.join(" / ", kParts));
-                java.math.BigDecimal gv = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
-                if (gv != null) {
-                    java.math.BigDecimal norm = gv.stripTrailingZeros();
-                    if (norm.scale() <= 0) gi.put("value", norm.longValue());
-                    else gi.put("value", norm.doubleValue());
-                } else {
-                    gi.put("value", 0);
-                }
+                BigDecimal gv = AssistantDataAggregator.toDecimal(r == null ? null : r.get(primaryCol));
+                putCleanDecimal(gi, "value", gv != null ? gv : BigDecimal.ZERO);
             }
-            vm.set("groupSum", vm.get("value").deepCopy());
-            vm.put("groupSumMatchesTotal", true);
+            if (isAdditive && vm.has("value") && vm.get("value").isNumber()) {
+                vm.set("groupSum", vm.get("value").deepCopy());
+                vm.put("groupSumMatchesTotal", !hitDbCap);
+            }
         }
 
         String[] whereAndDate = summarizeWhere(spec == null ? null : spec.get("where"));
@@ -2639,6 +2954,21 @@ public class AppAssistantService {
         vm.put("sourceTool", "cloud_aggregate");
         vm.put("table", table == null ? "" : table);
         return vm;
+    }
+
+    private static void putCleanDecimal(ObjectNode node, String field, BigDecimal val) {
+        if (val == null) {
+            node.putNull(field);
+            return;
+        }
+        BigDecimal norm = val.stripTrailingZeros();
+        if (norm.scale() <= 0) {
+            try {
+                node.put(field, norm.longValueExact());
+                return;
+            } catch (ArithmeticException ignored) { }
+        }
+        node.put(field, norm.setScale(Math.min(4, Math.max(0, norm.scale())), RoundingMode.HALF_UP).doubleValue());
     }
 
     private static String[] summarizeFilters(JsonNode filters) {
@@ -2717,13 +3047,19 @@ public class AppAssistantService {
         return val != null && val.matches("^\\d{4}-\\d{2}(?:-\\d{2})?$");
     }
 
+    private record ProseNumberSpan(int numStart, int numEnd, String rawNum, BigDecimal value) {}
+
     /**
-     * DIRECT_LOOKUP 服务端事后数字核验：
-     * 检查模型正文里的计数结论是否与服务端精确聚合得到的 verifiedMetric（matchedRows / grandTotal）矛盾；
-     * 若矛盾则返回醒目的系统核验校正行，否则返回 null。
+     * DIRECT_LOOKUP 服务端单一权威结论核验与原地纠偏：
+     * - 检查模型正文里的主计数结论是否与服务端精确聚合得到的 verifiedMetric（matchedRows / grandTotal）一致；
+     * - 若已一致返回 null；
+     * - 若矛盾则返回**完整的单一权威正文**（原地替换矛盾的主计数，绝不破坏日期 2026-12-06、行 ID id 13、设备号 EQ-A2、
+     *   序号“第 2 条”及正确的分组小计如“甲班 2 条、乙班 1 条”）；若正文含多处相互冲突的数值或分组明细也错误，
+     *   则直接生成干净的单一核验结论，杜绝同一气泡同时出现“共 2 条”与“系统修正 3 条”。
      */
-    public static String buildVerifiedNumberPrefixOrNote(String prose, List<ObjectNode> verifiedMetrics) {
+    public static String reconcileProseWithVerifiedMetric(String prose, List<ObjectNode> verifiedMetrics) {
         if (prose == null || prose.isBlank() || verifiedMetrics == null || verifiedMetrics.isEmpty()) return null;
+        if (prose.contains(":::")) return null;
         ObjectNode target = null;
         for (int i = verifiedMetrics.size() - 1; i >= 0; i--) {
             ObjectNode vm = verifiedMetrics.get(i);
@@ -2736,52 +3072,195 @@ public class AppAssistantService {
         long expected = target.path("matchedRows").asLong(-1L);
         if (expected < 0) return null;
         long totalRows = target.path("totalRows").asLong(-1L);
+        long sourceTotalRows = target.path("sourceTotalRows").asLong(totalRows);
+        long returnedRows = target.path("returnedRows").asLong(-1L);
         String unit = target.path("unit").asText("条");
         if (unit.isBlank()) unit = "条";
 
-        List<java.math.BigDecimal> allClaims = new ArrayList<>();
-        var mAll = PROSE_COUNT_CLAIM_RE.matcher(prose);
-        while (mAll.find()) {
-            java.math.BigDecimal d = AssistantDataAggregator.toDecimal(mAll.group(1));
-            if (d != null) allClaims.add(d);
+        String countMode = target.path("countMode").asText("");
+        boolean hasDistinctNonBlank = "non_blank_field_count".equals(countMode)
+                && target.has("nonBlankCount") && target.get("nonBlankCount").isNumber()
+                && target.path("nonBlankCount").asLong() != expected;
+        Long nonBlankCount = hasDistinctNonBlank ? target.path("nonBlankCount").asLong() : null;
+        String nonBlankField = target.path("nonBlankField").asText("").trim();
+
+        Map<String, BigDecimal> verifiedGroups = new LinkedHashMap<>();
+        JsonNode groupsNode = target.path("groups");
+        if (groupsNode.isArray()) {
+            for (JsonNode g : groupsNode) {
+                String k = g.path("key").asText("").trim();
+                BigDecimal v = AssistantDataAggregator.toDecimal(g.has("value") ? g.get("value").asText("") : null);
+                if (!k.isEmpty() && v != null) {
+                    verifiedGroups.put(k, v);
+                }
+            }
         }
-        List<java.math.BigDecimal> headlineClaims = new ArrayList<>();
-        var mHead = PROSE_HEADLINE_TOTAL_RE.matcher(prose);
+        List<String> sortedGroupKeys = new ArrayList<>(verifiedGroups.keySet());
+        sortedGroupKeys.sort((a, b) -> Integer.compare(b.length(), a.length()));
+
+        List<ProseNumberSpan> headlineClaims = new ArrayList<>();
+        List<ProseNumberSpan> generalClaims = new ArrayList<>();
+        Set<String> seenHeadlineSpans = new HashSet<>();
+        boolean subGroupContradicts = false;
+
+        // 1) 带量词的主计数短语（共 2 条 / 还有 **2** 条 / 合计 2 项 / 有 2 条 ...）
+        Matcher mHead = PROSE_HEADLINE_TOTAL_RE.matcher(prose);
         while (mHead.find()) {
-            java.math.BigDecimal d = AssistantDataAggregator.toDecimal(mHead.group(1));
-            if (d != null) headlineClaims.add(d);
+            int kwStart = mHead.start(1);
+            int numStart = mHead.start(3);
+            int numEnd = mHead.end(3);
+            if (isProtectedNumberContext(prose, mHead.start(2), numStart, nonBlankCount, mHead.group(3))) continue;
+            BigDecimal d = AssistantDataAggregator.toDecimal(mHead.group(3));
+            if (d == null) continue;
+            String leadGroup = findLeadingGroupKey(prose, kwStart, sortedGroupKeys);
+            if (leadGroup == null) {
+                leadGroup = findLeadingGroupKey(prose, mHead.start(2), sortedGroupKeys);
+            }
+            if (leadGroup != null) {
+                BigDecimal gv = verifiedGroups.get(leadGroup);
+                if (gv != null && d.compareTo(gv) != 0) subGroupContradicts = true;
+                continue;
+            }
+            headlineClaims.add(new ProseNumberSpan(numStart, numEnd, mHead.group(3), d));
+            seenHeadlineSpans.add(numStart + ":" + numEnd);
         }
 
-        java.math.BigDecimal expDec = java.math.BigDecimal.valueOf(expected);
-        java.math.BigDecimal totDec = totalRows >= 0 ? java.math.BigDecimal.valueOf(totalRows) : null;
-        boolean mentionsExpected = allClaims.stream().anyMatch(d -> d.compareTo(expDec) == 0);
-        if (!mentionsExpected && expected == 0 && allClaims.isEmpty()
+        // 2) 不带量词的裸主计数短语（共 2 / 剩余 2 / 合计 2 / 数量：2）
+        Matcher mBare = PROSE_HEADLINE_BARE_RE.matcher(prose);
+        while (mBare.find()) {
+            int kwStart = mBare.start(1);
+            int numStart = mBare.start(3);
+            int numEnd = mBare.end(3);
+            if (seenHeadlineSpans.contains(numStart + ":" + numEnd)) continue;
+            if (isProtectedNumberContext(prose, mBare.start(2), numStart, nonBlankCount, mBare.group(3))) continue;
+            BigDecimal d = AssistantDataAggregator.toDecimal(mBare.group(3));
+            if (d == null) continue;
+            String leadGroup = findLeadingGroupKey(prose, kwStart, sortedGroupKeys);
+            if (leadGroup != null) {
+                BigDecimal gv = verifiedGroups.get(leadGroup);
+                if (gv != null && d.compareTo(gv) != 0) subGroupContradicts = true;
+                continue;
+            }
+            headlineClaims.add(new ProseNumberSpan(numStart, numEnd, mBare.group(3), d));
+            seenHeadlineSpans.add(numStart + ":" + numEnd);
+        }
+
+        // 3) 全部带量词计数（过滤分组小计、日期/ID/设备码/序号与显式非空计数说明）
+        Matcher mAll = PROSE_COUNT_CLAIM_RE.matcher(prose);
+        while (mAll.find()) {
+            int tokenStart = mAll.start(1);
+            int numStart = mAll.start(2);
+            int numEnd = mAll.end(2);
+            if (isProtectedNumberContext(prose, tokenStart, numStart, nonBlankCount, mAll.group(2))) continue;
+            BigDecimal d = AssistantDataAggregator.toDecimal(mAll.group(2));
+            if (d == null) continue;
+            String leadGroup = findLeadingGroupKey(prose, tokenStart, sortedGroupKeys);
+            if (leadGroup != null) {
+                BigDecimal gv = verifiedGroups.get(leadGroup);
+                if (gv != null && d.compareTo(gv) != 0) subGroupContradicts = true;
+                continue;
+            }
+            generalClaims.add(new ProseNumberSpan(numStart, numEnd, mAll.group(2), d));
+        }
+
+        BigDecimal expDec = BigDecimal.valueOf(expected);
+        Set<BigDecimal> backgroundTotals = new HashSet<>();
+        if (totalRows >= 0) backgroundTotals.add(BigDecimal.valueOf(totalRows));
+        if (sourceTotalRows >= 0) backgroundTotals.add(BigDecimal.valueOf(sourceTotalRows));
+        if (returnedRows >= 0) backgroundTotals.add(BigDecimal.valueOf(returnedRows));
+
+        boolean mentionsExpected = headlineClaims.stream().anyMatch(c -> c.value().compareTo(expDec) == 0)
+                || generalClaims.stream().anyMatch(c -> c.value().compareTo(expDec) == 0);
+        if (!mentionsExpected && !subGroupContradicts && expected == 0
+                && headlineClaims.isEmpty() && generalClaims.isEmpty()
                 && prose.matches("(?s).*(没有|暂无|无待处理|无未处理|无记录|零条|为空).*")) {
             return null;
         }
-        boolean headlineHasExpected = headlineClaims.stream().anyMatch(d -> d.compareTo(expDec) == 0);
-        boolean headlineContradicts = false;
-        for (java.math.BigDecimal hc : headlineClaims) {
-            if (hc.compareTo(expDec) != 0 && (totDec == null || hc.compareTo(totDec) != 0)) {
-                headlineContradicts = true;
-                break;
+        boolean headlineHasExpected = headlineClaims.stream().anyMatch(c -> c.value().compareTo(expDec) == 0);
+        List<ProseNumberSpan> badHeadlines = new ArrayList<>();
+        for (ProseNumberSpan hc : headlineClaims) {
+            if (hc.value().compareTo(expDec) != 0 && !isInBigDecimalSet(backgroundTotals, hc.value())) {
+                badHeadlines.add(hc);
             }
         }
-        boolean contradicted = (!mentionsExpected && !allClaims.isEmpty())
-                || (headlineContradicts && !headlineHasExpected);
+        List<ProseNumberSpan> badGeneral = new ArrayList<>();
+        for (ProseNumberSpan gc : generalClaims) {
+            if (gc.value().compareTo(expDec) != 0 && !isInBigDecimalSet(backgroundTotals, gc.value())) {
+                badGeneral.add(gc);
+            }
+        }
+
+        boolean contradicted = subGroupContradicts
+                || (!mentionsExpected && (!generalClaims.isEmpty() || !headlineClaims.isEmpty()))
+                || (!badHeadlines.isEmpty() && !headlineHasExpected);
         if (!contradicted) return null;
 
-        StringBuilder note = new StringBuilder();
-        note.append("\n\n> **系统核验口径**：精确统计引擎核实匹配总计 **").append(expected).append("** ").append(unit);
+        // 若分组小计本身与核验结果不一致，直接输出干净单一的核验结论，避免“总数改对但分组之和仍对不上”
+        if (subGroupContradicts) {
+            return buildCanonicalConclusion(target);
+        }
+
+        List<ProseNumberSpan> targets = !badHeadlines.isEmpty() ? badHeadlines : badGeneral;
+        if (targets.isEmpty()) {
+            return buildCanonicalConclusion(target);
+        }
+
+        Set<BigDecimal> distinctBadVals = new HashSet<>();
+        for (ProseNumberSpan sp : targets) {
+            distinctBadVals.add(sp.value().stripTrailingZeros());
+        }
+        // 多处互不相同的错误计数（语义含混/混乱），安全回退到单一权威结论
+        if (distinctBadVals.size() > 1) {
+            return buildCanonicalConclusion(target);
+        }
+
+        Map<Integer, ProseNumberSpan> byStart = new TreeMap<>(Collections.reverseOrder());
+        for (ProseNumberSpan sp : targets) {
+            byStart.put(sp.numStart(), sp);
+        }
+        StringBuilder rewritten = new StringBuilder(prose);
+        int lastStart = Integer.MAX_VALUE;
+        for (ProseNumberSpan sp : byStart.values()) {
+            if (sp.numEnd() > lastStart) continue;
+            String replacement = (sp.rawNum().contains(",") && expected >= 1000)
+                    ? String.format(Locale.US, "%,d", expected)
+                    : String.valueOf(expected);
+            rewritten.replace(sp.numStart(), sp.numEnd(), replacement);
+            lastStart = sp.numStart();
+        }
+        String out = rewritten.toString();
+
+        if (hasDistinctNonBlank && !out.contains("非空")) {
+            String fieldTag = nonBlankField.isEmpty() ? "" : " `" + nonBlankField + "`";
+            out = insertInlineClause(out, "（其中字段" + fieldTag + " 非空计数为 " + nonBlankCount + " " + unit + "）");
+        }
+        if (target.path("partial").asBoolean(false) && !out.contains("部分")
+                && (sourceTotalRows <= 0 || !out.contains(String.valueOf(sourceTotalRows)))) {
+            String scopeClause = buildCompactPartialClause(target);
+            if (scopeClause != null) out = insertInlineClause(out, scopeClause);
+        }
+        return out;
+    }
+
+    /** 构造干净、单一、无矛盾的权威结论（当原文语义混乱或分组明细也错误时使用）。 */
+    private static String buildCanonicalConclusion(ObjectNode target) {
+        long expected = target.path("matchedRows").asLong(0L);
+        String unit = target.path("unit").asText("条");
+        if (unit.isBlank()) unit = "条";
+        StringBuilder sb = new StringBuilder();
+        sb.append("共 **").append(expected).append("** ").append(unit);
         String filterSummary = target.path("filterSummary").asText("").trim();
         if (!filterSummary.isEmpty() && !"全量".equals(filterSummary)) {
-            note.append("（口径：").append(filterSummary).append("）");
+            sb.append("（按当前筛选条件核验：").append(filterSummary).append("）");
+        } else {
+            sb.append("（按当前筛选条件核验）");
         }
         if ("non_blank_field_count".equals(target.path("countMode").asText("")) && target.has("nonBlankCount")) {
-            String nbf = target.path("nonBlankField").asText("");
-            long nbc = target.path("nonBlankCount").asLong(0);
+            String nbf = target.path("nonBlankField").asText("").trim();
+            long nbc = target.path("nonBlankCount").asLong(0L);
             if (nbc != expected) {
-                note.append("；其中字段 `").append(nbf).append("` 非空计数为 ").append(nbc).append(" ").append(unit);
+                sb.append("；其中字段").append(nbf.isEmpty() ? "" : " `" + nbf + "`")
+                        .append(" 非空计数为 ").append(nbc).append(" ").append(unit);
             }
         }
         JsonNode groups = target.path("groups");
@@ -2789,20 +3268,126 @@ public class AppAssistantService {
             List<String> gp = new ArrayList<>();
             for (int i = 0; i < Math.min(8, groups.size()); i++) {
                 JsonNode g = groups.get(i);
-                gp.add(g.path("key").asText("") + " " + g.path("value").asText("0"));
+                gp.add(g.path("key").asText("") + " " + g.path("value").asText("0") + " " + unit);
             }
-            note.append("；分组明细：").append(String.join("、", gp));
-            if (target.path("groupSumMatchesTotal").asBoolean(false)) {
-                note.append("（合计=").append(target.path("groupSum").asText(String.valueOf(expected))).append("）");
+            sb.append("；分组明细：").append(String.join("、", gp));
+        }
+        if (target.path("partial").asBoolean(false)) {
+            boolean rowTrunc = target.path("truncated").asBoolean(false);
+            long ret = target.path("returnedRows").asLong(-1L);
+            long src = target.path("sourceTotalRows").asLong(-1L);
+            if (rowTrunc && ret >= 0 && src > ret) {
+                sb.append("；注：仅统计部分数据（已取 ").append(ret).append(" / 共 ").append(src).append(" 行）");
+            } else if (target.path("groupTruncated").asBoolean(false)) {
+                long rg = target.path("returnedGroupCount").asLong(-1L);
+                long gc = target.path("groupCount").asLong(-1L);
+                sb.append("；注：分组已截断（已返回 ").append(rg).append(" / 共 ").append(gc).append(" 组）");
+            } else {
+                sb.append("；注：仅统计部分数据");
             }
         }
-        note.append("，请以此系统核验数值为准。");
-        return note.toString();
+        sb.append("。");
+        return sb.toString();
     }
 
-    /** {@link #buildVerifiedNumberPrefixOrNote(String, List)} 的语义别名，供服务与单测调用。 */
-    public static String reconcileProseWithVerifiedMetric(String prose, List<ObjectNode> verifiedMetrics) {
-        return buildVerifiedNumberPrefixOrNote(prose, verifiedMetrics);
+    private static String buildCompactPartialClause(ObjectNode target) {
+        boolean rowTrunc = target.path("truncated").asBoolean(false);
+        long ret = target.path("returnedRows").asLong(-1L);
+        long src = target.path("sourceTotalRows").asLong(-1L);
+        if (rowTrunc && ret >= 0 && src > ret) {
+            return "（仅覆盖已返回的 " + ret + " / 共 " + src + " 行部分数据）";
+        }
+        if (target.path("groupTruncated").asBoolean(false)) {
+            long rg = target.path("returnedGroupCount").asLong(-1L);
+            long gc = target.path("groupCount").asLong(-1L);
+            return "（分组仅返回前 " + rg + " / 共 " + gc + " 组部分数据）";
+        }
+        return "（仅覆盖部分数据）";
+    }
+
+    private static boolean isProtectedNumberContext(String prose, int tokenStart, int numStart,
+                                                    Long nonBlankCount, String rawNum) {
+        if (tokenStart > 0) {
+            char prev = prose.charAt(tokenStart - 1);
+            if (Character.isLetterOrDigit(prev) && prev < 128) return true;
+            if (prev == '-' || prev == '/' || prev == '.' || prev == '_' || prev == '#') return true;
+        }
+        String before = prose.substring(Math.max(0, tokenStart - 18), tokenStart);
+        if (ID_OR_ORDINAL_PREFIX_RE.matcher(before).find()) return true;
+        if (numStart > tokenStart) {
+            String between = prose.substring(tokenStart, numStart).replace("*", "");
+            if (ID_OR_ORDINAL_PREFIX_RE.matcher(between).find()) return true;
+        }
+        if (nonBlankCount != null) {
+            String near = prose.substring(Math.max(0, tokenStart - 20), tokenStart);
+            if (near.contains("非空")) {
+                BigDecimal d = AssistantDataAggregator.toDecimal(rawNum);
+                if (d != null && d.compareTo(BigDecimal.valueOf(nonBlankCount)) == 0) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String findLeadingGroupKey(String prose, int pos, List<String> sortedGroupKeys) {
+        if (sortedGroupKeys.isEmpty() || pos <= 0) return null;
+        int clauseStart = Math.max(0, pos - 40);
+        for (int i = pos - 1; i >= clauseStart; i--) {
+            char ch = prose.charAt(i);
+            if (ch == '，' || ch == ',' || ch == '、' || ch == '。' || ch == '；' || ch == ';'
+                    || ch == '\n' || ch == '！' || ch == '!' || ch == '？' || ch == '?') {
+                clauseStart = i + 1;
+                break;
+            }
+        }
+        String seg = prose.substring(clauseStart, pos).trim();
+        seg = seg.replaceAll("[\\s:：*`（(【\\[]+$", "");
+        String strippedConn = seg.replaceAll("(?:共有|还有|剩余|待处理|未处理|没处理|有|共|剩|为|是|含|约|占)+$", "")
+                .replaceAll("[\\s:：*`（(【\\[]+$", "");
+        for (String key : sortedGroupKeys) {
+            if (endsWithBoundedKey(seg, key) || endsWithBoundedKey(strippedConn, key)) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    private static boolean endsWithBoundedKey(String text, String key) {
+        if (text.isEmpty() || key.isEmpty() || !text.endsWith(key)) return false;
+        int idx = text.length() - key.length();
+        if (idx > 0 && key.charAt(0) < 128 && Character.isLetterOrDigit(key.charAt(0))) {
+            char before = text.charAt(idx - 1);
+            if (before < 128 && (Character.isLetterOrDigit(before) || before == '_' || before == '-')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isInBigDecimalSet(Set<BigDecimal> set, BigDecimal target) {
+        for (BigDecimal item : set) {
+            if (item.compareTo(target) == 0) return true;
+        }
+        return false;
+    }
+
+    private static String insertInlineClause(String text, String clause) {
+        int nl = text.indexOf('\n');
+        String first = nl >= 0 ? text.substring(0, nl) : text;
+        String rest = nl >= 0 ? text.substring(nl) : "";
+        String trimmed = first.stripTrailing();
+        String trailingWs = first.substring(trimmed.length());
+        if (!trimmed.isEmpty()) {
+            char last = trimmed.charAt(trimmed.length() - 1);
+            if (last == '。' || last == '！' || last == '!' || last == '.' || last == '；' || last == ';') {
+                return trimmed.substring(0, trimmed.length() - 1) + clause + last + trailingWs + rest;
+            }
+        }
+        return trimmed + clause + trailingWs + rest;
+    }
+
+    /** {@link #reconcileProseWithVerifiedMetric(String, List)} 的兼容别名：返回单一权威纠偏正文（一致时返回 null）。 */
+    public static String buildVerifiedNumberPrefixOrNote(String prose, List<ObjectNode> verifiedMetrics) {
+        return reconcileProseWithVerifiedMetric(prose, verifiedMetrics);
     }
 
     private static List<Map<String, Object>> buildTableScopes(List<Map<String, Object>> readableTables) {

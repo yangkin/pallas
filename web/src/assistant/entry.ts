@@ -20,6 +20,7 @@ import {
   streamAssistantChat,
   type AssistantRuntimeCfg,
   type DoneMeta,
+  type ProvenanceSource,
 } from './sseClient';
 import {
   applyProvenanceExtras,
@@ -103,7 +104,25 @@ const EXTRA_ASSISTANT_CSS = `
 .p-verified-unit { font-size: 12px; font-weight: 600; color: #047857; }
 .p-verified-label { font-size: 12px; color: #334155; font-weight: 500; }
 .p-verified-meta { margin-top: 3px; font-size: 11px; color: #475569; line-height: 1.45; }
+.p-verified-card.partial { border-color: #fcd34d; border-left-color: #d97706; background: linear-gradient(135deg, #fffbeb 0%, #ffffff 70%); }
+.p-verified-stats { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.p-verified-stat {
+  font-size: 10.5px; color: #334155; background: #f1f5f9;
+  border: 1px solid #cbd5e1; border-radius: 999px; padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.p-verified-partial {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-top: 5px; font-size: 11px; font-weight: 700;
+  color: #92400e; background: #fef3c7; border: 1px solid #f59e0b;
+  padding: 2px 8px; border-radius: 999px;
+}
 .p-verified-warn { margin-top: 3px; font-size: 11px; color: #92400e; background: #fef3c7; padding: 2px 6px; border-radius: 5px; display: inline-block; }
+.p-prov-chip.auth-visitor { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+.p-prov-chip.auth-connector { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+.p-prov-chip.auth-app_credential { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+.p-prov-chip.auth-repo_snapshot { border-color: #e2e8f0; background: #f8fafc; color: #334155; }
+.p-prov-chip.partial { border-color: #f59e0b; background: #fef3c7; color: #92400e; }
 .p-verified-groups { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .p-verified-chip {
   font-size: 11px; color: #065f46; background: #ffffff;
@@ -292,7 +311,27 @@ class PallasAppAssistant extends HTMLElement {
   private visitorScopeLabel(): string {
     const u = this.cfg.user;
     if (!u || !u.loginName) return '智能分析 · 只读安全模式';
-    return `${u.name || u.loginName} · 按本人权限查数`;
+    return `${u.name || u.loginName} · 云表按本人权限（外部源见溯源）`;
+  }
+
+  private shortAuthTag(s: ProvenanceSource): string {
+    if (s.authIdentity === 'visitor') {
+      if (s.authLabel?.includes('预览')) return '预览权限';
+      if (s.authLabel?.includes('管理员')) return '管理员权限';
+      return '本人权限';
+    }
+    if (s.authIdentity === 'connector') return '连接器身份';
+    if (s.authIdentity === 'app_credential') return '应用凭据';
+    if (s.authIdentity === 'repo_snapshot') return '应用文档快照';
+    if (s.authIdentity === 'page_dom') return '页面摘要';
+    return s.authLabel || '';
+  }
+
+  private formatIncompleteReason(reason?: string): string {
+    if (reason === 'VERIFIED_METRIC_MISSING') {
+      return '未收到系统核验指标（VERIFIED_METRIC_MISSING），暂不允许导出，请点击「重试」重新核验。';
+    }
+    return reason || '当前内容未完成，请点击下方「重试」。';
   }
 
   private showToast(msg: string): void {
@@ -766,6 +805,9 @@ class PallasAppAssistant extends HTMLElement {
         this.currentRunId = '';
         this.liveMsgId = '';
         this.updateSendButton();
+        if (!aborted && !errMessage && typeof doneMeta?.canonicalContent === 'string' && doneMeta.canonicalContent.trim()) {
+          assistantMsg.content = doneMeta.canonicalContent;
+        }
         finalizeAssistantMessage(assistantMsg, {
           aborted,
           errMessage,
@@ -839,7 +881,7 @@ class PallasAppAssistant extends HTMLElement {
     const allowExport = canExportMessage(m, isLive);
 
     if (!isLive && m.incomplete) {
-      const bannerText = m.incompleteReason || '当前内容未完成，请点击下方「重试」。';
+      const bannerText = this.formatIncompleteReason(m.incompleteReason);
       html.push(`
         <div class="p-incomplete-banner" role="status">
           <span class="p-incomplete-badge">未完成</span>
@@ -976,13 +1018,34 @@ class PallasAppAssistant extends HTMLElement {
       `);
     }
 
-    // 数据溯源条
+    // 数据溯源条（逐源明确展示实际凭据身份与覆盖范围）
     if (!isLive && m.provenance && (m.provenance.sources?.length || m.provenance.visitorScope)) {
       const chips = (m.provenance.sources ?? [])
-        .map(
-          (s) =>
-            `<span class="p-prov-chip" title="${esc(s.scope ?? '')}">${esc(s.name)}${typeof s.rows === 'number' ? ` · ${s.rows}行` : ''}</span>`,
-        )
+        .map((s) => {
+          const authTag = this.shortAuthTag(s);
+          const isPartial =
+            s.partial === true ||
+            (typeof s.returnedRows === 'number' && typeof s.totalRows === 'number' && s.returnedRows < s.totalRows);
+          let rowText = '';
+          if (typeof s.returnedRows === 'number' && typeof s.totalRows === 'number' && isPartial) {
+            rowText = `${s.returnedRows}/${s.totalRows}行（部分）`;
+          } else if (typeof s.returnedRows === 'number') {
+            rowText = `${s.returnedRows}行${isPartial ? '（部分）' : ''}`;
+          } else if (typeof s.rows === 'number') {
+            rowText = `${s.rows}行${isPartial ? '（部分）' : ''}`;
+          }
+          const parts = [s.name, authTag, rowText].filter(Boolean);
+          const cls = [
+            'p-prov-chip',
+            s.authIdentity ? `auth-${s.authIdentity.replace(/[^a-z0-9_-]/gi, '')}` : '',
+            isPartial ? 'partial' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const tip = [s.authLabel, s.scope].filter(Boolean).join(' ｜ ');
+          const authAttr = s.authIdentity ? ` data-auth-identity="${esc(s.authIdentity)}"` : '';
+          return `<span class="${cls}"${authAttr} title="${esc(tip)}">${esc(parts.join(' · '))}</span>`;
+        })
         .join('');
       html.push(`
         <div class="p-provenance">
@@ -1010,42 +1073,116 @@ class PallasAppAssistant extends HTMLElement {
     const shown = metrics.slice(-3);
     const cards = shown
       .map((vm) => {
-        const valText = Number.isInteger(vm.value) ? vm.value.toLocaleString('en-US') : String(vm.value);
+        const valText =
+          vm.value === null
+            ? '—'
+            : Number.isInteger(vm.value)
+              ? vm.value.toLocaleString('en-US')
+              : String(vm.value);
+        const opTag =
+          vm.aggregationOp === 'avg'
+            ? vm.weighted === false
+              ? '分组均值'
+              : '加权均值'
+            : vm.aggregationOp === 'min'
+              ? '全局最小'
+              : vm.aggregationOp === 'max'
+                ? '全局最大'
+                : vm.aggregationOp === 'sum'
+                  ? '全局求和'
+                  : vm.aggregationOp === 'distinct_count'
+                    ? '全局去重'
+                    : '';
         const scopeParts: string[] = [];
         if (vm.table) scopeParts.push(`来源：${vm.table}`);
         if (vm.dateScope) scopeParts.push(`日期：${vm.dateScope}`);
+        const srcTotal = typeof vm.sourceTotalRows === 'number' ? vm.sourceTotalRows : vm.totalRows;
+        const returned = typeof vm.returnedRows === 'number' ? vm.returnedRows : undefined;
+        const groupCount =
+          typeof vm.groupCount === 'number' && vm.groupCount > 0
+            ? vm.groupCount
+            : vm.groups && vm.groups.length > 0
+              ? vm.groups.length
+              : 0;
+        const isRowTrunc =
+          vm.truncated === true || (typeof srcTotal === 'number' && typeof returned === 'number' && returned < srcTotal);
+        const isGroupTrunc =
+          vm.groupTruncated === true ||
+          (groupCount > 0 && typeof vm.returnedGroupCount === 'number' && vm.returnedGroupCount < groupCount);
+        const isPartial = vm.partial === true || isRowTrunc || isGroupTrunc;
+
+        const statPills: string[] = [];
+        if (typeof srcTotal === 'number' && srcTotal >= 0) {
+          statPills.push(`总行数 ${srcTotal}`);
+        }
+        statPills.push(`命中 ${vm.matchedRows} 行`);
+        if (typeof returned === 'number' && returned >= 0) {
+          statPills.push(`实际返回 ${returned} 行`);
+        }
+        if (groupCount > 0) {
+          statPills.push(
+            isGroupTrunc && typeof vm.returnedGroupCount === 'number'
+              ? `分组 ${vm.returnedGroupCount}/${groupCount} 组`
+              : `分组 ${groupCount} 组`,
+          );
+        }
+        const statsHtml = statPills.length
+          ? `<div class="p-verified-stats">${statPills.map((t) => `<span class="p-verified-stat">${esc(t)}</span>`).join('')}</div>`
+          : '';
+
+        let partialWarnText = '';
+        if (isPartial) {
+          if (isRowTrunc && typeof returned === 'number' && typeof srcTotal === 'number') {
+            partialWarnText = `仅统计部分数据（已取 ${returned} / 共 ${srcTotal} 行）`;
+            if (isGroupTrunc && typeof vm.returnedGroupCount === 'number' && groupCount > 0) {
+              partialWarnText += `；分组仅返回 ${vm.returnedGroupCount}/${groupCount} 组`;
+            }
+          } else if (isGroupTrunc) {
+            partialWarnText =
+              typeof vm.returnedGroupCount === 'number' && groupCount > 0
+                ? `仅统计部分数据（分组仅返回 ${vm.returnedGroupCount} / 共 ${groupCount} 组）`
+                : '仅统计部分数据（分组已达上限）';
+          } else {
+            partialWarnText = vm.coverageNote || '仅统计部分数据';
+          }
+        }
+        const partialHtml = partialWarnText
+          ? `<div class="p-verified-partial" data-partial-warning="true">⚠ ${esc(partialWarnText)}</div>`
+          : '';
+
         const metaParts: string[] = [];
         if (vm.filterSummary) metaParts.push(`口径：${vm.filterSummary}`);
-        if (typeof vm.totalRows === 'number' && vm.totalRows >= 0) {
-          metaParts.push(`匹配 ${vm.matchedRows} / 共 ${vm.totalRows} 行`);
-        }
+        if (vm.aggregationNote) metaParts.push(vm.aggregationNote);
         const nonBlankWarn =
           vm.countMode === 'non_blank_field_count' &&
           typeof vm.nonBlankCount === 'number' &&
           vm.nonBlankCount !== vm.matchedRows
             ? `<div class="p-verified-warn">注：匹配总行数 ${vm.matchedRows} 条；字段 ${esc(vm.nonBlankField || '')} 非空计数 ${vm.nonBlankCount} 条</div>`
             : '';
+        const isAdditive = !vm.aggregationOp || vm.aggregationOp === 'count' || vm.aggregationOp === 'sum';
         const groupsHtml =
           vm.groups && vm.groups.length > 0
             ? `<div class="p-verified-groups">${vm.groups
                 .map((g) => `<span class="p-verified-chip">${esc(g.key)}：${esc(g.value)}</span>`)
                 .join('')}${
-                typeof vm.groupSum === 'number'
+                isAdditive && typeof vm.groupSum === 'number'
                   ? `<span class="p-verified-chip sum">合计 = ${esc(vm.groupSum)}${vm.groupSumMatchesTotal !== false ? ' ✓' : ''}</span>`
                   : ''
               }</div>`
             : '';
         return `
-          <div class="p-verified-card" data-verified-metric="true">
+          <div class="p-verified-card${isPartial ? ' partial' : ''}" data-verified-metric="true"${isPartial ? ' data-partial="true"' : ''}>
             <div class="p-verified-head">
-              <span class="p-verified-badge">✓ 系统核验数值</span>
+              <span class="p-verified-badge">${isPartial ? '⚠ 系统核验数值（部分数据）' : '✓ 系统核验数值'}${opTag ? ` · ${esc(opTag)}` : ''}</span>
               ${scopeParts.length ? `<span class="p-verified-scope">${esc(scopeParts.join(' · '))}</span>` : ''}
             </div>
             <div class="p-verified-main">
               <span class="p-verified-val">${esc(valText)}</span>
-              ${vm.unit ? `<span class="p-verified-unit">${esc(vm.unit)}</span>` : ''}
+              ${vm.value !== null && vm.unit ? `<span class="p-verified-unit">${esc(vm.unit)}</span>` : ''}
               <span class="p-verified-label">${esc(vm.label)}</span>
             </div>
+            ${statsHtml}
+            ${partialHtml}
             ${metaParts.length ? `<div class="p-verified-meta">${esc(metaParts.join(' ｜ '))}</div>` : ''}
             ${nonBlankWarn}
             ${groupsHtml}
@@ -1067,7 +1204,7 @@ class PallasAppAssistant extends HTMLElement {
     for (const s of doneSteps) {
       obtainedRows.push(`<div class="p-recovery-row"><span class="p-step-check">✓</span><span>${esc(s)}</span></div>`);
     }
-    if (latestVm) {
+    if (latestVm && latestVm.value !== null) {
       obtainedRows.push(
         `<div class="p-recovery-row"><span class="p-step-check">✓</span><span>已核验数值：${esc(latestVm.label)} = ${esc(latestVm.value)}${latestVm.unit ? ' ' + esc(latestVm.unit) : ''}</span></div>`,
       );
@@ -1084,7 +1221,7 @@ class PallasAppAssistant extends HTMLElement {
       missingRows.push(`<div class="p-recovery-row"><span class="p-step-fail">✗</span><span>${esc(fs)}</span></div>`);
     }
     const uncompleted = m.uncompletedStep || '生成完整回复正文';
-    const reason = m.incompleteReason || m.error || '响应在完成前中断';
+    const reason = m.incompleteReason ? this.formatIncompleteReason(m.incompleteReason) : (m.error || '响应在完成前中断');
     missingRows.push(`<div class="p-recovery-row"><span class="p-step-fail">○</span><span>${esc(uncompleted)}（${esc(reason)}）</span></div>`);
 
     const promptHint = m.retryPrompt ? `原问题：${m.retryPrompt}` : '将使用原问题原地重新生成（不新增重复提问）';

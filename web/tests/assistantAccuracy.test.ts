@@ -9,6 +9,7 @@ import {
 } from '../src/assistant/protocol.ts';
 import {
   applyProvenanceExtras,
+  buildChatHistory,
   canExportMessage,
   finalizeAssistantMessage,
   prepareRetryInPlace,
@@ -16,6 +17,11 @@ import {
   type StoredMessage,
   type VerifiedMetric,
 } from '../src/assistant/state.ts';
+import {
+  streamAssistantChat,
+  type AssistantRuntimeCfg,
+  type DoneMeta,
+} from '../src/assistant/sseClient.ts';
 
 test('extractPartialJsonStringField stops at unknown sibling keys without leaking trailing JSON', () => {
   const truncatedWithUnknown =
@@ -195,4 +201,165 @@ test('entry.ts guards chart/table exports, renders error cross for failed steps,
 
   const exportSrc = readFileSync(new URL('../src/assistant/reportExport.ts', import.meta.url), 'utf8');
   assert.ok(exportSrc.includes('buildTableCsv(columns, rows)'));
+
+  // Per-source identity label & honest header scope subtitle + partial coverage warning badge
+  assert.ok(entrySrc.includes('云表按本人权限（外部源见溯源）'));
+  assert.ok(entrySrc.includes('data-auth-identity='));
+  assert.ok(entrySrc.includes('连接器身份'));
+  assert.ok(entrySrc.includes('应用凭据'));
+  assert.ok(entrySrc.includes('应用文档快照'));
+  assert.ok(entrySrc.includes('data-partial-warning="true"'));
+  assert.ok(entrySrc.includes('仅统计部分数据（已取'));
+  assert.ok(entrySrc.includes('VERIFIED_METRIC_MISSING'));
+});
+
+test('canonicalContent overwrites contradictory streamed prose and keeps next-turn buildChatHistory clean', async () => {
+  const cfg: AssistantRuntimeCfg = { appId: 'app_c', api: 'http://mock.local/cloud/app_c', token: 'tok' };
+  const origFetch = globalThis.fetch;
+  try {
+    // 模拟模型流式先输出“2 条”，服务端发送 reset_delta + 纠偏后 delta + done.canonicalContent（以及仅靠 done.canonicalContent 兜底）
+    globalThis.fetch = (async () =>
+      new Response(
+        'event:delta\ndata:{"text":"昨天还有 **2** 条未处理。"}\n\n' +
+          'event:done\ndata:{"tokens":88,"verifiedValue":3,"verifiedCorrected":true,"canonicalContent":"昨天还有 **3** 条未处理。","expectedVerifiedMetric":true,"verifiedMetrics":[{"label":"匹配记录数","value":3,"unit":"条","matchedRows":3,"sourceTotalRows":5,"returnedRows":5,"totalRows":5,"partial":false,"countMode":"row_count"}]}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )) as typeof fetch;
+
+    const messages: StoredMessage[] = [
+      { id: 'u1', role: 'user', content: '昨天日报里还有几条没处理' },
+      { id: 'a1', role: 'assistant', content: '', retryPrompt: '昨天日报里还有几条没处理' },
+    ];
+    const msg = messages[1];
+    let doneMeta: DoneMeta | undefined;
+    await streamAssistantChat(
+      cfg,
+      { runId: 'r_canon', message: '昨天日报里还有几条没处理', history: [] },
+      {
+        onResetDelta: () => { msg.content = ''; },
+        onDelta: (t) => { msg.content += t; },
+        onDone: (meta) => { doneMeta = meta; },
+      },
+      new AbortController().signal,
+    );
+
+    assert.equal(doneMeta?.canonicalContent, '昨天还有 **3** 条未处理。');
+    assert.equal(doneMeta?.verifiedCorrected, true);
+    assert.equal(doneMeta?.expectedVerifiedMetric, true);
+
+    finalizeAssistantMessage(msg, {
+      aborted: false,
+      doneMeta,
+      parts: parseAssistantContent(msg.content, false),
+    });
+
+    assert.equal(msg.incomplete, undefined);
+    assert.equal(msg.content, '昨天还有 **3** 条未处理。');
+    assert.ok(!msg.content.includes('2 条'));
+    assert.ok(!msg.content.includes('**2**'));
+    assert.equal(canExportMessage(msg, false), true);
+
+    // localStorage 持久化后仅保留纠偏后的 3 条，且下轮 buildChatHistory 不含旧错数 2 条
+    const reloaded = JSON.parse(JSON.stringify(messages)) as StoredMessage[];
+    assert.equal(reloaded[1].content, '昨天还有 **3** 条未处理。');
+    const history = buildChatHistory(reloaded);
+    assert.deepEqual(history, [
+      { role: 'user', content: '昨天日报里还有几条没处理' },
+      { role: 'assistant', content: '昨天还有 **3** 条未处理。' },
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('dropped verified_metric SSE frame hydrates from done.verifiedMetrics and marks incomplete when missing', async () => {
+  const cfg: AssistantRuntimeCfg = { appId: 'app_c', api: 'http://mock.local/cloud/app_c', token: 'tok' };
+  const origFetch = globalThis.fetch;
+  try {
+    // 场景 A：verified_metric 与 provenance 帧全部丢失，仅收到携带 verifiedMetrics 的 done 帧（含部分覆盖 3/30 元数据）
+    globalThis.fetch = (async () =>
+      new Response(
+        'event:delta\ndata:{"text":"已取 3 / 共 30 行，命中 3 条。"}\n\n' +
+          'event:done\ndata:{"tokens":90,"expectedVerifiedMetric":true,"verifiedMetrics":[{"label":"匹配记录数","value":3,"unit":"条","aggregationOp":"count","matchedRows":3,"grandTotal":3,"totalRows":30,"sourceTotalRows":30,"returnedRows":3,"groupCount":2,"returnedGroupCount":2,"truncated":true,"groupTruncated":false,"partial":true,"coverageNote":"仅获取 3 / 共 30 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论","table":"inspections","sourceTool":"aggregate_dataset"}]}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )) as typeof fetch;
+
+    const msgHydrated: StoredMessage = { id: 'a_hyd', role: 'assistant', content: '' };
+    let doneA: DoneMeta | undefined;
+    await streamAssistantChat(
+      cfg,
+      { runId: 'r_hyd', message: '查数', history: [] },
+      { onDelta: (t) => { msgHydrated.content += t; }, onDone: (m) => { doneA = m; } },
+      new AbortController().signal,
+    );
+    finalizeAssistantMessage(msgHydrated, {
+      aborted: false,
+      doneMeta: doneA,
+      parts: parseAssistantContent(msgHydrated.content, false),
+    });
+    assert.equal(msgHydrated.incomplete, undefined);
+    assert.equal(canExportMessage(msgHydrated, false), true);
+    assert.equal(msgHydrated.verifiedMetrics?.length, 1);
+
+    // 模拟 localStorage 重载持久化校验
+    const persisted = JSON.parse(JSON.stringify(msgHydrated)) as StoredMessage;
+    assert.equal(persisted.verifiedMetrics?.[0].value, 3);
+    assert.equal(persisted.verifiedMetrics?.[0].sourceTotalRows, 30);
+    assert.equal(persisted.verifiedMetrics?.[0].returnedRows, 3);
+    assert.equal(persisted.verifiedMetrics?.[0].partial, true);
+    assert.equal(persisted.verifiedMetrics?.[0].truncated, true);
+
+    // 场景 B：done 声明 expectedVerifiedMetric=true，但 verified_metric 丢失且 done.verifiedMetrics 为空 → 标记未完成并禁止导出
+    globalThis.fetch = (async () =>
+      new Response(
+        'event:delta\ndata:{"text":"共 3 条。"}\n\n' +
+          'event:done\ndata:{"tokens":60,"expectedVerifiedMetric":true,"verifiedMetrics":[]}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )) as typeof fetch;
+
+    const msgsMissing: StoredMessage[] = [
+      { id: 'u_miss', role: 'user', content: '昨天还有几条没处理' },
+      {
+        id: 'a_miss',
+        role: 'assistant',
+        content: '',
+        steps: [{ label: '精确汇总', detail: '3 行', ok: true }],
+        retryPrompt: '昨天还有几条没处理',
+      },
+    ];
+    let doneB: DoneMeta | undefined;
+    await streamAssistantChat(
+      cfg,
+      { runId: 'r_miss', message: '昨天还有几条没处理', history: [] },
+      { onDelta: (t) => { msgsMissing[1].content += t; }, onDone: (m) => { doneB = m; } },
+      new AbortController().signal,
+    );
+    finalizeAssistantMessage(msgsMissing[1], {
+      aborted: false,
+      doneMeta: doneB,
+      parts: parseAssistantContent(msgsMissing[1].content, false),
+    });
+    assert.equal(msgsMissing[1].incomplete, true);
+    assert.equal(msgsMissing[1].incompleteReason, 'VERIFIED_METRIC_MISSING');
+    assert.equal(msgsMissing[1].uncompletedStep, '接收系统核验指标');
+    assert.equal(canExportMessage(msgsMissing[1], false), false);
+    assert.deepEqual(buildChatHistory(msgsMissing), []);
+
+    // 场景 C：无权重分组 avg 省略全局值（value=null, totalOmitted=true）不会被 Number(null) 错转成 0
+    const avgMsg: StoredMessage = { id: 'a_avg', role: 'assistant', content: 'A组均值 2，B组均值 6。' };
+    recordVerifiedMetric(avgMsg, {
+      label: 'avg_score',
+      value: null,
+      aggregationOp: 'avg',
+      weighted: false,
+      totalOmitted: true,
+      aggregationNote: '缺少各组行数权重（count），已省略全局汇总值',
+      matchedRows: 2,
+      groups: [{ key: 'A', value: 2 }, { key: 'B', value: 6 }],
+    });
+    assert.equal(avgMsg.verifiedMetrics?.length, 1);
+    assert.equal(avgMsg.verifiedMetrics?.[0].value, null);
+    assert.equal(avgMsg.verifiedMetrics?.[0].totalOmitted, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

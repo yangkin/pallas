@@ -9,8 +9,32 @@ import {
   type TimelineItem,
   type ToolItem,
 } from '../lib/taskStreamReducer';
+import { applySteerEventToTimeline, type SteerStreamPayload } from '../lib/workbenchHelpers';
 
 export { mergePolledTodos, reduceEvent, type TaskStreamState, type TimelineItem, type ToolItem };
+
+const STEER_EVENT_TYPES = new Set(['steer', 'steer_applied', 'steer_deferred', 'steer_expired']);
+
+function applyTaskStreamEvent(state: TaskStreamState, event: TaskEvent): TaskStreamState {
+  if (event.seq && event.seq <= state.lastSeq) return state;
+  const next = reduceEvent(state, event);
+  const evType = String(event.type);
+  if (!STEER_EVENT_TYPES.has(evType)) return next;
+  return {
+    ...next,
+    timeline: applySteerEventToTimeline(next.timeline, evType, event.payload as SteerStreamPayload),
+  };
+}
+
+function dispatchSteerEvent(taskId: string, event: TaskEvent): void {
+  const evType = String(event.type);
+  if (!STEER_EVENT_TYPES.has(evType) || typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('zhiye:task-steer-event', {
+      detail: { taskId, seq: event.seq, type: evType, payload: (event.payload ?? {}) as SteerStreamPayload },
+    }),
+  );
+}
 
 /**
  * 订阅任务 SSE。进度来自服务端事件和真实任务快照；SSE 被代理缓冲或断连时每 3 秒回查一次，避免卡片永久停在旧状态。
@@ -103,7 +127,8 @@ export function useTaskStream(
           return;
         }
         if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
-        setState((s) => reduceEvent(s, event));
+        setState((s) => applyTaskStreamEvent(s, event));
+        dispatchSteerEvent(taskId, event);
         if (event.type === 'finished') stopReplay();
         else bumpIdle(2500);
       });
@@ -142,7 +167,8 @@ export function useTaskStream(
           return;
         }
         if (typeof event.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
-        setState((s) => reduceEvent(s, event));
+        setState((s) => applyTaskStreamEvent(s, event));
+        dispatchSteerEvent(taskId, event);
         if (event.type === 'finished') void finish();
       });
       es.onerror = () => {

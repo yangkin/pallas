@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, errorMessage } from '../api/client';
-import type { AppDetail, MonolithEnvVar } from '../api/types';
+import { ApiError, api, errorMessage } from '../api/client';
+import type { AppDetail, MonolithEnvVar, MonolithRelease } from '../api/types';
 import { copyText, fmtTime } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
 import { confirmDialog } from '../components/ConfirmDialog';
+import { Modal } from '../components/Modal';
 import { StorageManager } from './CloudConsole';
 import { ServiceDbTab } from './DeployEngineTabs';
 
@@ -169,6 +170,14 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
   const [wrapLogs, setWrapLogs] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [revealedKeys, setRevealedKeys] = useState<Record<number, boolean>>({});
+  const [rollbackRelTarget, setRollbackRelTarget] = useState<MonolithRelease | null>(null);
+  const [rollbackErr, setRollbackErr] = useState('');
+  const rollbackPreviewQ = useQuery({
+    queryKey: ['rollback-preview', app.id, rollbackRelTarget?.versionId ?? ''],
+    queryFn: () => api.rollbackLivePreview(app.id, rollbackRelTarget!.versionId!),
+    enabled: Boolean(rollbackRelTarget?.versionId),
+    retry: false,
+  });
 
   const statusQ = useQuery({
     queryKey: ['service-status', app.id],
@@ -324,7 +333,42 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
         qc.invalidateQueries({ queryKey: ['service-status', app.id] }),
         qc.invalidateQueries({ queryKey: ['service-logs', app.id] }),
         qc.invalidateQueries({ queryKey: ['app', app.id] }),
+        qc.invalidateQueries({ queryKey: ['versions', app.id] }),
+        qc.invalidateQueries({ queryKey: ['releases', app.id] }),
         qc.invalidateQueries({ queryKey: ['appSetupCheck', app.id] }),
+      ]);
+      setBusy(null);
+    }
+  };
+
+  const confirmServiceRollback = async () => {
+    const target = rollbackRelTarget;
+    if (!target || busy) return;
+    setBusy(`rollback-${target.id}`);
+    setRollbackErr('');
+    try {
+      await api.serviceRollbackRelease(app.id, target.id);
+      toast(
+        target.zeroRebuildReady
+          ? `已 0 重建零停机秒级回滚${target.versionNumber != null ? `至 V${target.versionNumber}` : ''}，线上版本与权限快照已同步切换！`
+          : `已回滚${target.versionNumber != null ? `至 V${target.versionNumber}` : ''}，线上版本与权限快照已同步切换。`,
+      );
+      setRollbackRelTarget(null);
+      setRollbackErr('');
+    } catch (e) {
+      const msg =
+        e instanceof ApiError && (e.code === 'PUBLISH_IN_PROGRESS' || e.code === 'VERSION_NOT_PUBLISHED')
+          ? e.message
+          : errorMessage(e);
+      setRollbackErr(msg);
+      toast(msg, 'error');
+    } finally {
+      await Promise.allSettled([
+        qc.invalidateQueries({ queryKey: ['service-status', app.id] }),
+        qc.invalidateQueries({ queryKey: ['service-logs', app.id] }),
+        qc.invalidateQueries({ queryKey: ['app', app.id] }),
+        qc.invalidateQueries({ queryKey: ['versions', app.id] }),
+        qc.invalidateQueries({ queryKey: ['releases', app.id] }),
       ]);
       setBusy(null);
     }
@@ -1202,6 +1246,16 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                               <span className="svc-chip" style={{ marginLeft: 6, fontSize: 11 }}>
                                 {r.slot === 'preview' ? '预览' : '线上'}
                               </span>
+                              {r.versionNumber != null ? (
+                                <span className="svc-chip is-mono" style={{ marginLeft: 4, fontSize: 10.5 }}>
+                                  V{r.versionNumber}
+                                </span>
+                              ) : null}
+                              {r.isCurrentLive ? (
+                                <span className="svc-chip" style={{ marginLeft: 4, fontSize: 10.5, background: '#ecfdf5', color: '#065f46', borderColor: '#a7f3d0' }}>
+                                  当前线上
+                                </span>
+                              ) : null}
                               {r.promotedFromReleaseId ? (
                                 <span className="svc-chip is-accent" style={{ marginLeft: 4, fontSize: 10.5 }}>
                                   0重建
@@ -1215,22 +1269,51 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
                             <td className="is-nowrap">{r.durationMs != null ? `${(r.durationMs / 1000).toFixed(2)}s` : '—'}</td>
                             <td className="is-nowrap">{r.startedAt ? fmtTime(r.startedAt) : '—'}</td>
                             <td className="is-nowrap">
-                              {r.rollbackable ? (
+                              {r.rollbackable && r.formallyPublished ? (
                                 <button
                                   type="button"
                                   className="svc-pill-toggle"
                                   disabled={!!busy}
-                                  title={r.zeroRebuildReady ? '命中不可变产物快照，0 重建秒级回滚' : '从版本仓库回滚'}
-                                  onClick={() =>
-                                    void runAction(
-                                      `rollback-${r.id}`,
-                                      () => api.serviceRollbackRelease(app.id, r.id),
-                                      r.zeroRebuildReady ? '已 0 重建零停机秒级回滚到该发布快照！' : '已回滚到该历史版本。',
-                                    )
+                                  title={
+                                    r.zeroRebuildReady
+                                      ? '命中不可变产物快照，0 重建秒级回滚（同步切回线上版本与权限快照）'
+                                      : '统一回滚到该已正式发布版本'
                                   }
+                                  onClick={() => {
+                                    setRollbackErr('');
+                                    setRollbackRelTarget(r);
+                                  }}
                                 >
                                   <Icon name="history" /> {busy === `rollback-${r.id}` ? '回滚中…' : '秒级回滚'}
                                 </button>
+                              ) : r.isCurrentLive ? (
+                                <span
+                                  style={{ fontSize: 11.5, color: '#047857', fontWeight: 500 }}
+                                  title={r.rollbackBlockedReason || '当前已是线上版本'}
+                                >
+                                  当前线上版本
+                                </span>
+                              ) : r.status === 'succeeded' && !r.formallyPublished ? (
+                                <span
+                                  aria-disabled="true"
+                                  title={r.rollbackBlockedReason || '仅预览构建，尚未正式上线，请走右上角「发布」正式上线审批'}
+                                  style={{
+                                    display: 'inline-block',
+                                    fontSize: 11,
+                                    padding: '2px 8px',
+                                    borderRadius: 6,
+                                    background: '#f1f5f9',
+                                    color: '#64748b',
+                                    border: '1px solid #cbd5e1',
+                                    cursor: 'not-allowed',
+                                  }}
+                                >
+                                  仅预览 · 需正式发布
+                                </span>
+                              ) : r.rollbackBlockedReason ? (
+                                <span style={{ fontSize: 11, color: '#94a3b8' }} title={r.rollbackBlockedReason}>
+                                  {r.rollbackBlockedReason}
+                                </span>
                               ) : (
                                 '—'
                               )}
@@ -1346,6 +1429,122 @@ export function ServiceRuntimePane({ app, focusSub, focusTick }: { app: AppDetai
           </div>
         )}
       </div>
+      {rollbackRelTarget ? (
+        <Modal
+          title={`确认秒级回滚至 ${rollbackRelTarget.versionNumber != null ? `V${rollbackRelTarget.versionNumber}` : rollbackRelTarget.id}？`}
+          onClose={() => !busy && setRollbackRelTarget(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="subtle-button"
+                disabled={!!busy}
+                onClick={() => {
+                  setRollbackRelTarget(null);
+                  setRollbackErr('');
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={
+                  !!busy
+                  || rollbackPreviewQ.isLoading
+                  || (rollbackPreviewQ.data ? !rollbackPreviewQ.data.canRollbackDirect : false)
+                }
+                onClick={() => void confirmServiceRollback()}
+              >
+                {busy === `rollback-${rollbackRelTarget.id}`
+                  ? '正在切回线上…'
+                  : rollbackRelTarget.zeroRebuildReady
+                    ? '确认 0 重建秒级回滚'
+                    : '确认切回该线上版本'}
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
+            <div className="notice-box" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div>
+                <b>统一线上切回影响说明（立即对线上用户生效）：</b>
+              </div>
+              <div>
+                • <b>后端运行实例：</b>
+                {rollbackRelTarget.zeroRebuildReady
+                  ? '命中不可变预构建产物/镜像，执行 0 重建零停机切流。'
+                  : '重新构建并切流至目标已发布版本。'}
+              </div>
+              <div>
+                • <b>发布状态与权限：</b>同步更新线上版本号（<code>published_version_id</code>）、部署指针、发布快照与访问范围 / RBAC 规则，并写入审计记录。
+              </div>
+              <div>
+                • <b>草稿与数据：</b>独立预览槽位、编辑区当前草稿与托管数据库已有业务数据完整保留，不会被清空。
+              </div>
+            </div>
+            {rollbackPreviewQ.isLoading ? (
+              <p className="muted-note" style={{ margin: 0 }}>正在核对目标版本快照与权限差异…</p>
+            ) : rollbackPreviewQ.error ? (
+              <p className="inline-error" role="alert" style={{ margin: 0 }}>
+                {errorMessage(rollbackPreviewQ.error)}
+              </p>
+            ) : rollbackPreviewQ.data ? (
+              <>
+                {!rollbackPreviewQ.data.canRollbackDirect && rollbackPreviewQ.data.blockedReason ? (
+                  <p className="inline-error" role="alert" style={{ margin: 0 }}>
+                    {rollbackPreviewQ.data.blockedReason}
+                  </p>
+                ) : null}
+                <div style={{ color: '#334155', lineHeight: 1.55 }}>
+                  当前线上 <b>V{rollbackPreviewQ.data.currentPublishedVersion.number}</b> → 回滚目标{' '}
+                  <b>V{rollbackPreviewQ.data.targetVersion.number}</b>
+                  {rollbackPreviewQ.data.whatWillRestore ? `：${rollbackPreviewQ.data.whatWillRestore}` : ''}
+                </div>
+                {((rollbackPreviewQ.data.diff?.accessChanges?.length ?? 0) + (rollbackPreviewQ.data.diff?.permissionChanges?.length ?? 0)) > 0 ? (
+                  <div
+                    style={{
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 8,
+                      padding: 9,
+                      background: '#f8fafc',
+                    }}
+                  >
+                    <b style={{ color: '#334155' }}>同步恢复的访问与权限变更：</b>
+                    <ul style={{ margin: '4px 0 0', paddingLeft: 16, color: '#475569' }}>
+                      {[
+                        ...(rollbackPreviewQ.data.diff?.accessChanges ?? []),
+                        ...(rollbackPreviewQ.data.diff?.permissionChanges ?? []),
+                      ].map((c, idx) => (
+                        <li key={idx}>
+                          <b>{c.label}</b>：{c.before} → {c.after}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            {rollbackErr ? (
+              <div className="inline-error" role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span>{rollbackErr}</span>
+                <button
+                  type="button"
+                  className="subtle-button"
+                  style={{ alignSelf: 'flex-start', fontSize: 11.5, padding: '3px 9px' }}
+                  onClick={() => {
+                    setRollbackErr('');
+                    void statusQ.refetch();
+                    void rollbackPreviewQ.refetch();
+                  }}
+                >
+                  <Icon name="refresh" /> 刷新最新状态
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

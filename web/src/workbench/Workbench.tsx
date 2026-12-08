@@ -41,6 +41,7 @@ import { ScriptRunnerPane } from './ScriptRunnerPane';
 import { LiveWorkspaceDock } from './LiveWorkspaceDock';
 import { SetupBanner } from './SetupBanner';
 import { PublishModal } from './PublishModal';
+import { HandoverVerifyModal } from './HandoverVerifyModal';
 import { SkillhubModal } from './SkillhubModal';
 import { Pet } from '../components/Pet';
 import { ErrorBoundary, retryableLazy } from '../components/ErrorBoundary';
@@ -66,7 +67,7 @@ async function probePreviewDetail(src: string): Promise<'ok' | 'auth_expired' | 
     return 'error';
   }
 }
-type ModalKind = null | 'skillhub' | 'rename' | 'versions' | 'publish' | 'download' | 'more' | 'routes';
+type ModalKind = null | 'skillhub' | 'rename' | 'versions' | 'publish' | 'download' | 'more' | 'routes' | 'handover';
 
 const finishToast: Record<string, string> = {
   plan: '创造计划已就绪，确认后就可以开始。',
@@ -117,11 +118,17 @@ function Workbench({ id }: { id: string }) {
       setTab('code');
       useCode.getState().openChanges(vid ?? null);
     };
+    const openVersions = () => {
+      setVersionSheetTab('versions');
+      setModal('versions');
+    };
     window.addEventListener('zhiye:open-code', openCode);
     window.addEventListener('zhiye:open-changes', openChanges as EventListener);
+    window.addEventListener('zhiye:open-versions', openVersions);
     return () => {
       window.removeEventListener('zhiye:open-code', openCode);
       window.removeEventListener('zhiye:open-changes', openChanges as EventListener);
+      window.removeEventListener('zhiye:open-versions', openVersions);
     };
   }, []);
   const [maximized, setMaximized] = useState(false);
@@ -178,8 +185,17 @@ function Workbench({ id }: { id: string }) {
   /** 预览身份：作者（管理员）/ 普通员工 / 未登录 / 指定成员（member:<loginName>），用来试菜单与数据权限 */
   const [previewAs, setPreviewAs] = useState<string>('admin');
   const [modal, setModal] = useState<ModalKind>(null);
+  const [versionSheetTab, setVersionSheetTab] = useState<'versions' | 'releases' | 'checkpoints'>('versions');
   const [restoreTarget, setRestoreTarget] = useState<Version | null>(null);
   const [rollbackTarget, setRollbackTarget] = useState<Version | null>(null);
+  const handoverPreviewQ = useQuery({
+    queryKey: ['handover-preview', id],
+    queryFn: () => api.appHandoverPreview(id),
+    enabled: Boolean(app?.currentVersion && !skill && !script),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const handoverNeedsReauth = Boolean(handoverPreviewQ.data?.requiresReauth);
   const [cloudTarget, setCloudTarget] = useState<{ section?: 'db' | 'files' | 'functions' | 'access'; dbTab?: 'data' | 'policy' | 'snapshots'; tick: number }>({ tick: 0 });
   const [trackedId, setTrackedId] = useState<string | null>(null);
   const dismissedIdsRef = useRef<Set<string>>(new Set());
@@ -953,6 +969,30 @@ function Workbench({ id }: { id: string }) {
           >
             <Icon name="terminal" />
           </button>
+          {!skill && !script ? (
+            <button
+              type="button"
+              className="studio-square"
+              style={{ position: 'relative' }}
+              aria-label="交接体检"
+              title={
+                handoverNeedsReauth
+                  ? '交接体检：存在待重新授权或绑定的依赖项，点击查看并运行体检'
+                  : '交接体检（核验归属、线上配置、云表读写探针与待重新授权项）'
+              }
+              disabled={!ready}
+              onClick={() => setModal('handover')}
+            >
+              <Icon name="check" />
+              {handoverNeedsReauth ? (
+                <i
+                  className="studio-publish-dot is-amber"
+                  aria-label="存在待重新授权项"
+                  style={{ position: 'absolute', top: 4, right: 4 }}
+                />
+              ) : null}
+            </button>
+          ) : null}
           <button className="studio-square" aria-label="下载应用" disabled={!ready} onClick={() => setModal('download')}>
             <Icon name="download" />
           </button>
@@ -1595,7 +1635,11 @@ function Workbench({ id }: { id: string }) {
           versions={versions}
           loading={versionsQ.isLoading}
           hasPublished={Boolean(app.publishedVersionId)}
-          onClose={() => setModal(null)}
+          initialTab={versionSheetTab}
+          onClose={() => {
+            setModal(null);
+            setVersionSheetTab('versions');
+          }}
           onPreview={(v) => {
             setPreviewVersionId(v.isCurrent ? null : v.id);
             setTab(mainTab);
@@ -1650,8 +1694,15 @@ function Workbench({ id }: { id: string }) {
           hasLocalDraft={editor.dirty}
           commitDraft={() => editor.commit('发布前保存编辑')}
           onTaskStarted={onTaskStarted}
+          onOpenReleaseHistory={() => {
+            setVersionSheetTab('releases');
+            setModal('versions');
+          }}
           onClose={() => setModal(null)}
         />
+      ) : null}
+      {modal === 'handover' ? (
+        <HandoverVerifyModal appId={app.id} appName={app.name} onClose={() => setModal(null)} />
       ) : null}
       {modal === 'download' ? (
         <Modal title="下载应用" onClose={() => setModal(null)}>
@@ -1681,10 +1732,23 @@ function Workbench({ id }: { id: string }) {
       {modal === 'more' ? (
         <Modal title="更多功能" onClose={() => setModal(null)}>
           <div className="menu-list">
-            <button disabled={!app.currentVersion} onClick={() => setModal('versions')}>
+            <button disabled={!app.currentVersion} onClick={() => { setVersionSheetTab('versions'); setModal('versions'); }}>
               <Icon name="history" />
               版本历史
             </button>
+            <button disabled={!app.currentVersion} onClick={() => { setVersionSheetTab('releases'); setModal('versions'); }}>
+              <Icon name="globe" />
+              发布与回退记录<small className="menu-hint">查看历次上线/切回及自动备份结果</small>
+            </button>
+            {!skill && !script ? (
+              <button disabled={!ready} onClick={() => setModal('handover')}>
+                <Icon name="check" />
+                交接体检
+                <small className="menu-hint" style={handoverNeedsReauth ? { color: '#b45309', fontWeight: 600 } : undefined}>
+                  {handoverNeedsReauth ? '存在待重新授权项 · 点击体检' : '核验归属、云表读写与依赖状态'}
+                </small>
+              </button>
+            ) : null}
             <button onClick={() => setModal('rename')}>
               <Icon name="edit" />
               重命名应用

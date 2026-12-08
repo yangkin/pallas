@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, errorMessage } from '../api/client';
 import { useInvalidateApp } from '../api/queries';
-import type { Version } from '../api/types';
+import type { ReleaseHistoryItem, Version } from '../api/types';
 import { Icon } from '../lib/icons';
 import { fmtDate, fmtTime } from '../lib/format';
 import { toast } from '../lib/store';
@@ -328,6 +328,102 @@ export function RestoreModal({
   );
 }
 
+export function renderBackupBadge(r: Pick<ReleaseHistoryItem, 'backupStatus' | 'backupSnapshotId' | 'backupDetail'>) {
+  const st = r.backupStatus || r.backupDetail?.status || 'not_applicable';
+  const rows = r.backupDetail?.totalRows;
+  if (st === 'succeeded') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          fontSize: 11,
+          padding: '2px 7px',
+          borderRadius: 6,
+          background: '#ecfdf5',
+          color: '#065f46',
+          border: '1px solid #a7f3d0',
+          fontWeight: 500,
+        }}
+      >
+        ✓ 备份成功 · 快照 <code>{r.backupSnapshotId || r.backupDetail?.snapshotId || '—'}</code>
+        {rows != null ? `（${rows} 条）` : ''}
+      </span>
+    );
+  }
+  if (st === 'skipped_oversize') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          fontSize: 11,
+          padding: '2px 7px',
+          borderRadius: 6,
+          background: '#fffbeb',
+          color: '#92400e',
+          border: '1px solid #fcd34d',
+          fontWeight: 500,
+        }}
+      >
+        ⚠ 超限跳过
+      </span>
+    );
+  }
+  if (st === 'failed') {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          fontSize: 11,
+          padding: '2px 7px',
+          borderRadius: 6,
+          background: '#fef2f2',
+          color: '#991b1b',
+          border: '1px solid #fca5a5',
+          fontWeight: 500,
+        }}
+      >
+        ✕ 备份失败
+      </span>
+    );
+  }
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        fontSize: 11,
+        padding: '2px 7px',
+        borderRadius: 6,
+        background: '#f1f5f9',
+        color: '#475569',
+        border: '1px solid #cbd5e1',
+      }}
+    >
+      无云表无需备份
+    </span>
+  );
+}
+
+const RELEASE_SOURCE_LABEL: Record<string, string> = {
+  publish: '正式发布',
+  approve: '审批上线',
+  promote: '零重建晋升',
+  rollback: '线上回退',
+};
+
+const RELEASE_ACCESS_LABEL: Record<string, string> = {
+  public: '内网公开',
+  login: '员工登录',
+  members: '指定人员',
+};
+
 /** 「将线上切回旧版」确认弹窗：展示将恢复的线上版本/权限快照以及已有业务记录处理说明 */
 export function LiveRollbackModal({
   appId,
@@ -342,8 +438,10 @@ export function LiveRollbackModal({
   onClose: () => void;
   onDone?: () => void;
 }) {
+  const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [inProgressConflict, setInProgressConflict] = useState(false);
   const invalidate = useInvalidateApp();
   const previewQ = useQuery({
     queryKey: ['rollback-preview', appId, v.id],
@@ -353,9 +451,12 @@ export function LiveRollbackModal({
   const confirm = async () => {
     setBusy(true);
     setError('');
+    setInProgressConflict(false);
     try {
       const res = await api.rollbackLive(appId, v.id);
       invalidate(appId);
+      void qc.invalidateQueries({ queryKey: ['releases', appId] });
+      void qc.invalidateQueries({ queryKey: ['service-status', appId] });
       const bk = res.autoBackup;
       const bkNote = !bk || bk.status === 'not_applicable'
         ? ''
@@ -371,7 +472,14 @@ export function LiveRollbackModal({
       onDone?.();
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      if (err instanceof ApiError && err.code === 'PUBLISH_IN_PROGRESS') {
+        setInProgressConflict(true);
+        setError(err.message);
+        invalidate(appId);
+        void previewQ.refetch();
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -458,9 +566,24 @@ export function LiveRollbackModal({
         </div>
       ) : null}
       {error ? (
-        <p className="inline-error" role="alert">
-          {error}
-        </p>
+        <div className="inline-error" role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span>{error}</span>
+          {inProgressConflict ? (
+            <button
+              type="button"
+              className="subtle-button"
+              style={{ alignSelf: 'flex-start', fontSize: 11.5, padding: '3px 9px' }}
+              onClick={() => {
+                setError('');
+                setInProgressConflict(false);
+                invalidate(appId);
+                void previewQ.refetch();
+              }}
+            >
+              <Icon name="refresh" /> 刷新最新线上状态
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </Modal>
   );
@@ -472,6 +595,7 @@ export function VersionSheet({
   versions,
   loading,
   hasPublished,
+  initialTab = 'versions',
   onClose,
   onPreview,
   onRestore,
@@ -484,13 +608,17 @@ export function VersionSheet({
   versions: Version[];
   loading: boolean;
   hasPublished?: boolean;
+  initialTab?: 'versions' | 'releases' | 'checkpoints';
   onClose: () => void;
   onPreview: (v: Version) => void;
   onRestore: (v: Version) => void;
   onRollbackLive?: (v: Version) => void;
   onOpenDataSnapshots?: () => void;
 }) {
-  const [sheetTab, setSheetTab] = useState<'versions' | 'checkpoints'>('versions');
+  const [sheetTab, setSheetTab] = useState<'versions' | 'releases' | 'checkpoints'>(initialTab);
+  useEffect(() => {
+    setSheetTab(initialTab);
+  }, [initialTab]);
   const [q, setQ] = useState('');
   const [restoringCp, setRestoringCp] = useState<string | null>(null);
   const [confirmCpId, setConfirmCpId] = useState<string | null>(null);
@@ -503,7 +631,13 @@ export function VersionSheet({
     queryFn: () => api.listCheckpoints(appId),
     staleTime: 10_000,
   });
+  const releasesQ = useQuery({
+    queryKey: ['releases', appId],
+    queryFn: () => api.releases(appId),
+    staleTime: 10_000,
+  });
   const checkpoints = cpQ.data ?? [];
+  const releases = releasesQ.data ?? [];
   useEscape(onClose);
   const sheet = useRef<HTMLElement>(null);
   useDialogFocus(sheet);
@@ -542,7 +676,7 @@ export function VersionSheet({
           <div>
             <h2>版本与检查点</h2>
             <p>
-              {appName} · {versions.length} 个版本 · {checkpoints.length} 个检查点
+              {appName} · {versions.length} 个版本 · {releases.length} 条发布记录 · {checkpoints.length} 个检查点
             </p>
           </div>
           <button className="icon-button" aria-label="关闭版本历史" onClick={onClose}>
@@ -561,6 +695,18 @@ export function VersionSheet({
             }}
           >
             历史版本 ({versions.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sheetTab === 'releases'}
+            className={sheetTab === 'releases' ? 'active' : ''}
+            onClick={() => {
+              setSheetTab('releases');
+              setCheckpointErr('');
+            }}
+          >
+            发布与回退记录 ({releases.length})
           </button>
           <button
             type="button"
@@ -647,6 +793,95 @@ export function VersionSheet({
               ) : null}
             </div>
           </>
+        ) : sheetTab === 'releases' ? (
+          <div className="sheet-versions" aria-label="发布与回退记录">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 8,
+                fontSize: 11.5,
+                color: '#64748b',
+              }}
+            >
+              <span>持久化保存每次上线、审批发布与线上回退的自动备份结果（刷新页面不丢失）。</span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                {onOpenDataSnapshots ? (
+                  <button
+                    type="button"
+                    className="text-button"
+                    style={{ fontSize: 11.5, color: '#2563eb' }}
+                    onClick={() => {
+                      onClose();
+                      onOpenDataSnapshots();
+                    }}
+                  >
+                    数据快照 →
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="text-button"
+                  style={{ fontSize: 11.5 }}
+                  disabled={releasesQ.isFetching}
+                  onClick={() => void releasesQ.refetch()}
+                >
+                  <Icon name="refresh" className={releasesQ.isFetching ? 'spinning' : ''} /> 刷新
+                </button>
+              </div>
+            </div>
+            {releasesQ.isLoading ? <p className="muted-note">正在读取发布与回退记录…</p> : null}
+            {releasesQ.error ? (
+              <p className="inline-error" role="alert">{errorMessage(releasesQ.error)}</p>
+            ) : null}
+            {releases.map((r) => {
+              const isRb = (r.actionKind || r.source) === 'rollback';
+              const srcText = RELEASE_SOURCE_LABEL[r.actionKind || r.source] ?? r.source;
+              const accText = RELEASE_ACCESS_LABEL[r.accessLevel] ?? r.accessLevel;
+              const st = r.backupStatus || r.backupDetail?.status || 'not_applicable';
+              return (
+                <article key={r.id} className="version-row compact" style={{ alignItems: 'flex-start' }}>
+                  <span className="timeline-dot">
+                    <Icon name={isRb ? 'history' : 'globe'} />
+                  </span>
+                  <div className="version-main" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div className="version-top" style={{ flexWrap: 'wrap', gap: 5 }}>
+                      <span className="version-number">{isRb ? `回退至 V${r.versionNumber}` : `V${r.versionNumber}`}</span>
+                      <span className={`tiny-badge ${isRb ? 'qa-warn' : 'online'}`}>{srcText}</span>
+                      <span className="tiny-badge">{accText}</span>
+                    </div>
+                    {r.note ? <div style={{ fontSize: 12, color: '#334155' }}>{r.note}</div> : null}
+                    <div className="version-author">
+                      <span>操作人：{r.actor || '创作者'}</span>
+                      <span>·</span>
+                      <span>{fmtDate(r.createdAt)} {fmtTime(r.createdAt)}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2 }}>
+                      <div>{renderBackupBadge(r)}</div>
+                      {(st === 'skipped_oversize' || st === 'failed') && (r.backupDetail?.reason || r.backupDetail?.nextAction) ? (
+                        <div style={{ fontSize: 11, color: st === 'failed' ? '#991b1b' : '#92400e', lineHeight: 1.45 }}>
+                          {r.backupDetail?.reason ? <span>原因：{r.backupDetail.reason}</span> : null}
+                          {r.backupDetail?.nextAction ? (
+                            <span>{r.backupDetail?.reason ? ' · ' : ''}建议：{r.backupDetail.nextAction}</span>
+                          ) : null}
+                        </div>
+                      ) : st === 'not_applicable' && r.backupDetail?.reason ? (
+                        <div style={{ fontSize: 11, color: '#64748b' }}>{r.backupDetail.reason}</div>
+                      ) : null}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+            {!releasesQ.isLoading && !releases.length ? (
+              <div className="empty-state">
+                <h3>暂无发布与回退记录</h3>
+                <p>应用正式发布、审批上线或切回旧版后，记录与自动备份状态会永久保留在此。</p>
+              </div>
+            ) : null}
+          </div>
         ) : (
           <div className="sheet-versions">
             {cpQ.isLoading ? <p className="muted-note">正在读取检查点…</p> : null}

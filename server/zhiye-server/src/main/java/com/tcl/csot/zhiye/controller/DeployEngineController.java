@@ -43,6 +43,10 @@ public class DeployEngineController {
     private final com.tcl.csot.zhiye.config.ZhiyeProperties props;
     private final AdminAuthService adminAuth;
     private final OpsLogService opsLogs;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.auth.AuthService authService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
 
     public DeployEngineController(MonolithServiceManager manager, DeployOpsService ops,
                                   DeployLogBroadcaster broadcaster, AppRepository apps,
@@ -73,18 +77,50 @@ public class DeployEngineController {
 
     // ---------- 预览 0 重建晋升 & 秒级回滚 ----------
 
+    @GetMapping("/api/apps/{appId}/service/releases")
+    public java.util.List<Map<String, Object>> listReleases(@PathVariable String appId) {
+        return manager.listReleases(ws(), appId);
+    }
+
     @PostMapping("/api/apps/{appId}/service/promote")
-    public Map<String, Object> promotePreview(@PathVariable String appId) throws Exception {
+    public Map<String, Object> promotePreview(@PathVariable String appId, HttpServletRequest req) throws Exception {
         if (props.publish().reviewRequired()) {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "PUBLISH_REVIEW_REQUIRED",
                     "预览晋升上线需先点击右上角「发布」提交《Vibe Coding 应用登记表》并经管理员审核通过");
         }
-        return manager.promotePreview(ws(), appId);
+        String workspaceId = ws();
+        String actor = authService == null ? null
+                : authService.currentUser(req).map(u -> u.loginName()).orElse(null);
+        Map<String, Object> res = manager.promotePreview(workspaceId, appId, actor);
+        if (platformLogs != null) {
+            platformLogs.info("lifecycle", "APP_PUBLISH", workspaceId, actor, appId, null,
+                    "预览槽位零重建晋升上线 " + res.getOrDefault("publishedVersionId", "") + " → " + res.getOrDefault("siteUrl", ""),
+                    null, Map.of(
+                            "source", "promote",
+                            "publishedVersionId", String.valueOf(res.getOrDefault("publishedVersionId", "")),
+                            "releaseSnapshotId", String.valueOf(res.getOrDefault("releaseSnapshotId", ""))
+                    ));
+        }
+        return res;
     }
 
     @PostMapping("/api/apps/{appId}/service/releases/{releaseId}/rollback")
-    public Map<String, Object> rollback(@PathVariable String appId, @PathVariable String releaseId) throws Exception {
-        return manager.rollbackToRelease(ws(), appId, releaseId);
+    public Map<String, Object> rollback(@PathVariable String appId, @PathVariable String releaseId, HttpServletRequest req) throws Exception {
+        String workspaceId = ws();
+        String actor = authService == null ? null
+                : authService.currentUser(req).map(u -> u.loginName()).orElse(null);
+        Map<String, Object> res = manager.rollbackToRelease(workspaceId, appId, releaseId, actor);
+        if (platformLogs != null) {
+            platformLogs.info("lifecycle", "APP_LIVE_ROLLBACK", workspaceId, actor, appId, null,
+                    "通过服务发布历史将线上从 V" + res.getOrDefault("previousPublishedVersionNumber", "")
+                            + " 秒级回滚至 V" + res.getOrDefault("publishedVersionNumber", ""),
+                    null, Map.of(
+                            "sourceReleaseId", releaseId,
+                            "publishedVersionId", String.valueOf(res.getOrDefault("publishedVersionId", "")),
+                            "releaseSnapshotId", String.valueOf(res.getOrDefault("releaseSnapshotId", ""))
+                    ));
+        }
+        return res;
     }
 
     // ---------- 结构化诊断 & AI 自愈 ----------

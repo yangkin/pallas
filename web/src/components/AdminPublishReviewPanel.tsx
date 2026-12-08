@@ -105,8 +105,14 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
   const approve = async () => {
     if (!selected || busy) return;
     const hasDrift = Boolean(selected.configDrift?.hasDrift);
+    const submittedUnavailable = Boolean(selected.configDrift?.submittedCloudUnavailable)
+      || selected.configDrift?.canApplySubmitted === false;
     if (hasDrift && !driftMode) {
       toast('审批期间配置发生了变化，请先在下方确认要按「提审时快照」还是「最新草稿配置」发布。', 'error');
+      return;
+    }
+    if (driftMode === 'submitted' && submittedUnavailable) {
+      toast('提审时的云数据库配置当前不可用，请刷新差异核对后重新选择发布方式。', 'error');
       return;
     }
     setBusy('approve');
@@ -126,7 +132,18 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
       setDriftMode('');
       await refresh();
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'REVIEW_CONFIG_DRIFT') {
+      if (err instanceof ApiError && err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE') {
+        toast(err.message, 'error');
+        setDriftMode('');
+        await reloadSingle(selected.id);
+        setDriftRefreshedHint(err.message);
+        void listQ.refetch();
+      } else if (err instanceof ApiError && err.code === 'PUBLISH_IN_PROGRESS') {
+        toast(err.message, 'error');
+        setDriftRefreshedHint(err.message);
+        await reloadSingle(selected.id);
+        void listQ.refetch();
+      } else if (err instanceof ApiError && err.code === 'REVIEW_CONFIG_DRIFT') {
         toast(err.message, 'error');
         setDriftMode('');
         await reloadSingle(selected.id);
@@ -365,7 +382,11 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                 <button
                   type="button"
                   className="primary-button"
-                  disabled={!!busy || (Boolean(selected.configDrift?.hasDrift) && !driftMode)}
+                  disabled={
+                    !!busy
+                    || (Boolean(selected.configDrift?.hasDrift) && !driftMode)
+                    || (driftMode === 'submitted' && (Boolean(selected.configDrift?.submittedCloudUnavailable) || selected.configDrift?.canApplySubmitted === false))
+                  }
                   onClick={() => void approve()}
                 >
                   {busy === 'approve'
@@ -469,16 +490,72 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                     注：作者草稿已推进至 <b>V{selected.configDrift.newerDraftVersion.number}</b>，本次审批仍发布申请单绑定的 <b>V{selected.versionNumber}</b> 代码版本。
                   </p>
                 ) : null}
+                {selected.configDrift.submittedCloudUnavailable ? (
+                  <div
+                    role="alert"
+                    style={{
+                      border: '1px solid #ef4444',
+                      background: '#fef2f2',
+                      color: '#991b1b',
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <b>提审时的云数据库配置已不可用（无法原样按提审快照发布）</b>
+                      <button
+                        type="button"
+                        className="subtle-button dash-compact-btn"
+                        disabled={!!busy}
+                        onClick={() => {
+                          setDriftMode('');
+                          void reloadSingle(selected.id);
+                        }}
+                      >
+                        <Icon name="refresh" /> 刷新差异
+                      </button>
+                    </div>
+                    <span>
+                      {selected.configDrift.cloudDriftReason ||
+                        '云数据库在提审后被关闭或必需物理表发生不兼容变更。'}
+                    </span>
+                    <span style={{ fontSize: 11.5 }}>
+                      云库状态：提审时 <b>{selected.configDrift.submittedCloudEnabled ? '已启用' : '未启用'}</b> → 当前{' '}
+                      <b>{selected.configDrift.currentCloudEnabled ? '已启用' : '未启用'}</b>
+                      {(selected.configDrift.missingTables?.length ?? 0) > 0
+                        ? ` · 缺失表：${selected.configDrift.missingTables!.join('、')}`
+                        : ''}
+                      {(selected.configDrift.incompatibleColumns?.length ?? 0) > 0
+                        ? ` · 冲突字段：${selected.configDrift.incompatibleColumns!.join('、')}`
+                        : ''}
+                    </span>
+                  </div>
+                ) : null}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px dashed #fcd34d' }}>
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: '#78350f' }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      cursor: selected.configDrift.submittedCloudUnavailable ? 'not-allowed' : 'pointer',
+                      color: selected.configDrift.submittedCloudUnavailable ? '#94a3b8' : '#78350f',
+                    }}
+                  >
                     <input
                       type="radio"
                       name="drift-apply-mode"
+                      disabled={Boolean(selected.configDrift.submittedCloudUnavailable) || selected.configDrift.canApplySubmitted === false}
                       checked={driftMode === 'submitted'}
                       onChange={() => setDriftMode('submitted')}
                     />
                     <span>
-                      <b>按提审时快照发布</b>（严格以提审时的访问范围与权限生效，忽略提审后的草稿改动）
+                      <b>按提审时快照发布</b>
+                      {selected.configDrift.submittedCloudUnavailable
+                        ? '（当前不可用：提审云库已关闭或物理表缺失，请先恢复或改选最新配置）'
+                        : '（严格以提审时的访问范围与权限生效，忽略提审后的草稿改动）'}
                     </span>
                   </label>
                   <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: '#78350f' }}>
@@ -520,9 +597,26 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                   color: '#991b1b',
                   fontSize: 12,
                   fontWeight: 500,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
                 }}
               >
-                {driftRefreshedHint}
+                <span>{driftRefreshedHint}</span>
+                <button
+                  type="button"
+                  className="subtle-button dash-compact-btn"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setDriftMode('');
+                    setDriftRefreshedHint('');
+                    void reloadSingle(selected.id);
+                    void listQ.refetch();
+                  }}
+                >
+                  <Icon name="refresh" /> 刷新
+                </button>
               </div>
             ) : null}
 

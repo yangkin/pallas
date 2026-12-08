@@ -450,15 +450,17 @@ export class Agent {
     if (!this.session) throw new RunnerError('BAD_STATE', '请先执行 init')
     if (typeof cmd.text !== 'string' || !cmd.text.trim()) throw new RunnerError('BAD_REQUEST', '缺少追加内容 text')
     if (!this.running) throw new RunnerError('BAD_STATE', '当前没有正在运行的 prompt')
+    const steerId = typeof cmd.steerId === 'string' && cmd.steerId.trim() ? cmd.steerId.trim() : undefined
     const status = await this.session.steer(cmd.text)
-    log(`steer → ${status}`)
+    log(`steer${steerId ? `(${steerId})` : ''} → ${status}`)
     emitEvent({
       type: 'steer_applied',
+      ...(steerId ? { steerId } : {}),
       text: cmd.text,
       status: status || 'applied',
       deliveryStatus: 'applied_current_turn',
     })
-    return { status }
+    return { status, ...(steerId ? { steerId } : {}) }
   }
 
   /** 平台转来的用户选择（确认卡）：{ confirmId, accept, note? }（id 字段是命令自己的编号） */

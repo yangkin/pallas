@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Markdown, splitNext } from '../lib/markdown';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { errorMessage } from '../api/client';
+import { ASK_INTERRUPTED, ApiError, errorMessage } from '../api/client';
 import { api, type ConversationMessage } from '../api/conversation';
 import { useActiveTask, useMeta } from '../api/queries';
 import type { AppType, Asset, Mode } from '../api/types';
@@ -25,11 +25,128 @@ import { QuestionCard } from '../components/QuestionCard';
 import { splitQuestions } from '../lib/questionCard';
 import { loadDraft, saveDraft } from '../lib/drafts';
 import {
+  canEmitBuildDirective,
+  hasExplicitBuildAuthorization,
+  isAdvisoryQuestion,
+  isDeferredBuildRequest,
   nextBuildWaitState,
   shouldBlockAutoBuild,
   shouldForceStartBuild,
+  stripAllBuildMarkers,
   type ConversationBuildWaitState,
 } from '../lib/workbenchHelpers';
+
+type ConversationAskDoneMeta = {
+  buildAuthorized?: boolean;
+  buildWaitState?: ConversationBuildWaitState;
+  buildBlockedReason?: string;
+};
+
+/** 独立流式读取 /api/conversations/:id/ask，完整透传 done 事件中的 buildAuthorized 与 buildWaitState */
+async function streamConversationAsk(
+  id: string,
+  input: {
+    content: string;
+    skillAppIds?: string[];
+    assetIds?: string[];
+    type?: AppType;
+    model?: string;
+    billingType?: 'FREE' | 'PAID';
+  },
+  onDelta: (text: string) => void,
+  signal?: AbortSignal,
+  onThinking?: (text: string) => void,
+  opts?: { onStatus?: (label: string) => void; onResetDelta?: () => void },
+): Promise<ConversationAskDoneMeta> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/conversations/${encodeURIComponent(id)}/ask`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(input),
+      signal,
+      credentials: 'include',
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    throw new ApiError('网络连接中断，请检查网络后重试。', 'NETWORK', 0);
+  }
+  if (!res.ok || !res.body) {
+    let code = 'ASK_FAILED';
+    let message = '暂时没能回答，请稍后再试。';
+    try {
+      const errData = await res.json();
+      if (typeof errData?.message === 'string') message = errData.message;
+      if (typeof errData?.code === 'string') code = errData.code;
+    } catch {
+      // 非 JSON 错误体使用默认说明
+    }
+    throw new ApiError(message, code, res.status);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let event = '';
+  let finished = false;
+  let doneMeta: ConversationAskDoneMeta = {};
+  const consumeLine = (line: string) => {
+    if (!line) {
+      event = '';
+      return;
+    }
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trim();
+      return;
+    }
+    if (!line.startsWith('data:')) return;
+    const raw = line.slice(5).trim();
+    if (!raw) return;
+    let payload: {
+      text?: string;
+      label?: string;
+      message?: string;
+      code?: string;
+      buildAuthorized?: boolean;
+      buildWaitState?: ConversationBuildWaitState;
+      buildBlockedReason?: string;
+    };
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (event === 'delta' && payload.text) onDelta(payload.text);
+    if (event === 'thinking' && payload.text) onThinking?.(payload.text);
+    if (event === 'status' && payload.label) opts?.onStatus?.(payload.label);
+    if (event === 'reset_delta') opts?.onResetDelta?.();
+    if (event === 'done') {
+      finished = true;
+      doneMeta = {
+        ...(typeof payload.buildAuthorized === 'boolean' ? { buildAuthorized: payload.buildAuthorized } : {}),
+        ...(typeof payload.buildWaitState === 'string' ? { buildWaitState: payload.buildWaitState } : {}),
+        ...(typeof payload.buildBlockedReason === 'string' ? { buildBlockedReason: payload.buildBlockedReason } : {}),
+      };
+    }
+    if (event === 'error') throw new ApiError(payload.message ?? '回答中断，请稍后重试。', payload.code ?? 'ASK_FAILED', 502);
+  };
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let index: number;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index).replace(/\r$/, '');
+      buffer = buffer.slice(index + 1);
+      consumeLine(line);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer) consumeLine(buffer.replace(/\r$/, ''));
+  if (!finished) throw new ApiError(ASK_INTERRUPTED, 'ASK_INTERRUPTED', 0);
+  return doneMeta;
+}
 
 type ConversationWaitMeta = {
   buildWaitState?: ConversationBuildWaitState;
@@ -65,16 +182,16 @@ interface ChatMessage extends ConversationMessage {
 /** 剥离完整 [[build:...]] 以及流式开头尚未闭合的 [[build... 前缀，确保界面绝不闪出原始控制标记 */
 const stripBuildMarker = (text: string) =>
   text
-    .replace(/^(\s*\[\[build(?::[^\]]*)?\]\]\s*)+/, '')
-    .replace(/^\s*\[(?:\[(?:b(?:u(?:i(?:l(?:d(?::[^\]\r\n]*)?)?)?)?)?)?)?\]?$/, '');
-const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/.test(text);
-/** 用户明确表示暂缓构建/仍在分步给料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」）：绝不误触发创建 */
+    .replace(/^(\s*\[\[build(?::[^\]]*)?\]\]\s*)+/i, '')
+    .replace(/^\s*\[(?:\[(?:b(?:u(?:i(?:l(?:d(?::[^\]\r\n]*)?)?)?)?)?)?)?\]?$/i, '');
+const hasBuildMarker = (text: string) => /\[\[build(?::[^\]]*)?\]\]/i.test(text);
+/** 用户明确表示暂缓构建/仍在分步给料（如「这只是需求文档，我后面给你html页面，你到时基于那个页面再开始」「先别开始做，我会分两次给你材料」）：绝不误触发创建 */
 export const DEFER_BUILD_REQUEST =
-  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
-export const START_REQUEST = /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!怎么)(?<!如何)(?<!从何)(开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\n。！!]{0,12}开始)/;
+  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!别)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+export const START_REQUEST = /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|现在开始|开始吧|动手做|动手写|动手吧|直接做|直接生成|立刻生成|立即执行|生成吧|写吧|按你的|按默认|就按这个|材料齐了[^\n。！!]{0,12}开始)(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 const STARTED_CLAIM = /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
 
-/** 模型偶尔会漏掉 [[build]] 却声称已经开工；只在这种自相矛盾时由前端兜底触发创建。 */
+/** 模型偶尔会漏掉 [[build]] 却声称已经开工；仅在严格通过独立构建授权门禁时才允许展示兜底入口。 */
 function missedStart(messages: ChatMessage[], index: number, waitState: ConversationBuildWaitState = 'idle'): boolean {
   if (waitState === 'waiting_materials' || waitState === 'building') return false;
   const answer = messages[index];
@@ -83,7 +200,12 @@ function missedStart(messages: ChatMessage[], index: number, waitState: Conversa
   for (let i = index - 1; i >= 0; i--) {
     if (messages[i].role === 'user') {
       const userText = parseEcosystemContext(messages[i].content).text || messages[i].content;
-      return !DEFER_BUILD_REQUEST.test(userText) && shouldForceStartBuild(userText);
+      return (
+        !isDeferredBuildRequest(userText) &&
+        !isAdvisoryQuestion(userText) &&
+        shouldForceStartBuild(userText) &&
+        hasExplicitBuildAuthorization(userText, false)
+      );
     }
   }
   return false;
@@ -291,11 +413,25 @@ export function ChatPage() {
   // 拆分 messages/meta 与 sources 的水合依赖：避免中途增删 AGW 数据源或窗口失焦重拉覆盖掉本地正在流式输出的最新消息
   useEffect(() => {
     if (!data?.messages || action.current === 'ask') return;
-    setMessages(data.messages.filter((m) => m.role !== 'system').map((m) => ({
-      ...m,
-      builtApp: m.role === 'assistant' && /\[\[build(?::[^\]]*)?\]\]/.test(m.content),
-      content: m.role === 'assistant' ? stripBuildMarker(m.content) : m.content,
-    })));
+    const wm = data as typeof data & ConversationWaitMeta;
+    const visible = data.messages.filter((m) => m.role !== 'system');
+    setMessages(visible.map((m, idx) => {
+      let prevUserText = '';
+      for (let j = idx - 1; j >= 0; j--) {
+        if (visible[j].role === 'user') {
+          prevUserText = parseEcosystemContext(visible[j].content).text || visible[j].content;
+          break;
+        }
+      }
+      const allowedMarker =
+        wm.buildWaitState !== 'waiting_materials' &&
+        (!prevUserText || canEmitBuildDirective(prevUserText, false));
+      return {
+        ...m,
+        builtApp: m.role === 'assistant' && allowedMarker && hasBuildMarker(m.content),
+        content: m.role === 'assistant' ? stripAllBuildMarkers(m.content) : m.content,
+      };
+    }));
   }, [data?.messages, id]);
 
   useEffect(() => {
@@ -494,7 +630,7 @@ export function ChatPage() {
     const expectedWait = nextBuildWaitState(prevWait, userPlain);
     setWaitState(expectedWait);
     waitStateRef.current = expectedWait;
-    if (expectedWait === 'waiting_materials' && DEFER_BUILD_REQUEST.test(userPlain)) {
+    if (expectedWait === 'waiting_materials' && isDeferredBuildRequest(userPlain)) {
       setWaitReason(userPlain.replace(/\s+/g, ' ').slice(0, 120));
     } else if (expectedWait !== 'waiting_materials') {
       setWaitReason(undefined);
@@ -503,7 +639,7 @@ export function ChatPage() {
     let thinking = '';
     let thinkSeconds: number | undefined;
     try {
-      await api.askConversation(
+      const doneMeta = await streamConversationAsk(
         id,
         { content, type, model, ...(billingOf(models, model) ? { billingType: billingOf(models, model)! } : {}),
           ...(selectedSkills.length ? { skillAppIds: selectedSkills.map((s) => s.id) } : {}),
@@ -512,10 +648,11 @@ export function ChatPage() {
           if (!answer && thinking && thinkSeconds === undefined) thinkSeconds = Math.max(1, Math.round((Date.now() - stamp) / 1000));
           answer += text;
           const detectedBuild = !blockAutoBuild && hasBuildMarker(answer);
+          const displayAnswer = blockAutoBuild ? stripAllBuildMarkers(answer) : stripBuildMarker(answer);
           setMessages((list) =>
             list.map((m) =>
               m.id === assistantId
-                ? { ...m, content: stripBuildMarker(answer), thinkSeconds, ...(detectedBuild ? { builtApp: true } : {}) }
+                ? { ...m, content: displayAnswer, thinkSeconds, ...(detectedBuild ? { builtApp: true } : {}) }
                 : m,
             ),
           );
@@ -534,13 +671,30 @@ export function ChatPage() {
           },
         },
       );
-      // 优先认模型的 [[build]]；若用户已明确要求现在开始且模型声称在写却没给标记，也直接创建；
-      // 但若本轮暂缓或会话处于持久化 waiting_materials 状态且本轮未明确开工，绝不擅自进入建应用流程。
+      if (doneMeta.buildWaitState && !buildTriggeredRef.current && waitStateRef.current !== 'building') {
+        setWaitState(doneMeta.buildWaitState);
+        waitStateRef.current = doneMeta.buildWaitState;
+      }
+      // 双重独立授权门禁：必须同时通过服务端 buildAuthorized !== false 与客户端独立构建授权门禁；
+      // 即使 mock/异常模型在咨询问答或 waiting_materials 期间吐出 [[build:react]]，也严格剥离标记且绝不发起建应用请求。
+      const effectiveBlock =
+        shouldBlockAutoBuild({
+          text: userPlain,
+          buildWaitState: prevWait,
+          serverBuildAuthorized: doneMeta.buildAuthorized,
+        }) ||
+        doneMeta.buildWaitState === 'waiting_materials' ||
+        isAdvisoryQuestion(userPlain) ||
+        (prevWait === 'waiting_materials' && !hasExplicitBuildAuthorization(userPlain, true));
       const wantsBuild =
-        !blockAutoBuild &&
+        !effectiveBlock &&
         !data?.appId &&
-        (hasBuildMarker(answer) || (shouldForceStartBuild(userPlain) && STARTED_CLAIM.test(answer)));
-      setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: stripBuildMarker(answer), pending: false, builtApp: wantsBuild } : m)));
+        (hasBuildMarker(answer) ||
+          (shouldForceStartBuild(userPlain) &&
+            hasExplicitBuildAuthorization(userPlain, prevWait === 'waiting_materials') &&
+            STARTED_CLAIM.test(answer)));
+      const finalDisplay = effectiveBlock ? stripAllBuildMarkers(answer) : stripBuildMarker(answer);
+      setMessages((list) => list.map((m) => (m.id === assistantId ? { ...m, content: finalDisplay, pending: false, builtApp: wantsBuild } : m)));
       // 同步服务端持久化的 buildWaitState，保证刷新或跨轮状态一致（已准备启动构建时不覆盖 building 状态）
       if (!wantsBuild) {
         void api.conversation(id).then((fresh) => {
@@ -816,7 +970,7 @@ export function ChatPage() {
                       </span>
                       <Icon name="arrow" />
                     </Link>
-                  ) : !message.pending && waitState !== 'waiting_materials' && (message.builtApp || missedStart(messages, index, waitState) || stripBuildMarker(message.content) !== message.content) && !data?.appId ? (
+                  ) : !message.pending && waitState !== 'waiting_materials' && (message.builtApp || missedStart(messages, index, waitState)) && !data?.appId ? (
                     <button
                       type="button"
                       className="conv-app-card"

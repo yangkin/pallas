@@ -1,8 +1,23 @@
 # 最近一次测试结果
 
-日期：2026-11-24（Windows 本地，PostgreSQL 5433；公司测试环境真实联调）。
+日期：2026-12-08（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V79`；并含真实 `deepseek-flash` 接口与桌面 Web 实测）。
 
-## 全仓门禁
+## 2026-12-08 最终收口轮验证结果（V75–V79，项 一～九）
+
+| 项目 | 命令 / 范围 | 结果 |
+| --- | --- | --- |
+| 前端单测 | `cd web && npm test`（含 `appStatus`、`assistantAccuracy`、`groupDAutonomy`、`deferBuildGuard`、`appAssistant` 等） | **97 / 97 通过**（0 失败，176ms） |
+| 前端类型检查与构建 | `cd web && npm run build`（`tsc -b && vite build && vite build -c vite.assistant.config.ts`） | **通过**（0 报错；产出 `web/dist/index.html` 与 `web/dist/cloud/assistant.js` `176K`） |
+| Runner 单测 | `cd runner && npm test` | **196 / 196 通过**（0 失败，35.1s） |
+| 服务端 6 组新增套件 | `Phase1SafeUpgradeTest` (6) + `GroupAHardeningTest` (3) + `GroupBRbacAndHandoverTest` (2) + `GroupCAssistantAccuracyTest` (8) + `GroupDAutonomyTest` (7) + `FinalClosureReleaseAndDataTest` (7) | **33 / 33 通过**（0 失败） |
+| 服务端全量回归 | `cd server && mvn -o -B package -pl zhiye-server` | 首轮 **493 / 494 通过**（0 Failures，1 Skipped；唯一 1 Error 为复用测试 schema 触发 `FinalClosureReleaseAndDataTest` 单空间 5 服务配额上限），补齐测试残留清理后重跑 `FinalClosureReleaseAndDataTest` **7 / 7 通过**，打包产出 `zhiye-server.jar`（`61M`） |
+| 真实 DeepSeek & 桌面端实测 | `api:8080` + `site:8083`（`deepseek-flash`） | - **项 四**：`先别开始做，我会分两次给你材料` → `开始做之前，能把字段列出来让我确认吗？` 保持 `waiting_materials` / `buildAuthorized=false` / `POST /api/apps=0` / `POST /build=0` → `材料齐了，开始做` 切换 `ready_to_build`<br>- **项 三/八**：`昨天日报有哪些待处理巡检`、`解释日报里这一列：status 字段` 走 `DIRECT_LOOKUP`（无 `:::report`），逐来源返回 `authIdentity`（`visitor` / `repo_snapshot`）与 `done.verifiedMetrics`<br>- **项 五**：工作台「交接体检」执行写入探针并原子回滚，明确区分 `已执行实时读写探针（已回滚）` 与 `仅配置检查`；「发布与回退记录 (3)」刷新后仍持久化保留<br>- **项 九**：三角色报修台账（`app_256cz07eiy6pm1wv`）在桌面工作台发 `只把筛选栏移到顶部，保留字段、权限和查询逻辑`，真实 runner 17s 完成 `V3`（仅改 `index.html` `+9 / -7` 行，`cloud/schema.sql` 与 `cloud/policies.json` 零改动），筛选栏由 `250×369.5` 左侧栏移至 `1232×89` 顶部栏（表格上方 `65.5px`），`CompletionCard` 6/6 验证明细与 `版本回退` 正常；修正测试种子 `order: 'id.desc' → '-id'` 为 `V4` 后 3 行渲染、`待接单` → 1 行、`重置` → 3 行全部 0 报错 |
+
+> 本轮同时捕获并修复一处真实并发死锁：`VersionService.publishInternal` 原在 `REQUIRES_NEW` 自动备份前调用 `apps.lock(appId)`（`FOR UPDATE`），与子连接插入 `app_cloud_data_snapshot` 校验 `app_id` 外键（`FOR KEY SHARE`）形成单线程自死锁；调整顺序至自动备份之后已彻底消除。
+
+---
+
+## 历史记录：2026-11-24 全仓门禁（Windows 本地，PostgreSQL 5433；公司测试环境真实联调）
 
 执行：`ZHIYE_MODEL=kimi KIMI_API_KEY=test-key INCLUDE_INTRANET=1 bash scripts/ci.sh`，使用重新创建的干净 `zhiye_test`，业务库 `zhiye` 未用于服务端测试。
 

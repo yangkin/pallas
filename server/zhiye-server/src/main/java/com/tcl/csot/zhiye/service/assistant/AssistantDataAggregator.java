@@ -255,15 +255,25 @@ public class AssistantDataAggregator {
             groupCountSum += bucket.size();
         }
 
+        int returnedRows = ds.rows().size();
+        int sourceTotalRows = Math.max(ds.rawCount(), returnedRows);
+        boolean truncated = ds.truncated() || returnedRows < sourceTotalRows;
+        int returnedGroupCount = finalRows.size();
+        boolean groupTruncated = sliced;
+        boolean partial = truncated || groupTruncated;
+
         ObjectNode res = Json.obj();
         res.put("datasetId", ds.id());
         res.put("sourceLabel", ds.label());
-        res.put("totalRows", ds.rows().size());
-        res.put("sourceTotal", ds.rawCount());
+        res.put("totalRows", returnedRows);
+        res.put("sourceTotal", sourceTotalRows);
+        res.put("sourceTotalRows", sourceTotalRows);
+        res.put("returnedRows", returnedRows);
         res.put("matchedRows", filtered.size());
         res.put("matchedRowCount", filtered.size());
         res.put("grandTotal", filtered.size());
         res.put("groupCount", outRows.size());
+        res.put("returnedGroupCount", returnedGroupCount);
         if (!groupBy.isEmpty()) {
             res.put("groupCountSum", groupCountSum);
             res.put("groupSumMatchesTotal", groupCountSum == filtered.size());
@@ -274,6 +284,7 @@ public class AssistantDataAggregator {
         ObjectNode metricTotals = Json.obj();
         List<String> nonBlankWarnings = new ArrayList<>();
         for (MetricSpec m : metrics) {
+            // 直接基于全部命中行 filtered 计算真实全局聚合值，严禁对分组 avg/min/max 求和
             BigDecimal totalVal = computeMetricDecimal(filtered, m);
             putCleanNumber(metricTotals, m.alias(), totalVal);
             if ("count".equals(m.op())) {
@@ -282,6 +293,7 @@ public class AssistantDataAggregator {
                 ObjectNode mm = metricModes.putObject(m.alias());
                 mm.put("op", "count");
                 mm.put("countMode", modeStr);
+                mm.put("globalMode", modeStr);
                 if (m.field() != null) {
                     hasNonBlankCount = true;
                     mm.put("field", m.field());
@@ -297,6 +309,16 @@ public class AssistantDataAggregator {
                 ObjectNode mm = metricModes.putObject(m.alias());
                 mm.put("op", m.op());
                 if (m.field() != null) mm.put("field", m.field());
+                if ("avg".equals(m.op())) {
+                    mm.put("globalMode", "row_weighted_avg");
+                    mm.put("weighted", true);
+                    mm.put("nonNullCount", countNonNullNumeric(filtered, m.field()));
+                } else if ("min".equals(m.op()) || "max".equals(m.op()) || "sum".equals(m.op())) {
+                    mm.put("globalMode", "global_" + m.op());
+                    mm.put("nonNullCount", countNonNullNumeric(filtered, m.field()));
+                } else if ("distinct_count".equals(m.op())) {
+                    mm.put("globalMode", "global_distinct_count");
+                }
             }
         }
         if (hasCountMetric) {
@@ -307,8 +329,16 @@ public class AssistantDataAggregator {
         if (!nonBlankWarnings.isEmpty()) {
             res.put("countWarning", String.join("；", nonBlankWarnings));
         }
-        res.put("truncatedSource", ds.truncated());
-        res.put("truncatedGroups", sliced);
+        res.put("truncatedSource", truncated);
+        res.put("truncatedGroups", groupTruncated);
+        res.put("truncated", truncated);
+        res.put("groupTruncated", groupTruncated);
+        res.put("partial", partial);
+        String coverageNote = buildCoverageNote(truncated, returnedRows, sourceTotalRows,
+                groupTruncated, returnedGroupCount, outRows.size(), filtered.size());
+        if (coverageNote != null) {
+            res.put("coverageNote", coverageNote);
+        }
         res.set("rows", Json.M.valueToTree(finalRows));
         return res;
     }
@@ -415,9 +445,19 @@ public class AssistantDataAggregator {
         res.put("basePeriod", normBase);
         res.put("targetPeriod", normTarget);
         res.put("primaryMetric", resolvedPrimary);
-        res.put("totalRows", ds.rows().size());
-        res.put("sourceTotal", ds.rawCount());
-        res.put("truncatedSource", ds.truncated());
+        int cmpReturnedRows = ds.rows().size();
+        int cmpSourceTotalRows = Math.max(ds.rawCount(), cmpReturnedRows);
+        boolean cmpTruncated = ds.truncated() || cmpReturnedRows < cmpSourceTotalRows;
+        res.put("totalRows", cmpReturnedRows);
+        res.put("sourceTotal", cmpSourceTotalRows);
+        res.put("sourceTotalRows", cmpSourceTotalRows);
+        res.put("returnedRows", cmpReturnedRows);
+        res.put("truncatedSource", cmpTruncated);
+        res.put("truncated", cmpTruncated);
+        res.put("partial", cmpTruncated);
+        if (cmpTruncated) {
+            res.put("coverageNote", "仅获取 " + cmpReturnedRows + " / 共 " + cmpSourceTotalRows + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论");
+        }
         res.set("overall", overallNode);
 
         // 维度归因拆解（当指定 groupBy 时）
@@ -490,7 +530,15 @@ public class AssistantDataAggregator {
                 breakdownArr.add(entries.get(i).node());
             }
             res.put("breakdownTotalGroups", entries.size());
+            res.put("returnedGroupCount", take);
             res.put("truncatedBreakdown", sliced);
+            res.put("groupTruncated", sliced);
+            if (sliced) {
+                res.put("partial", true);
+                String note = buildCoverageNote(cmpTruncated, cmpReturnedRows, cmpSourceTotalRows,
+                        true, take, entries.size(), filtered.size());
+                if (note != null) res.put("coverageNote", note);
+            }
 
             if (sliced) {
                 List<Map<String, Object>> otherBase = new ArrayList<>();
@@ -582,13 +630,22 @@ public class AssistantDataAggregator {
     }
 
     private ObjectNode describe(Dataset ds) {
+        int returnedRows = ds.rows().size();
+        int sourceTotalRows = Math.max(ds.rawCount(), returnedRows);
+        boolean truncated = ds.truncated() || returnedRows < sourceTotalRows;
         ObjectNode o = Json.obj();
         o.put("datasetId", ds.id());
         o.put("label", ds.label());
-        o.put("rowCount", ds.rows().size());
-        o.put("rawCount", ds.rawCount());
-        o.put("sourceTotal", ds.rawCount());
-        o.put("truncated", ds.truncated());
+        o.put("rowCount", returnedRows);
+        o.put("returnedRows", returnedRows);
+        o.put("rawCount", sourceTotalRows);
+        o.put("sourceTotal", sourceTotalRows);
+        o.put("sourceTotalRows", sourceTotalRows);
+        o.put("truncated", truncated);
+        o.put("partial", truncated);
+        if (truncated) {
+            o.put("coverageNote", "仅获取 " + returnedRows + " / 共 " + sourceTotalRows + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论");
+        }
         Map<String, String> colTypes = new LinkedHashMap<>();
         Map<String, Object> samples = new LinkedHashMap<>();
         int scan = Math.min(ds.rows().size(), 100);
@@ -958,7 +1015,7 @@ public class AssistantDataAggregator {
                     BigDecimal d = toDecimal(r.get(m.field()));
                     if (d != null) { sum = sum.add(d); n++; }
                 }
-                yield n == 0 ? BigDecimal.ZERO : sum.divide(BigDecimal.valueOf(n), 4, RoundingMode.HALF_UP);
+                yield n == 0 ? null : sum.divide(BigDecimal.valueOf(n), 4, RoundingMode.HALF_UP);
             }
             case "min" -> {
                 BigDecimal min = null;
@@ -978,6 +1035,31 @@ public class AssistantDataAggregator {
             }
             default -> BigDecimal.valueOf(bucket.size());
         };
+    }
+
+    private static int countNonNullNumeric(List<Map<String, Object>> bucket, String field) {
+        if (bucket == null || field == null || field.isBlank()) return 0;
+        int n = 0;
+        for (var r : bucket) {
+            if (r != null && toDecimal(r.get(field)) != null) n++;
+        }
+        return n;
+    }
+
+    static String buildCoverageNote(boolean truncated, int returnedRows, int sourceTotalRows,
+                                    boolean groupTruncated, int returnedGroupCount, int groupCount, int matchedRows) {
+        if (truncated && groupTruncated) {
+            return "仅获取 " + returnedRows + " / 共 " + sourceTotalRows + " 行，且分组仅返回前 "
+                    + returnedGroupCount + " / 共 " + groupCount + " 组，以下统计仅覆盖已返回的部分数据，不可当成全量结论";
+        }
+        if (truncated) {
+            return "仅获取 " + returnedRows + " / 共 " + sourceTotalRows + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论";
+        }
+        if (groupTruncated) {
+            return "分组仅返回前 " + returnedGroupCount + " / 共 " + groupCount + " 组（全局指标已基于全部 "
+                    + matchedRows + " 条命中行计算）";
+        }
+        return null;
     }
 
     private static Object cleanNumber(BigDecimal d) {

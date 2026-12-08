@@ -8,33 +8,52 @@ import java.util.concurrent.ConcurrentHashMap;
 /** 进程内信号：唤醒工作进程、通知正在执行的任务停止、转交确认和补充。跨实例的经 task_signal 表由 TaskWorker 心跳转交。 */
 @Component
 public class TaskSignals {
+    public static final String STEER_RECEIVED = "received";
     public static final String STEER_APPLIED_CURRENT_TURN = "applied_current_turn";
     public static final String STEER_PENDING = "pending_steer";
     public static final String STEER_QUEUED_NEXT_ROUND = "queued_next_round";
+    public static final String STEER_RECEIVED_DETAIL = "已收到，等待执行端采用";
 
     public static String steerDeliveryLabel(String deliveryStatus) {
-        if (deliveryStatus == null) return "等待本轮处理";
+        if (deliveryStatus == null) return "已收到";
         return switch (deliveryStatus) {
+            case STEER_RECEIVED -> "已收到";
             case STEER_APPLIED_CURRENT_TURN -> "已用于本轮";
             case STEER_QUEUED_NEXT_ROUND -> "已安排到下一轮";
-            default -> "等待本轮处理";
+            case STEER_PENDING -> "等待本轮处理";
+            default -> "已收到";
         };
+    }
+
+    /** 运行中补充要求处理函数：接收文本与唯一 steerId，返回是否已提交给执行通道（尚未代表 runner 已采用） */
+    @FunctionalInterface
+    public interface SteerHandler {
+        boolean steer(String text, String steerId);
     }
 
     private final Map<String, Runnable> cancelHandlers = new ConcurrentHashMap<>();
     private final Object wake = new Object();
-    private final Map<String, java.util.function.Function<String, Boolean>> steerHandlers = new ConcurrentHashMap<>();
+    private final Map<String, SteerHandler> steerHandlers = new ConcurrentHashMap<>();
     private final Map<String, java.nio.file.Path> workspaces = new ConcurrentHashMap<>();
 
     public record DraftPreview(String token, String projectKind, java.nio.file.Path workspace) {}
     private final Map<String, DraftPreview> draftPreviews = new ConcurrentHashMap<>();
 
-    public void onSteer(String taskId, java.util.function.Function<String, Boolean> handler) { steerHandlers.put(taskId, handler); }
+    public void onSteer(String taskId, java.util.function.Function<String, Boolean> handler) {
+        steerHandlers.put(taskId, (text, steerId) -> Boolean.TRUE.equals(handler.apply(text)));
+    }
+
+    public void onSteer(String taskId, SteerHandler handler) { steerHandlers.put(taskId, handler); }
 
     /** 交给正在执行该任务的 agent；不在 agent 阶段时返回 false */
     public boolean steer(String taskId, String text) {
+        return steer(taskId, text, null);
+    }
+
+    /** 交给正在执行该任务的 agent（附带唯一 steerId 以便 runner 真实采纳后回报 steer_applied） */
+    public boolean steer(String taskId, String text, String steerId) {
         var h = steerHandlers.get(taskId);
-        return h != null && Boolean.TRUE.equals(h.apply(text));
+        return h != null && h.steer(text, steerId);
     }
 
     /** 确认卡的处理：confirmId、是否接受、用户随确认输入的话（「继续」时可以顺便补充要求，可为空） */

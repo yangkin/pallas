@@ -16,8 +16,11 @@ import {
   MAX_STEER_CHARS,
   REGEN_TASK_RE,
   RESUME_TASK_RE,
+  applySteerStreamEvent,
   buildAskHistory,
   buildRetryTaskOptions,
+  classifyPendingConfirmReply,
+  formatConfirmContextExplanation,
   formatModelBadge,
   formatSteerDeliveryToast,
   formatStoppedTaskExplanation,
@@ -25,13 +28,18 @@ import {
   isProgressQuery,
   isReadOnlyStoppedQuestion,
   isStopReasonQuery,
+  recordSteerDelivery,
+  resolveSteerDelivery,
   shortModelLabel,
+  shouldAuthorizePlanExecution,
   steerDeliveryLabel,
   summarizeCompletionChanges,
   summarizeVerifyChecks,
   validateRunningSendLength,
   type ModelBadgeInfo,
+  type SteerDeliveryEntry,
   type SteerDeliveryStatus,
+  type SteerStreamPayload,
 } from '../lib/workbenchHelpers';
 import { AddMenuButton } from '../components/AddMenu';
 import { AssetChips, type ChatAsset } from '../components/AssetChips';
@@ -86,29 +94,26 @@ interface Props {
   onClearElementSelection?: () => void;
 }
 
-/** 计划待确认阶段：用户直接说「开始做 / 可以了 / 立即执行」时直接启动生成，无需点按钮 */
-const PLAN_START_RE =
-  /^(?:(?:好的?|可以了?|没问题|没意见|同意|确认|通过|满意|就这样|就按这个|按这个来?)[，,、\s]*)?(?:开始|开始做|开始生成|立即执行|执行|生成|动手|开工|开干)(?:吧|啦|了)?[。！!～~]*$|^(?:可以了|没问题|就这样吧?|按这个来吧?|按这个做吧?|没意见)[。！!～~]*$/;
-
 /** 待确认卡片（云服务 / 文件存储 / 新开应用）的对话式肯定与否定回复 */
 const CONFIRM_YES_RE = /^(?:确认|确定|好|好的|可以|行|同意|启用|开启|开通|确认启用|确认开通|同意启用|同意开通|是的|要|新开|新开一个|开新的|继续)(?:吧|啦|了)?[。！!～~]*$/;
 const CONFIRM_NO_RE = /^(?:取消|不用|不要|算了|拒绝|不启用|不开|不开通|暂不启用|暂不开通|先不启用|先不开通|不了|就在这里|就在当前|就在当前应用|就在当前改|当前应用|不新开)(?:吧|啦|了)?[。！!～~]*$/;
-const CONTINUE_DECLINE_RE = /^(?:先到这里|先停|停吧|停止|暂停|不用继续|不要继续|暂不继续|不了|算了)(?:吧|了)?[。！!～~]*$/;
 
 interface LocalReadOnlyNote {
   id: string;
-  kind: 'progress' | 'stop_reason';
+  kind: 'progress' | 'stop_reason' | 'confirm_qa';
   question: string;
   answer: string;
   createdAt: string;
 }
 
 type SteerTaskResponse = {
+  steerId?: string;
   message?: Message;
   queued?: QueuedMessage;
   task: Task;
   deliveryStatus?: SteerDeliveryStatus;
   deliveryLabel?: string;
+  deliveryDetail?: string;
 };
 
 /** 启用云服务后自动发给 AI 的那句话 */
@@ -198,7 +203,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [runningSendMode, setRunningSendMode] = useState<'steer' | 'queue'>('steer');
   /** 只读进度查询 / 停止原因说明气泡（不触发 steer、入队或 resume） */
   const [localNotes, setLocalNotes] = useState<LocalReadOnlyNote[]>([]);
-  /** 每条 steer 消息的真实投递状态（applied_current_turn / pending_steer / queued_next_round） */
+  /** 每条 steer 消息的两阶段真实投递状态（received → applied_current_turn / queued_next_round） */
+  const [steerEntries, setSteerEntries] = useState<SteerDeliveryEntry[]>([]);
   const [steerDeliveriesByMsgId, setSteerDeliveriesByMsgId] = useState<Record<string, SteerDeliveryInfo>>({});
   const [steerDeliveriesByText, setSteerDeliveriesByText] = useState<Record<string, SteerDeliveryInfo>>({});
   /** 存在已暂停/可继续的检查点任务时，发送全新指令前的二次确认 */
@@ -237,10 +243,76 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     setSuppressPlanAuto(false);
     setDiscardWarn(null);
     setLocalNotes([]);
+    setSteerEntries([]);
     setSteerDeliveriesByMsgId({});
     setSteerDeliveriesByText({});
     setError('');
   }, [app.id]);
+
+  // 订阅任务 SSE 转发的 steer / steer_applied / steer_deferred / steer_expired 事件，实时翻转「已收到」→「已用于本轮 / 已安排到下一轮」
+  const trackedSteerTaskId = runningTaskId ?? stream.taskId ?? null;
+  useEffect(() => {
+    if (!trackedSteerTaskId) return;
+    const onSteerEv = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ taskId?: string; type?: string; payload?: SteerStreamPayload }>).detail;
+      if (!detail || detail.taskId !== trackedSteerTaskId || !detail.type) return;
+      setSteerEntries((prev) => {
+        const next = applySteerStreamEvent(prev, detail.type!, detail.payload);
+        const byMsg: Record<string, SteerDeliveryInfo> = {};
+        const byText: Record<string, SteerDeliveryInfo> = {};
+        for (const item of next) {
+          const info: SteerDeliveryInfo = {
+            steerId: item.steerId,
+            status: item.status,
+            label: item.label,
+            detail: item.detail,
+          };
+          if (item.messageId) byMsg[item.messageId] = info;
+          if (item.text) byText[item.text] = info;
+        }
+        setSteerDeliveriesByMsgId((old) => ({ ...old, ...byMsg }));
+        setSteerDeliveriesByText((old) => ({ ...old, ...byText }));
+        return next;
+      });
+    };
+    window.addEventListener('zhiye:task-steer-event', onSteerEv as EventListener);
+    return () => window.removeEventListener('zhiye:task-steer-event', onSteerEv as EventListener);
+  }, [trackedSteerTaskId]);
+
+  // 挂载/重连回放时同步 stream.timeline 上已携带两阶段状态的 steer 项
+  useEffect(() => {
+    const timelineSteers = stream.timeline.filter((x) => x.kind === 'steer') as Array<{
+      kind: 'steer';
+      text: string;
+      steerId?: string;
+      messageId?: string;
+      deliveryStatus?: SteerDeliveryStatus;
+      deliveryLabel?: string;
+      deliveryDetail?: string;
+    }>;
+    if (!timelineSteers.length) return;
+    setSteerEntries((prev) => {
+      let cur = prev;
+      for (const row of timelineSteers) {
+        if (!row.deliveryStatus) continue;
+        const evType =
+          row.deliveryStatus === 'applied_current_turn'
+            ? 'steer_applied'
+            : row.deliveryStatus === 'queued_next_round'
+              ? 'steer_deferred'
+              : 'steer';
+        cur = applySteerStreamEvent(cur, evType, {
+          steerId: row.steerId,
+          messageId: row.messageId,
+          text: row.text,
+          deliveryStatus: row.deliveryStatus,
+          deliveryLabel: row.deliveryLabel,
+          deliveryDetail: row.deliveryDetail,
+        });
+      }
+      return cur;
+    });
+  }, [stream.timeline]);
 
   useEffect(() => {
     if (app.phase === 'stopped' || app.phase === 'failed') setSuppressPlanAuto(true);
@@ -556,59 +628,51 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       }
       return;
     }
-    // 正在等「继续」「方案确认」「云服务确认」或「文件存储确认」：输入框里说的话直接作为回复发给当前任务，不进队列
-    const waitingPromptConfirm =
-      runningTaskId && stream.taskId === runningTaskId && stream.confirm?.state === 'pending' && (stream.confirm.kind === 'continue' || stream.confirm.kind === 'choice')
+    let readOnlyGuard = false;
+    let readOnlyContextNote: string | null = null;
+    let readOnlyFallbackConfirm: typeof stream.confirm = null;
+
+    // 正在等「继续」「方案确认」「云服务确认」或「文件存储确认」：先识别只读风险/代价提问，绝不误提交确认卡或恢复/取消任务
+    const waitingConfirm =
+      runningTaskId && stream.taskId === runningTaskId && stream.confirm?.state === 'pending'
         ? stream.confirm
         : null;
-    if (runningTaskId && waitingPromptConfirm) {
-      const declineContinue = waitingPromptConfirm.kind === 'continue' && CONTINUE_DECLINE_RE.test(content);
-      setSending(true);
-      setError('');
-      try {
-        await api.confirmTask(runningTaskId, waitingPromptConfirm.id, !declineContinue, declineContinue ? undefined : content);
-        setDraft('');
-        toast(
-          declineContinue
-            ? '先停在这里，已做的部分都保留着。'
-            : waitingPromptConfirm.kind === 'choice'
-              ? '已回复，AI 正在按你的决定继续。'
-              : '好的，AI 接着做。',
-        );
-      } catch (err) {
-        setError(errorMessage(err));
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
-    if (
-      runningTaskId &&
-      stream.taskId === runningTaskId &&
-      stream.confirm?.state === 'pending' &&
-      (stream.confirm.kind === 'cloud' || stream.confirm.kind === 'storage')
-    ) {
-      const isStorage = stream.confirm.kind === 'storage';
-      const accept = CONFIRM_YES_RE.test(content);
-      const decline = CONFIRM_NO_RE.test(content);
-      if (accept || decline) {
+    if (runningTaskId && waitingConfirm) {
+      const replyKind = classifyPendingConfirmReply(content, waitingConfirm);
+      if (replyKind === 'question') {
+        readOnlyGuard = true;
+        readOnlyFallbackConfirm = waitingConfirm;
+        const optLines = waitingConfirm.options?.length
+          ? `\n待选方案：\n${waitingConfirm.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
+          : '';
+        const itemLines = waitingConfirm.items?.length
+          ? `\n涉及变更项：\n${waitingConfirm.items.map((x) => `- ${x}`).join('\n')}`
+          : '';
+        readOnlyContextNote =
+          `【当前任务处于暂停等待确认状态（未提交）】\n` +
+          `确认类型：${waitingConfirm.kind}\n` +
+          `标题：${waitingConfirm.title || '待确认操作'}\n` +
+          (waitingConfirm.reason ? `原因：${waitingConfirm.reason}\n` : '') +
+          optLines +
+          itemLines +
+          `\n请仅基于以上上下文只读解答用户的风险/代价/利弊疑问，不要改代码，并在末尾提示用户确认卡仍在等待其明确选择。`;
+      } else if (waitingConfirm.kind === 'continue' || waitingConfirm.kind === 'choice') {
+        if (waitingConfirm.kind === 'continue' && replyKind === 'ambiguous') {
+          setError('当前任务正在等待确认是否继续：请点击上方确认卡，或回复「同意继续 / 暂不继续」；如需了解风险或代价可直接提问。');
+          return;
+        }
+        const declineContinue = waitingConfirm.kind === 'continue' && replyKind === 'decline';
         setSending(true);
         setError('');
         try {
-          await api.confirmTask(runningTaskId, stream.confirm.id, accept);
+          await api.confirmTask(runningTaskId, waitingConfirm.id, !declineContinue, declineContinue ? undefined : content);
           setDraft('');
-          if (accept) {
-            void qc.invalidateQueries({ queryKey: ['cloud', app.id] });
-            void qc.invalidateQueries({ queryKey: ['cloud-console', app.id] });
-          }
           toast(
-            isStorage
-              ? accept
-                ? '已确认开通文件存储，AI 继续执行中。'
-                : '已跳过开通文件存储，AI 继续执行中。'
-              : accept
-                ? '已确认启用云服务，AI 继续执行中。'
-                : '已跳过启用云服务，AI 继续执行中。',
+            declineContinue
+              ? '先停在这里，已做的部分都保留着。'
+              : waitingConfirm.kind === 'choice'
+                ? '已回复，AI 正在按你的决定继续。'
+                : '好的，AI 接着做。',
           );
         } catch (err) {
           setError(errorMessage(err));
@@ -616,13 +680,97 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           setSending(false);
         }
         return;
+      } else if (waitingConfirm.kind === 'cloud' || waitingConfirm.kind === 'storage') {
+        const isStorage = waitingConfirm.kind === 'storage';
+        if (replyKind === 'accept' || replyKind === 'decline') {
+          const accept = replyKind === 'accept';
+          setSending(true);
+          setError('');
+          try {
+            await api.confirmTask(runningTaskId, waitingConfirm.id, accept);
+            setDraft('');
+            if (accept) {
+              void qc.invalidateQueries({ queryKey: ['cloud', app.id] });
+              void qc.invalidateQueries({ queryKey: ['cloud-console', app.id] });
+            }
+            toast(
+              isStorage
+                ? accept
+                  ? '已确认开通文件存储，AI 继续执行中。'
+                  : '已跳过开通文件存储，AI 继续执行中。'
+                : accept
+                  ? '已确认启用云服务，AI 继续执行中。'
+                  : '已跳过启用云服务，AI 继续执行中。',
+            );
+          } catch (err) {
+            setError(errorMessage(err));
+          } finally {
+            setSending(false);
+          }
+          return;
+        }
+        setError(
+          isStorage
+            ? '当前正在等待确认是否开通文件存储：请点击上方确认卡，或回复「确认开通 / 暂不开通」；如需了解风险或影响可直接提问。'
+            : '当前正在等待确认是否启用云服务：请点击上方确认卡，或回复「确认启用 / 暂不启用」；如需了解风险或影响可直接提问。',
+        );
+        return;
       }
-      setError(
-        isStorage
-          ? '当前正在等待确认是否开通文件存储：请点击上方确认卡，或回复「确认开通 / 暂不开通」。'
-          : '当前正在等待确认是否启用云服务：请点击上方确认卡，或回复「确认启用 / 暂不启用」。',
-      );
-      return;
+    }
+    // 活跃任务处于 PAUSED（无 pending confirm）时：只读提问绝不触发 steer/入队/resume，显式「继续/同意继续」才恢复
+    if (runningTaskId && !readOnlyGuard && activeTaskStatus === 'PAUSED') {
+      if (currentAssets.length === 0 && isStopReasonQuery(content)) {
+        setSending(true);
+        setError('');
+        try {
+          const freshTask = await api.getTask(runningTaskId).catch(() => stream.task);
+          const answer = formatStoppedTaskExplanation({
+            task: freshTask,
+            phase: app.phase,
+            fallbackPhaseLabel: stream.phaseLabel,
+            fallbackProgress: stream.progress,
+          });
+          setLocalNotes((prev) => [
+            ...prev,
+            { id: `local-stop-${Date.now()}`, kind: 'stop_reason', question: content, answer, createdAt: new Date().toISOString() },
+          ]);
+          setDraft('');
+        } finally {
+          setSending(false);
+        }
+        return;
+      }
+      if (!forceModify && isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
+        readOnlyGuard = true;
+      } else {
+        const rm = RESUME_TASK_RE.exec(content);
+        if (rm) {
+          const extra = (rm[5] ?? '').trim();
+          const sentAssets = currentAssets;
+          const sentAssetIds = sentAssets.map((a) => a.id);
+          setSending(true);
+          setError('');
+          try {
+            const retryOpts = buildRetryTaskOptions(extra, sentAssetIds);
+            const next = stream.task?.resumable
+              ? await api.resumeTask(runningTaskId, extra || undefined, sentAssetIds.length ? sentAssetIds : undefined, content)
+              : await api.retryTask(runningTaskId, undefined, retryOpts);
+            setDraft('');
+            if (sentAssets.length) {
+              useChat.getState().setAssets(removeSentAssets(useChat.getState().assets, sentAssets));
+            }
+            void qc.invalidateQueries({ queryKey: qk.app(app.id) });
+            void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
+            onTaskStarted(next);
+            toast(extra ? '已带着你的补充继续刚才的任务。' : '好的，继续完成刚才暂停的任务。');
+          } catch (err) {
+            setError(errorMessage(err));
+          } finally {
+            setSending(false);
+          }
+          return;
+        }
+      }
     }
     // 悬浮中的「新开应用」或「启用云服务」确认卡：支持直接通过对话回复「好 / 确认 / 不用 / 就在当前应用」
     if (!runningTaskId && newApp) {
@@ -649,9 +797,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         return;
       }
     }
-    // 首轮生成已停止 / 失败阶段：先拦截只读原因询问（绝不误触 resume/retry/generate），其余走全对话操控
-    if (!runningTaskId && (app.phase === 'stopped' || app.phase === 'failed')) {
-      if (isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
+    // 首轮生成已停止 / 失败阶段：先拦截只读原因询问与利弊/风险提问（绝不误触 resume/retry/generate/discard），保留检查点
+    if (!runningTaskId && !readOnlyGuard && (app.phase === 'stopped' || app.phase === 'failed')) {
+      if (currentAssets.length === 0 && isStopReasonQuery(content)) {
         setSending(true);
         setError('');
         try {
@@ -673,6 +821,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         }
         return;
       }
+      if (!forceModify && isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
+        // 放行进入下方只读 ask 流程，绝不调用 resumeTask / retryTask / generate / discardTask
+        readOnlyGuard = true;
+      } else {
       if (otherBusy) {
         setError(`「${otherBusy.name}」正在运行任务，完成后再试。`);
         return;
@@ -758,9 +910,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setSending(false);
       }
       return;
+      }
     }
     // 运行中发送：支持「直接插话纠偏」（steerTask，默认）或「加入下一轮队列」（enqueueQueued），均保留已选企业生态上下文
-    if (runningTaskId) {
+    if (runningTaskId && !readOnlyGuard) {
       const ctxNow = useChat.getState().elementContext;
       const hasElement = Boolean(ctxNow && ctxNow.appId === app.id);
       if (currentAssets.length > 0 || chatSkills.length > 0 || hasElement) {
@@ -787,10 +940,27 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         if (effectiveRunningMode === 'steer') {
           try {
             const res = (await api.steerTask(runningTaskId, fullContent)) as SteerTaskResponse;
-            const status: SteerDeliveryStatus = res.deliveryStatus ?? 'pending_steer';
+            const status: SteerDeliveryStatus = res.deliveryStatus ?? 'received';
             const label = res.deliveryLabel?.trim() || steerDeliveryLabel(status);
-            const info: SteerDeliveryInfo = { status, label };
-            setSteerDeliveriesByText((prev) => ({ ...prev, [fullContent]: info, [content]: info }));
+            const detail = res.deliveryDetail?.trim() || (status === 'received' ? '已收到，等待执行端采用' : undefined);
+            const info: SteerDeliveryInfo = { steerId: res.steerId, status, label, detail };
+            setSteerEntries((prev) =>
+              recordSteerDelivery(prev, {
+                steerId: res.steerId,
+                messageId: res.message?.id,
+                text: fullContent,
+                status,
+                label,
+                detail,
+              }),
+            );
+            setSteerDeliveriesByText((prev) => {
+              const cur = prev[fullContent];
+              const keep =
+                (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round') &&
+                (status === 'received' || status === 'pending_steer');
+              return keep ? prev : { ...prev, [fullContent]: info, [content]: info };
+            });
             if (status === 'queued_next_round') {
               if (res.queued) {
                 const queuedItem = res.queued;
@@ -807,7 +977,13 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             } else {
               if (res.message) {
                 const msgItem = res.message;
-                setSteerDeliveriesByMsgId((prev) => ({ ...prev, [msgItem.id]: info }));
+                setSteerDeliveriesByMsgId((prev) => {
+                  const cur = prev[msgItem.id];
+                  const keep =
+                    (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round') &&
+                    (status === 'received' || status === 'pending_steer');
+                  return keep ? prev : { ...prev, [msgItem.id]: info };
+                });
                 qc.setQueryData<Message[]>(qk.messages(app.id), (old) => {
                   const prev = old ?? [];
                   return prev.some((m) => m.id === msgItem.id) ? prev : [...prev, msgItem];
@@ -851,7 +1027,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       return;
     }
     // ready 阶段若存在未放弃的暂停/停止检查点任务：说「继续」直接续跑；发全新指令前先弹内联确认，防止意外丢失暂停进度
-    if (resumableCheckpointTask && !skipCheckpointGuard) {
+    if (!readOnlyGuard && resumableCheckpointTask && !skipCheckpointGuard) {
       const rm = RESUME_TASK_RE.exec(content);
       if (rm) {
         const extra = (rm[5] ?? '').trim();
@@ -903,22 +1079,33 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         }
         return;
       }
-      // 其他纯疑问句（以 ？ 结尾且无修改/继续指令）：允许只读问答而不弹出丢弃检查点警告
+      // 其他只读利弊/风险/原因疑问句：允许只读问答而不弹出丢弃检查点警告
       if (!forceModify && isReadOnlyStoppedQuestion(content, { hasAssets: currentAssets.length > 0 })) {
-        // 放行进入下方 ask 流程；保留 resumableCheckpointTask 检查点不动
+        // 放行进入下方只读 ask 流程；保留 resumableCheckpointTask 检查点不动
+        readOnlyGuard = true;
       } else {
         setDiscardWarn({ rawContent, forceModify });
         return;
       }
     }
     if (discardWarn) setDiscardWarn(null);
-    if (app.phase === 'plan') {
+    if (app.phase === 'plan' && !readOnlyGuard) {
       const sentAssets = currentAssets;
       const sentSkills = [...useChat.getState().skills];
       const sentEcosystems = [...ecosystems];
       const planContent = appendEcosystemContext(content, sentEcosystems);
-      // 纯粹的一句话开工确认（如「可以了，开始做吧」「立即执行」）：秒级启动生成，无需多等一轮对话
-      if (!sentAssets.length && !sentSkills.length && !ecosystems.length && !otherBusy && PLAN_START_RE.test(content)) {
+      // 上下文感知计划执行授权：「没问题 / 好的 / 可以」等简短肯定词仅在上一条助手明确询问是否执行完整计划时才直接开工
+      const lastAssistantMsg = [...(messages ?? [])]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.status !== 'failed' && m.status !== 'cancelled' && m.content.trim())
+        ?.content;
+      if (
+        !sentAssets.length &&
+        !sentSkills.length &&
+        !ecosystems.length &&
+        !otherBusy &&
+        shouldAuthorizePlanExecution(content, lastAssistantMsg)
+      ) {
         setSending(true);
         setError('');
         try {
@@ -1034,9 +1221,9 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     // 所有自然语言消息统一携带完整对话历史进入主控模型，由模型自主决定回复、查代码、改名/回退、建议新开应用，或在服务端直接拉起修改任务
     const ctxForRoute = useChat.getState().elementContext;
     const hasElement = !!ctxForRoute && ctxForRoute.appId === app.id;
-    if (!forceModify && !hasElement) {
-      // 主控模型在服务端可能直接拉起修改任务：先落盘可视化草稿并处理未保存代码改动，避免互相覆盖
-      if (beforeSend && !(await beforeSend())) {
+    if ((!forceModify && !hasElement) || readOnlyGuard) {
+      // 主控模型在服务端可能直接拉起修改任务：非只读模式下先落盘可视化草稿并处理未保存代码改动，避免互相覆盖
+      if (!readOnlyGuard && beforeSend && !(await beforeSend())) {
         return;
       }
       const sentAssets = currentAssets;
@@ -1065,7 +1252,10 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
       });
       // 带上本应用已有的对话，追问、澄清与方案确认才有完整上下文：最近 24 条交服务端合并归一化为 12 轮
       // 首条用户消息是应用最初需求（界面上已单独展示），不再重复喂给模型
-      const history = buildAskHistory(messages, app.prompt, { maxContentLen: 2000, maxFileContentLen: 40000 });
+      const baseHistory = buildAskHistory(messages, app.prompt, { maxContentLen: 2000, maxFileContentLen: 40000 });
+      const history = readOnlyContextNote
+        ? [...baseHistory, { role: 'assistant' as const, content: readOnlyContextNote }]
+        : baseHistory;
       let handoffReq: { summary?: string; instruction: string } | null = null;
       let startedTask: Task | null = null;
       const ctrl = new AbortController();
@@ -1096,7 +1286,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             ),
           ctrl.signal,
           (t) => setAsking((r) => (r ? { ...r, thinking: r.thinking + t } : r)),
-          (h) => { handoffReq = h; },
+          (h) => { if (!readOnlyGuard) handoffReq = h; },
           (upd) => {
             void qc.invalidateQueries({ queryKey: qk.app(app.id) });
             void qc.invalidateQueries({ queryKey: qk.versions(app.id) });
@@ -1117,14 +1307,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               }),
             onResetDelta: () => setAsking((r) => (r ? { ...r, a: '' } : r)),
             onTaskStarted: (t) => {
+              if (readOnlyGuard) return;
               startedTask = t;
               onTaskStarted(t);
             },
             onTaskDiscarded: (tid) => {
+              if (readOnlyGuard) return;
               onDismissTask?.(tid);
               toast('已放弃未完成的任务进度。');
             },
             onSuggestNewApp: (s) => {
+              if (readOnlyGuard) return;
               setNewApp(s.prompt || content);
             },
           },
@@ -1144,6 +1337,12 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           if (freshMsgs) qc.setQueryData(qk.messages(app.id), freshMsgs);
           else void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           toast('已停止本次回答。');
+        } else if (readOnlyGuard && readOnlyFallbackConfirm) {
+          const fallbackAnswer = formatConfirmContextExplanation(readOnlyFallbackConfirm, content);
+          setLocalNotes((prev) => [
+            ...prev,
+            { id: `local-cfqa-${Date.now()}`, kind: 'confirm_qa', question: content, answer: fallbackAnswer, createdAt: new Date().toISOString() },
+          ]);
         } else {
           setDraft(rawContent);
           if (sentEcosystems.length) setEcosystems(sentEcosystems);
@@ -1156,7 +1355,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setAsking(null);
         setSending(false);
       }
-      if (!startedTask && handoffReq && !otherBusy) {
+      if (!readOnlyGuard && !startedTask && handoffReq && !otherBusy) {
         const picked = handoffReq as { summary?: string; instruction: string };
         toast(picked.summary || '已确认方案，自动转入代码修改。');
         setSending(true);
@@ -1523,7 +1722,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             )}
             {convMessages.length ? null : <p>{topAssistantText}</p>}
             {topPhaseCard ? renderPhaseCard() : null}
-            {topGenerateTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} /> : null}
+            {topGenerateTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} steerEntries={steerEntries} /> : null}
           </div>
         </div>
         ) : null}
@@ -1543,7 +1742,22 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   m={m}
                   canEdit={phase === 'ready' || phase === 'plan'}
                   draftNote={draftNotes[m.id]}
-                  steerDelivery={m.steer ? (steerDeliveriesByMsgId[m.id] ?? steerDeliveriesByText[m.content]) : undefined}
+                  steerDelivery={
+                    m.steer
+                      ? (() => {
+                          const resolved = resolveSteerDelivery(steerEntries, { messageId: m.id, text: m.content });
+                          if (resolved) {
+                            return {
+                              steerId: resolved.steerId,
+                              status: resolved.status,
+                              label: resolved.label,
+                              detail: resolved.detail,
+                            };
+                          }
+                          return steerDeliveriesByMsgId[m.id] ?? steerDeliveriesByText[m.content];
+                        })()
+                      : undefined
+                  }
                   skillNames={skillNames}
                   skillsLoading={mySkills.isLoading}
                   version={version}
@@ -1555,7 +1769,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                   onEnableCloud={phase === 'ready' ? onEnableCloud : undefined}
                   onRestoreVersion={onRestoreVersion}
                   onRestoreEcosystems={setEcosystems}
-                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} /> : null}
+                  steps={mergedTaskId && m.role === 'assistant' && m.taskId === mergedTaskId && hasTimeline ? <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} steerEntries={steerEntries} /> : null}
                   answeredQuestions={list.slice(idx + 1).some((x) => x.role === 'user')}
                   onAnswerQuestions={!asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
                   next={idx === lastAssistant && !asking && !runningTaskId && (phase === 'ready' || phase === 'plan') ? (s) => void send(s) : undefined}
@@ -1682,7 +1896,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
               <img src="/brand.svg" alt="" />
             </span>
             <div className="assistant-content">
-              <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} />
+              <Timeline stream={stream} finished summaryOnly steerDeliveries={steerDeliveriesByText} steerEntries={steerEntries} />
             </div>
           </div>
         ) : null}
@@ -1746,7 +1960,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                       marginLeft: 6,
                     }}
                   >
-                    {note.kind === 'progress' ? '只读进度查询' : '只读原因说明'}
+                    {note.kind === 'progress'
+                      ? '只读进度查询'
+                      : note.kind === 'confirm_qa'
+                        ? '只读解答 · 等待确认'
+                        : '只读原因说明'}
                   </small>
                 </b>
                 <Markdown className="markdown-lite" text={note.answer} />
@@ -2706,6 +2924,8 @@ function UserBubble({
               {steerDelivery ? (
                 <span
                   className="bubble-tag"
+                  data-steer-status={steerDelivery.status}
+                  title={steerDelivery.detail || undefined}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -3115,6 +3335,9 @@ function CompletionCard({
   const openChanges = () => {
     if (versionId) window.dispatchEvent(new CustomEvent('zhiye:open-changes', { detail: { versionId } }));
   };
+  const openVersions = () => {
+    window.dispatchEvent(new CustomEvent('zhiye:open-versions', { detail: { versionId, appId: app.id } }));
+  };
   const toggleFav = async () => {
     if (!v) return;
     try {
@@ -3140,6 +3363,11 @@ function CompletionCard({
             查看改动
           </button>
         ) : null}
+        {versionId ? (
+          <button type="button" className="text-button" onClick={openVersions} title="打开历史版本列表，支持一键回退">
+            版本回退
+          </button>
+        ) : null}
         {!skill && app.projectKind !== 'script' && !cloudEnabled && onEnableCloud ? (
           <button type="button" className="text-button" onClick={onEnableCloud}>
             启用云服务
@@ -3150,7 +3378,7 @@ function CompletionCard({
         <div>
           <p style={{ fontWeight: 600 }}>
             <Icon name="check" />
-            改了哪几处
+            实际改动
           </p>
           {changesQ.isLoading ? (
             <p style={{ paddingLeft: 20, opacity: 0.75, fontSize: 12 }}>正在读取本次版本改动…</p>
@@ -3214,8 +3442,8 @@ function CompletionCard({
         <details style={{ fontSize: 12, paddingLeft: 2 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}>
             {checkSummary.total > 0
-              ? `检查明细（${checkSummary.passed}/${checkSummary.active} 项通过${checkSummary.skipped ? ` · ${checkSummary.skipped} 项跳过` : ''}${checkSummary.failed ? ` · ${checkSummary.failed} 项需关注` : ''}）`
-              : '检查明细（可展开）'}
+              ? `验证结果（${checkSummary.passed}/${checkSummary.active} 项通过${checkSummary.skipped ? ` · ${checkSummary.skipped} 项跳过` : ''}${checkSummary.failed ? ` · ${checkSummary.failed} 项需关注` : ''}）`
+              : '验证结果（可展开）'}
           </summary>
           {checkSummary.total > 0 ? (
             <ul style={{ margin: '6px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -3280,6 +3508,12 @@ function CompletionCard({
             <button type="button" className="subtle-button" onClick={openChanges}>
               <Icon name="code" />
               查看改动
+            </button>
+          ) : null}
+          {versionId ? (
+            <button type="button" className="subtle-button" onClick={openVersions} title="查看历史版本并按需回退">
+              <Icon name="history" />
+              版本回退
             </button>
           ) : null}
           {skill ? (

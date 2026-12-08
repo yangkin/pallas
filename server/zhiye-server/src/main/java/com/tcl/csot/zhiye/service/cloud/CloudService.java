@@ -183,7 +183,7 @@ public class CloudService {
                         }).list();
             }
         } else {
-            list = jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? order by name")
+            list = jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? and not draft_hidden order by name")
                     .params(appId).query((rs, i) -> {
                         Map<String, Object> m = new LinkedHashMap<String, Object>();
                         m.put("name", rs.getString(1));
@@ -360,16 +360,39 @@ public class CloudService {
     /**
      * 先启用、后有 schema.sql 时，启用那会儿建的默认 notes 表会留在控制台里和真正的表并列。
      * 有了正式的表结构、里面没声明 notes、notes 还是默认的两列且没有数据，就把它去掉；有数据一律保留。
+     * 安全隔离边界：若线上已发布版本仍在使用 notes（published_columns 非空或尚未初始化线上快照），
+     * 绝不在草稿同步时 DROP 物理 notes 表或删除 app_cloud_table 记录，而是仅标记 draft_hidden=true，
+     * 保证线上旧版继续正常读写 notes，同时草稿表清单不被占位表干扰。
      */
     private void dropPlaceholder(String appId, String schema, Schema sc, List<String> ddlLog) {
         if (sc.placeholder() || sc.tables().stream().anyMatch(t -> t.name().equals("notes"))) return;
-        String cols = jdbc.sql("select columns from app_cloud_table where app_id = ? and name = 'notes'").param(appId)
-                .query(String.class).optional().orElse(null);
+        var rowOpt = jdbc.sql("select columns, published_columns, draft_hidden from app_cloud_table where app_id = ? and name = 'notes'")
+                .param(appId)
+                .query((rs, i) -> new Object[]{rs.getString(1), rs.getString(2), rs.getBoolean(3)})
+                .optional();
+        if (rowOpt.isEmpty()) return;
+        String cols = (String) rowOpt.get()[0];
+        String pubCols = (String) rowOpt.get()[1];
+        boolean alreadyHidden = Boolean.TRUE.equals(rowOpt.get()[2]);
         if (cols == null) return;
         var userCols = new java.util.TreeSet<String>();
         Json.read(cols).fieldNames().forEachRemaining(userCols::add);
         userCols.removeAll(SYSTEM_COLUMNS);
         if (!userCols.equals(new java.util.TreeSet<>(List.of("content", "title")))) return;
+        AppRow liveApp = apps.findById(appId).orElse(null);
+        boolean livePublishesNotes = liveApp != null
+                && liveApp.publishedVersionId() != null
+                && !liveApp.publishedVersionId().isBlank()
+                && (pubCols != null || !isPublishedSchemaInitialized(appId));
+        if (livePublishesNotes) {
+            if (!alreadyHidden) {
+                jdbc.sql("update app_cloud_table set draft_hidden = true where app_id = ? and name = 'notes'")
+                        .param(appId).update();
+                invalidateMetaCache(appId);
+                log.info("保留线上仍在使用的默认 notes 表，仅在草稿态隐藏：app={}", appId);
+            }
+            return;
+        }
         String q = "\"" + schema + "\".\"notes\"";
         Long rows = jdbc.sql("select count(*) from " + q).query(Long.class).single();
         if (rows > 0) return;
@@ -410,15 +433,60 @@ public class CloudService {
         return requireOn(find(appId).orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN, "CLOUD_DISABLED", "这个应用的云服务没有启用")));
     }
 
-    /** 控制台概览：每张表的行数 */
+    /** 控制台概览：每张表的行数（遵循 Cloud 的草稿/线上视图） */
     public Map<String, Long> rowCounts(Cloud c) {
         Map<String, Long> out = new LinkedHashMap<>();
-        for (var t : tables(c.appId())) {
+        for (var t : tables(c.appId(), c.published())) {
             String name = (String) t.get("name");
             try { out.put(name, jdbc.sql("select count(*) from " + qt(c, name)).query(Long.class).single()); }
             catch (org.springframework.dao.DataAccessException e) { out.put(name, 0L); }
         }
         return out;
+    }
+
+    /** 检查应用专属 PostgreSQL schema 下当前真实存在的物理表及列类型（供审批漂移/可用性校验使用） */
+    public Map<String, Map<String, String>> inspectPhysicalTables(String appId) {
+        Cloud c = find(appId).orElse(null);
+        if (c == null || c.schema() == null || c.schema().isBlank()) return Map.of();
+        Map<String, Map<String, String>> out = new LinkedHashMap<>();
+        jdbc.sql("""
+                select t.table_name, col.column_name, col.data_type, col.udt_name
+                from information_schema.tables t
+                left join information_schema.columns col
+                  on col.table_schema = t.table_schema and col.table_name = t.table_name
+                where t.table_schema = ? and t.table_type = 'BASE TABLE'
+                order by t.table_name, col.ordinal_position
+                """).param(c.schema()).query(rs -> {
+            String tbl = rs.getString(1);
+            Map<String, String> cols = out.computeIfAbsent(tbl, k -> new LinkedHashMap<>());
+            String colName = rs.getString(2);
+            if (colName != null) {
+                cols.put(colName, normalizePgColumnType(rs.getString(3), rs.getString(4)));
+            }
+        });
+        return out;
+    }
+
+    /** 查询 app_cloud_table 中当前已登记的全部表名（含仅线上保留的 notes） */
+    public Set<String> registeredTableNames(String appId) {
+        return new LinkedHashSet<>(jdbc.sql("select name from app_cloud_table where app_id = ? order by name")
+                .param(appId).query(String.class).list());
+    }
+
+    private static String normalizePgColumnType(String dataType, String udtName) {
+        String dt = dataType == null ? "" : dataType.toLowerCase(Locale.ROOT);
+        String udt = udtName == null ? "" : udtName.toLowerCase(Locale.ROOT);
+        if ("jsonb".equals(dt) || "jsonb".equals(udt)) return "jsonb";
+        if ("bigint".equals(dt) || "int8".equals(udt)) return "bigint";
+        if ("integer".equals(dt) || "int4".equals(udt)) return "int";
+        if ("boolean".equals(dt) || "bool".equals(udt)) return "boolean";
+        if ("numeric".equals(dt)) return "numeric";
+        if ("real".equals(dt) || "float4".equals(udt)) return "real";
+        if ("double precision".equals(dt) || "float8".equals(udt)) return "double precision";
+        if ("date".equals(dt)) return "date";
+        if (dt.contains("with time zone") || "timestamptz".equals(udt)) return "timestamptz";
+        if (dt.contains("timestamp")) return "timestamp";
+        return "text";
     }
 
     /** 控制台导出：UTF-8 带 BOM 的 CSV（Excel 直接打开不乱码），最多 10 万行 */
@@ -590,7 +658,7 @@ public class CloudService {
 
     public Map<String, JsonNode> readDraftTablePolicies(String appId) {
         Map<String, JsonNode> out = new LinkedHashMap<>();
-        jdbc.sql("select name, policy from app_cloud_table where app_id = ? order by name").param(appId).query(rs -> {
+        jdbc.sql("select name, policy from app_cloud_table where app_id = ? and not draft_hidden order by name").param(appId).query(rs -> {
             out.put(rs.getString(1), Json.read(rs.getString(2)));
         });
         return out;
@@ -754,7 +822,7 @@ public class CloudService {
                             update app_cloud_table
                             set published_columns = coalesce(published_columns, columns),
                                 published_policy = coalesce(published_policy, policy)
-                            where app_id = ?
+                            where app_id = ? and not draft_hidden
                             """).param(appId).update();
                 }
                 var pubVerOptSame = versions.find(app.publishedVersionId());
@@ -813,7 +881,7 @@ public class CloudService {
             String curTag = curNum == null ? "当前草稿" : ("V" + curNum);
 
             Map<String, Map<String, JsonNode>> draftTables = new LinkedHashMap<>();
-            jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? order by name")
+            jdbc.sql("select name, columns, policy from app_cloud_table where app_id = ? and not draft_hidden order by name")
                     .param(appId).query(rs -> {
                         Map<String, JsonNode> m = new LinkedHashMap<>();
                         m.put("columns", Json.read(rs.getString(2)));
@@ -1197,10 +1265,11 @@ public class CloudService {
         boolean sameVersionEditedAfterDeploy = false;
         if (sameCodeVersion && accessUpdatedAt != null) {
             java.time.Instant deployAt = jdbc.sql("""
-                    select created_at from deployment
-                    where app_id = ? and version_id = ?
-                    order by created_at desc limit 1
-                    """).params(appId, pubVersionId).query(java.sql.Timestamp.class).optional()
+                    select coalesce(
+                      (select max(created_at) from deployment where app_id = ? and version_id = ?),
+                      (select max(created_at) from deployment where app_id = ?)
+                    )
+                    """).params(appId, pubVersionId, appId).query(java.sql.Timestamp.class).optional()
                     .map(java.sql.Timestamp::toInstant).orElse(null);
             if (deployAt != null && accessUpdatedAt.isAfter(deployAt.plusSeconds(1))) {
                 sameVersionEditedAfterDeploy = true;
@@ -1229,7 +1298,7 @@ public class CloudService {
                     "memberGrantLogins", new ArrayList<>(pubRbac.memberGrants().keySet())
             ));
             manualReviewItems.add(item);
-        } else if (sameCodeVersion && sameVersionEditedAfterDeploy && hasNonTrivialAccess && !accessRestoredFromApproved) {
+        } else if (sameCodeVersion && sameVersionEditedAfterDeploy && !accessRestoredFromApproved) {
             Map<String, Object> item = reconcileItem("same_version_console_access_edited", "warning",
                     "代码版本未变（" + pubTag + "），但发布后曾在控制台修改过访问配置",
                     "检测到 app_site_access 修改时间晚于 " + pubTag + " 部署时间且缺少历史审批快照，无法自动区分原发布名单与后续调整。当前线上实际生效：访问级别="
@@ -1461,8 +1530,8 @@ public class CloudService {
                 .query((rs, i) -> Json.read(rs.getString(1))).optional().orElse(null);
         com.fasterxml.jackson.databind.node.ObjectNode policy = mergeTablePolicy(old, filePolicy);
         jdbc.sql("""
-                insert into app_cloud_table (app_id, name, columns, policy) values (?, ?, ?::jsonb, ?::jsonb)
-                on conflict (app_id, name) do update set columns = excluded.columns, policy = excluded.policy
+                insert into app_cloud_table (app_id, name, columns, policy, draft_hidden) values (?, ?, ?::jsonb, ?::jsonb, false)
+                on conflict (app_id, name) do update set columns = excluded.columns, policy = excluded.policy, draft_hidden = false
                 """).params(appId, t.name(), Json.write(t.columns()), Json.write(policy)).update();
         invalidateMetaCache(appId);
     }
@@ -1631,7 +1700,7 @@ public class CloudService {
                 meta = Map.of("columns", Json.read(row[2]), "policy", Json.read(row[3]));
             }
         } else {
-            meta = jdbc.sql("select columns, policy from app_cloud_table where app_id = ? and name = ?").params(appId, name)
+            meta = jdbc.sql("select columns, policy from app_cloud_table where app_id = ? and name = ? and not draft_hidden").params(appId, name)
                     .query((rs, i) -> Map.<String, Object>of("columns", Json.read(rs.getString(1)), "policy", Json.read(rs.getString(2))))
                     .optional().orElseThrow(() -> ApiException.notFound("数据表 " + name));
         }

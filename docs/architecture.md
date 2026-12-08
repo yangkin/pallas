@@ -58,7 +58,7 @@ server/                          Maven 多模块（父工程 spring-boot-starter
     ├── client/                  外部调用：UpstreamClient（模型）、OpenclawClient、SsoClient、SkillHub
     ├── filter/                  SsoAuthFilter（登录）、SiteFilter（预览/站点/同源 /__zhiye/*）
     ├── config/ constants/ exception/ handler/ storage/ util/
-    └── resources/db/migration   Flyway V1…V28
+    └── resources/db/migration   Flyway V1…V79
 web/        React 19 + TypeScript + Vite + TanStack Query；路由按需分包，pages/ 页面，workbench/ 工作台，editor/ 可视化编辑
 runner/     AI 编码代理（Node 22，Pi），verify（tsc / 双路并行构建 / 多视口与沙箱 Chromium 冒烟）、screenshot（内存 Vite Dev Server 免写盘截图）、visual AST 写回、import
 packages/   生成项目的模板（React / Vue / 静态 / 脚本 / 技能）、内置技能、编辑桥、云函数宿主
@@ -71,7 +71,7 @@ e2e/        Playwright 端到端用例与页面巡检脚本（见 docs/testing.m
 
 ### 4.1 从一句话到应用
 
-1. **创造页会话**：`POST /api/conversations/{id}/ask`（SSE）。模型先判断成品是文档还是应用、是否超出能力边界；聊清楚后回答以 `[[build:类型]]` 开头，前端调 `/build` 用水位线算法（Water-filling）合成完整对话简报并建应用。
+1. **创造页会话**：`POST /api/conversations/{id}/ask`（SSE）。模型先判断成品是文档还是应用、是否超出能力边界；会话通过 `conversation.build_wait_state`（V78：`idle` / `waiting_materials` / `ready_to_build` / `building`）持久化等待补料状态，并由独立开工授权守卫（`AskService.hasExplicitBuildAuthorization` + 前端镜像校验）控制执行权——纯咨询、引号提及、疑问句、`开始做之前…` 及等待补料期间即使模型误输出 `[[build:...]]` 也会被流式与落库剥离且零创建请求；明确开工后 `POST /build` 原子占位（防重复建应用返回 `409 BUILD_ALREADY_STARTED`），用水位线算法合成完整对话简报并建应用。纯静态工具（如「直接生成一个静态计数器」）走快速路径。
 2. **计划任务（plan）**：生成需求文档（Markdown，支持直接双击或点编辑修改）、设计风格、形态（React / Vue / 静态 / 脚本 / 文档站）。超出单次能力时写「分期计划」，只做第一期。
 3. **生成任务（generate）**：`PREPARING`（检出 git、准备工作区和 agent 目录）→ `RUNNING`（runner 编码，可调用内存 Vite `screenshot` 自查，事件实时推到时间线）→ `VERIFYING`（`tsc`/`vue-tsc` + 路由规范 Lint、预览版免压缩与发布版 `Promise.all` 并行构建、云表 Schema 与 Deno 云函数预编译检查、Chromium 多维冒烟［Hash 路由巡检 / 安全 Tab 与搜索探活 / 按钮碰撞重叠与死图检查 / 390px 移动端视口 / 无同源沙箱 iframe 探活］、以及 `VisualCritiqueService` 多模态首屏视觉门禁；失败自动交回 AI 修，最多 `verify-fix-rounds` 轮）→ `COMMITTING`（JGit 提交、生成版本、产物写入对象存储 `builds/{buildId}/preview|publish`）→ `SUCCEEDED`。
 4. **增量修改（modify）**：自动注入紧凑仓库结构地图（`RepoMap`：最近 3 个版本演进摘要 + 源码文件行数与顶层符号）、工作台最近问答记录（`recentWorkbenchQa`）以及云函数最近报错日志，避免 Agent 从零盲目遍历目录。之后的**可视化保存（visual_save）**、**代码保存（code_save）**、**导入（import）**、**复刻模板（clone）**都是同一套任务机制。
@@ -86,8 +86,10 @@ e2e/        Playwright 端到端用例与页面巡检脚本（见 docs/testing.m
 
 ### 4.3 版本、构建、预览、发布
 
-- 每个应用一个 git 仓库（`repos/{appId}`，JGit），每个版本对应一个提交；恢复旧版本 = 新建一个内容相同的版本，不改历史，也不改线上版本。
-- 构建产物按应用隔离（`build.app_id`）：预览 `/p/{buildId}/`（注入编辑桥和预览令牌），发布 = 把某个版本的发布版产物挂到 `{slug}.站点域名`。只有「发布」会改变线上版本。
+- 每个应用一个 git 仓库（`repos/{appId}`，JGit），每个版本对应一个提交；界面明确区分三种操作：**「恢复到编辑区」**（基于旧树新建草稿版本，不改线上与数据）、**「将线上切回旧版」**（`rollbackLive`，同步切服务/版本/权限快照并自动备份）、**「恢复业务数据」**（强制前置备份 + 表锁回写数据，不改代码与权限）。
+- **应用级发布生命周期锁（`AppService.withPublishLifecycleLock`）**：同 JVM `ReentrantLock.tryLock` + 跨实例 `app_publish_lock`（V79 短事务租约表），串行保护 `publish`、`adminApprove`、`rollbackLive`、`unpublish` 及全栈 `MonolithServiceManager` 实际部署/停服动作；冲突操作立即返回 `409 PUBLISH_IN_PROGRESS`。旧的服务托管「秒级回滚」与「预览晋升」入口已统一复用该规则，禁止对仅预览构建的版本直接回滚（`409 VERSION_NOT_PUBLISHED`）。
+- **构建产物与双态展示**：预览 `/p/{buildId}/` 须携带 `PreviewGrantService` 签名授权；发布 = 切换 `{slug}.站点域名` 与 `published_*` 云表/策略快照（跨 JVM 由 `publishedCacheScope` 即时失效）。桌面列表分离展示发布状态（`线上 V3 已发布`）、真实运行健康（`liveHealth`：`可用`/`休眠中`/`异常`，无探测时不伪造）与草稿状态（如 `草稿 V4 修改失败`）。
+- **应用交接与应用内 AI 助手**：支持 6 大类依赖交接预检（`code`/`liveSite`/`cloudData`/`dataSources`/`feishuConnectors`/`scheduledTasks`）、转移报告、工作台「交接体检」弹窗（`HandoverVerifyModal`，含原子回滚写探针与校验范围 `verificationScope` 标注）。应用内 AI 助手支持 `cloud/metrics.json` 统一口径、单气泡唯一核验主数字（`reset_delta` + `canonicalContent`）、数据覆盖范围（`totalRows`/`matchedRows`/`returnedRows`/`groupCount`/`partial`）、全局加权 `avg`/`min`/`max`、逐来源真实凭据身份溯源（`visitor`/`connector`/`app_credential`/`repo_snapshot`）及 `verified_metric` 丢帧恢复。
 - 可视化编辑：编辑桥在 iframe 里给元素打源码位置（`vite-plugin-loc`），修改先存草稿（`/draft`），保存时由 runner 的 `visual` 命令写回源码。
 
 ### 4.4 模型调用
@@ -122,7 +124,7 @@ e2e/        Playwright 端到端用例与页面巡检脚本（见 docs/testing.m
 
 ## 8. 数据库
 
-Flyway 迁移 `V1…V28`（V28 为 API 网关数据源导入），控制面的表：工作空间与应用 `workspace`、`app`、`version`、`build`、`deployment`、`draft`、`checkpoint`、`asset`、`upload`；任务 `task`、`task_event`、`task_token`、`task_signal`、`task_message_queue`、`message`、`model_usage`；会话 `conversation`、`conversation_message`（含 `stop_requested`）、`conversation_file`、`app_conversation`；登录 `app_user`、`user_session`；站点 `app_site_access`、`site_session`、`site_sso_code`、`app_pageview_daily`；云服务 `app_cloud`、`app_cloud_table`、`app_fn_log`（每个应用的数据另在独立 schema 里）；数据源 `data_source`、`app_data_source`、`data_source_call`；技能与社区 `skill_publication`、`template`、`template_like`；小织 `help_conversation`、`help_message`、`help_feedback`；限流 `rate_limit_hit`。约定：snake_case 列，JSON 用 jsonb，时间 timestamptz；新表只加迁移，不改老迁移。
+Flyway 迁移 `V1…V79`（近期关键迁移：`V64` 独立文件存储 `app_storage`、`V75` 线上/草稿快照隔离 `app_release_snapshot` 与 `app_cloud_data_snapshot`、`V76` `published_cloud_state`/`published_reconcile_audit`、`V77` 发布/回退自动备份结果列与待审发布单部分唯一索引、`V78` 会话等待补料状态 `conversation.build_wait_state`、`V79` 快照 `format_version`/`captured_zone`、`app_cloud_table.draft_hidden`、跨实例发布锁 `app_publish_lock` 及同版本老应用控制台权限审计重置）。控制面核心表：工作空间与应用 `workspace`、`app`、`version`、`build`、`deployment`、`draft`、`checkpoint`、`asset`、`upload`、`app_release_snapshot`、`app_publish_lock`；任务 `task`、`task_event`、`task_token`、`task_signal`、`task_message_queue`、`message`、`model_usage`；会话 `conversation`、`conversation_message`（含 `stop_requested`）、`conversation_file`、`app_conversation`；登录 `app_user`、`user_session`、`platform_login_allowlist`；站点 `app_site_access`、`site_session`、`site_sso_code`、`app_pageview_daily`；云服务 `app_cloud`、`app_cloud_table`、`app_cloud_data_snapshot`、`app_storage`、`app_fn_log`（每个应用的数据另在独立 schema 里）；数据源与生态 `data_source`、`app_data_source`、`data_source_call`、`enterprise_connector`、`app_assistant`、`app_trigger`；技能与社区 `skill_publication`、`template`、`template_like`；小织 `help_conversation`、`help_message`、`help_feedback`；限流与审计 `rate_limit_hit`、`admin_audit_log`。约定：snake_case 列，JSON 用 jsonb，时间 timestamptz；新表只加迁移，不改老迁移。
 
 ## 9. 安全要点
 

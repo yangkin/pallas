@@ -53,6 +53,18 @@
 | SkillHub 发布后的文件与安全检测 | 已定位并修复直传 ZIP 未持久化的问题，改为 TFLE 两步上传；个人/公开审核参数、组织范围和包再下载已有回归测试，真实环境复验见联调记录 | `fivestar-integration.md` 联调清单 |
 | Vue 项目只支持对话修改 | 没有可视化编辑 | 有需要再给 Vue 模板接编辑桥 |
 | `zhiye-common`、`zhiye-api` 两个模块目前为空 | 只是按五星AI岛的模块划分预留 | 有对外契约或共享 DTO 时再放进去 |
+| 业务数据快照上限（10,000 行 / 15 MB） | 恢复业务数据若超限/失败会**强制中止**（`409 PRE_RESTORE_BACKUP_OVERSIZE` / `FAILED`）；恢复期间按表名字典序加 `ACCESS EXCLUSIVE` 锁，并发写超时返回 `503 CLOUD_DATA_RESTORING` | 大表恢复前改用按表 CSV 导出备份；普通发布/回退超限自动跳过并在「发布与回退记录」持久化留痕 |
+| 交接体检的外部凭据检查范围 | 站点、外部数据源、飞书连接器与定时任务目前执行 `config_only` 配置/绑定检查，未主动外呼发消息 | 工作台「交接体检」明确展示每项校验范围与 `nextManualStep` 人工复核指引 |
+| 历史 `format_version = 1` 快照无时区时间 | 早期版本在 JDBC 下可能将 `timestamp without time zone` 序列化为带 `Z` 的 UTC 字符串 | 新快照默认 `format_version = 2`（记录 `captured_zone` 与本地钟表时间）；恢复 v1 快照自动按 `captured_zone` / 系统时区折算并在结果标注 `legacyTimestampCompatApplied: true` |
+
+## 四（补）、已落地安全升级与治理能力（2026-12，V75–V79）
+
+- **安全发布与回退**：线上/草稿云表结构与策略隔离（含空云表快照、`draft_hidden` 保护默认占位 `notes` 表）；提审配置指纹与云服务状态漂移校验（`409 REVIEW_CONFIG_DRIFT` / `SUBMITTED_CLOUD_CONFIG_UNAVAILABLE`）；全栈服务旧「秒级回滚」统一复用正式发布回滚规则（拒绝仅预览构建 `409 VERSION_NOT_PUBLISHED`）；应用级发布生命周期锁 `app_publish_lock`（`409 PUBLISH_IN_PROGRESS`）；三类恢复入口分离；发布与回退自动备份结果持久化可回查。
+- **双态展示**：桌面应用列表分离发布状态（`线上 V3 已发布`）、真实运行健康（`liveHealth`：`可用`/`休眠中`/`异常`，无实时探测时不伪造）与草稿状态（如 `草稿 V4 修改失败`）。
+- **多角色权限与交接**：声明式菜单权限与行级 RBAC（`ownerField` / `assigneeField` / `readRoles` / `writeRoles` / `readAllRoles` / `readAllMenus`）；预览 `?__as=member:<login>` 映射真实 `app_user.id`；6 大类应用交接预检、转移报告与工作台「交接体检」弹窗（含原子回滚写探针）。
+- **应用内 AI 助手可信度**：`cloud/metrics.json` 统一指标口径；单气泡唯一核验主数字（`reset_delta` + `canonicalContent` 原位纠偏并净化下轮历史）；明确区分表总行数/命中行数/实际返回数/分组数与 `partial` 部分数据告警；全局加权 `avg`/`min`/`max`；逐来源真实凭据身份溯源；`verified_metric` 丢帧经 `done` 恢复或标记未完成禁止导出；图表 PNG / 表格 CSV 统一导出保护与公式注入转义。
+- **创造与修改自主性**：独立开工授权守卫（拦截纯咨询、引号提及、疑问句、`开始做之前…` 及模型误吐 `[[build]]`）；`conversation.build_wait_state`（V78）跨轮持久化等待补料；计划阶段结合上文判断 `没问题`；运行/暂停/待确认态短句只读问答；两阶段真实纠偏状态（`已收到` → 执行端 `steer_applied` 后 `已用于本轮`）；局部修改 `CompletionCard` 展示真实改动、验证结果与版本回退入口。
+- **管理侧可观测**：单应用累计 Token 消耗统计；预览路由 `/p/{buildId}/` 强制签名授权（`PreviewGrantService`）。
 
 ## 五、可优化与扩展项（建议的优先级）
 

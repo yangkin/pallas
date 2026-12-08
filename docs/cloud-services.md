@@ -20,7 +20,7 @@
 
 | 场景 | 地址 | 身份 |
 | --- | --- | --- |
-| 预览（`/p/{buildId}/`） | `/cloud/{appId}/...`、`/cloud/{appId}/fn/...`、`/cloud/{appId}/ai/chat` | 页面注入的短期应用令牌；预览路由栏可切换模拟身份：管理员（作者本人）/ 普通员工 / 未登录 |
+| 预览（`/p/{buildId}/`） | `/cloud/{appId}/...`、`/cloud/{appId}/fn/...`、`/cloud/{appId}/ai/chat` | 须通过 `PreviewGrantService` 签名授权；页面注入短期应用令牌；预览路由栏可切换模拟身份：管理员 / 普通员工 / `member:<login>`（自动映射真实 `app_user.id`，未建档回退 `preview:<login>`） / 未登录 |
 | 发布站点（应用子域名） | 同源 `/__zhiye/db/...`、`/__zhiye/storage...`、`/__zhiye/fn/...`、`/__zhiye/ai/chat`、`/__zhiye/source/...`、`/__zhiye/me` | 站点会话 cookie（host-only，只在这个应用的子域名上有效）；**HTML 里不放任何令牌** |
 
 SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云服务、绑定了数据源、或构建产物里用到 `zhiye.ai` / `zhiye.fn` 时）。
@@ -56,7 +56,18 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
   | `function_write` | 所有人可看，仅云函数可写（前端禁止增删改） |
 
   `transitions.by`：`anyone` / `admin` / `owner` / `function`（只允许云函数改）。新记录的状态只能是流程起点。
-- 错误：未知字段、类型不符、违反规则返回 400（中文说明，`code` 如 `CLOUD_BAD_VALUE`）；401 需要登录，403 没有权限。
+- **菜单权限与多角色声明式行级 RBAC**：`cloud/policies.json` 支持声明 `menus`、`roles` 以及表级 `allowMenus`、`allowRoles`、`readRoles`、`writeRoles`、`readAllRoles`、`readAllMenus`、`ownerField`、`assigneeField`（`own`/`own_admin_read` 表配置 `assigneeField` 后，本人创建或指派给本人的记录可读写，禁止非管理员篡改 `ownerField`，删除保持严格仅创建人可删；`readAllRoles`/`readAllMenus` 允许主管等角色只读汇总全部行）。
+- **统一指标口径（`cloud/metrics.json`，可选）**：集中声明业务指标的名称、目标表、过滤口径与时间范围，供应用内 AI 助手按版本隔离读取（发布态严格读 `publishedVersionId`）。
+- **线上/草稿结构与策略隔离（V75–V79）**：
+  - `app_cloud_table` 同时维护草稿列/策略（`columns`/`policy`）与线上快照列/策略（`published_columns`/`published_policy`），`app.published_cloud_state` 明确区分 `initialized`（含空云表上线）、`reconciled_from_git` 与 `uninitialized`；跨 JVM（`api:8080` 与 `site:8083`）元数据缓存以 `publishedCacheScope`（`published_version_id:published_cloud_state:updated_at`）为键，回退或上线即时失效。
+  - 若线上旧版仍在使用默认占位 `notes` 表，草稿新增正式 `cloud/schema.sql` 表时不会物理删除 `notes`，而是标记 `draft_hidden = true` 仅从草稿隐藏，确保线上旧版 `notes` 读写不断。
+  - 老应用升级由 `LegacyReleaseReconciler` 结合 Git 历史与最近已批准的 `publish_request` 自动对齐线上快照；`V79` 自动纳入「同代码版本但在控制台改过访问名单」的存量应用，生成 `effectivePublished`、`verifiedBasis`、`pendingDiffs`、`manualReviewItems`。
+- **业务数据快照与恢复（`CloudDataSnapshotService`）**：
+  - 恢复前先取应用级咨询锁（并发双恢复返回 `409 RESTORE_IN_PROGRESS`）并按表名字典序 `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE`（并发写超时返回 `503 CLOUD_DATA_RESTORING`），再强制生成可用恢复前快照（超限/失败返回 `409 PRE_RESTORE_BACKUP_OVERSIZE` / `PRE_RESTORE_BACKUP_FAILED` 并中止恢复，原表数据零损失）。
+  - 发布与回退的自动备份在独立 `REQUIRES_NEW` 事务中执行（位于 `apps.lock(appId)` 之前以避免外键自死锁），结果持久化到 `app_release_snapshot`（`succeeded` / `skipped_oversize` / `failed` / `not_applicable`）。
+  - 时间字段往返：`format_version = 2` 记录 `captured_zone`；`timestamp without time zone` 按本地钟表时间 `LocalDateTime` 序列化/回写，`timestamptz` 按精确 `Instant` 往返，`date` 按 `YYYY-MM-DD` 往返；恢复旧版 `format_version = 1` 快照时自动将带 `Z`/偏移量的 `timestamp` 字符串折算回 `captured_zone`（默认系统时区）并在返回中标注 `legacyTimestampCompatApplied: true`。
+- **聚合查询增强**：`CloudService.aggregate()` 的 `where` 支持 JSON 数组（如 `status__in: ["待处理","处理中"]`）；`dateGroupBy` 同时兼容 `column`/`unit` 与 `field`/`grain`；对 `timestamp`/`timestamptz` 列传入纯日期 `YYYY-MM-DD` 时自动展开为本地整天半开区间 `[start, nextDay)`。
+- 错误：未知字段、类型不符、违反规则返回 400（中文说明，`code` 如 `CLOUD_BAD_VALUE`）；401 需要登录，403 没有权限（菜单越权 `MENU_FORBIDDEN`），409 并发/快照冲突，503 恢复锁表超时。
 - 数据控制台（工作台「云服务」→ 数据 / 文件 / 函数 / 访问设置）：表格查看与编辑、CSV / Excel 导入导出、清空测试数据、切换预设、文件管理、函数调用记录。接口在 `CloudConsoleController`（`/api/apps/{id}/cloud/console/...`、`/api/apps/{id}/access`）。
 
 ## 5. 云函数（`FunctionService`）
@@ -83,6 +94,9 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 | `server/.../site/SiteFilter.java` | 预览 / 发布站点、SDK 注入、同源 `/__zhiye/*`、登录拦截 |
 | `server/.../cloud/FunctionService.java`、`FnApiController.java` | 云函数执行与 `ctx` 回调接口 |
 | `server/.../cloud/AppAiService.java` | 应用内 AI 代理 |
-| `web/src/workbench/CloudConsole.tsx` | 数据控制台与访问设置 |
+| `server/.../cloud/CloudDataSnapshotService.java` | 业务数据快照（v2 时间往返与 v1 兼容）、强制前置备份、并发恢复锁与 `REQUIRES_NEW` 自动备份 |
+| `server/.../cloud/LegacyReleaseReconciler.java` | 存量老应用线上快照对齐与同版本控制台改名单审计 |
+| `server/.../app/ReleaseSnapshotService.java` | 发布预检、配置指纹与云状态漂移评估、持久化发布/回退历史 |
+| `web/src/workbench/CloudConsole.tsx` | 数据控制台、业务数据快照恢复与访问/RBAC 设置 |
 
-测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`。
+测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`、`AppMenuAndDataPermissionTest`、`Phase1SafeUpgradeTest`、`GroupAHardeningTest`、`GroupBRbacAndHandoverTest`、`FinalClosureReleaseAndDataTest`。

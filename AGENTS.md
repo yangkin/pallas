@@ -139,3 +139,12 @@
 - 输入框弹窗用 `promptDialog`（`components/ConfirmDialog.tsx`），不用 `window.prompt`。
 - 登录失效：`api/client.ts onAuthExpired`，401 `UNAUTHORIZED` 整页跳 `/login?error=expired`，`PLATFORM_TOKEN_INVALID` 直接重走统一认证；一次页面加载只跳一次。用例 `e2e/qa-auth-expiry.mjs`（模拟内网实例，起法见 `docs/testing.md`）。
 - 页面巡检 `e2e/layout-audit.mjs`：三种宽度截图 + 横向溢出 / 小于 11px 文字 / 控制台错误 / 会话页一屏布局；改样式后跑一遍。
+
+## 安全升级、RBAC、助手与自主性备忘（2026-12，V75–V79）
+- **管理员令牌请求头**：本地/运维调 `/api/admin/**` 使用 `X-Zhiye-Admin-Token`（不是 `X-Admin-Token`）；匿名模式浏览器访问 `/admin` 默认拦截非白名单空间（需配置 `ZHIYE_ADMIN_ALLOW_WORKSPACES` 或 SSO 管理员）。
+- **预览路由安全**：`/p/{buildId}/` 须携带 `PreviewGrantService` 签名授权参数，切勿改回未鉴权直发管理员云令牌。
+- **发布/回退锁顺序（防自死锁）**：`VersionService.publishInternal` 必须先在独立 `REQUIRES_NEW` 事务中调用 `CloudDataSnapshotService.captureAutoWithOutcome`，**之后**再调用 `apps.lock(appId)`（`FOR UPDATE`）；否则子连接插入 `app_cloud_data_snapshot` 校验 `app_id` 外键（`FOR KEY SHARE`）会与当前事务的 `FOR UPDATE` 发生单线程自死锁。外层统一由 `AppService.withPublishLifecycleLock`（同 JVM `ReentrantLock.tryLock` + 跨实例 `app_publish_lock` 短事务租约）串行化 `publish` / `adminApprove` / `rollbackLive` / `unpublish` 及全栈运行时 deploy/stop。
+- **占位 `notes` 表保护**：线上 `published_version_id` 仍发布 `notes` 时，草稿新增正式 `schema.sql` 表只设 `app_cloud_table.draft_hidden = true`（不删物理表、不置空 `columns`）；草稿查询过滤 `and not draft_hidden`，线上查询保留。
+- **跨 JVM 缓存失效**：`CloudService` 线上表元数据缓存以 `publishedCacheScope`（`published_version_id:published_cloud_state:updated_at`）为键，保证 `api:8080` 与 `site:8083` 切版/回退即时生效。
+- **快照时间格式**：`app_cloud_data_snapshot` 新增 `format_version`（新快照 `2`）与 `captured_zone`；`timestamp` 存无时区本地钟表时间 `LocalDateTime`，`timestamptz` 存 `Instant`，`date` 存 `YYYY-MM-DD`；恢复 `format_version <= 1` 时自动兼容旧 `Z`/偏移量格式。
+- **两阶段纠偏与开工授权**：`POST /api/tasks/{id}/steer` 接收时一律先返 `deliveryStatus: "received"`（`已收到`），等 `runner/src/agent.mjs` 在 `session.steer` 完成后发 `steer_applied` 才升为 `applied_current_turn`（`已用于本轮`）。创造页 `ChatPage.tsx` 的 `export const DEFER_BUILD_REQUEST` 与 `START_REQUEST` 需保持单行字面正则以兼容 `web/tests/deferBuildGuard.test.ts`；未通过 `hasExplicitBuildAuthorization` 时服务端与前端双重拦截 `[[build...]]`。

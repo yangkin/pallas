@@ -71,11 +71,21 @@ public class ConversationService {
     public record Prepared(String workspaceId, String conversationId, String content,
                            List<String> skillAppIds, List<JsonNode> history, String type,
                            List<AskAttachments.Attached> assets, String sourceContext,
-                           String buildWaitState) {
+                           String buildWaitState, boolean buildAuthorized) {
+        public Prepared(String workspaceId, String conversationId, String content,
+                        List<String> skillAppIds, List<JsonNode> history, String type,
+                        List<AskAttachments.Attached> assets, String sourceContext,
+                        String buildWaitState) {
+            this(workspaceId, conversationId, content, skillAppIds, history, type, assets, sourceContext, buildWaitState,
+                    !ConversationRepository.WAIT_MATERIALS.equals(buildWaitState)
+                            && AskService.canEmitBuildDirective(content, false));
+        }
+
         public Prepared(String workspaceId, String conversationId, String content,
                         List<String> skillAppIds, List<JsonNode> history, String type,
                         List<AskAttachments.Attached> assets, String sourceContext) {
-            this(workspaceId, conversationId, content, skillAppIds, history, type, assets, sourceContext, ConversationRepository.WAIT_IDLE);
+            this(workspaceId, conversationId, content, skillAppIds, history, type, assets, sourceContext,
+                    ConversationRepository.WAIT_IDLE, AskService.canEmitBuildDirective(content, false));
         }
     }
 
@@ -245,7 +255,7 @@ public class ConversationService {
     }
 
     private static final java.util.regex.Pattern ANY_BUILD_MARKER =
-            java.util.regex.Pattern.compile("\\[\\[build(?::[^\\]]*)?\\]\\][ \\t]*\\r?\\n?");
+            java.util.regex.Pattern.compile("\\[\\[build(?::[^\\]]*)?\\]\\][ \\t]*\\r?\\n?", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /** 去掉回答中任意位置的 [[build:...]] 标记（用于等待补充材料状态下的严格拦截，保留正常正文换行）。 */
     public static String stripAllBuildMarkersInline(String content) {
@@ -258,6 +268,11 @@ public class ConversationService {
         return stripAllBuildMarkersInline(content).trim();
     }
 
+    /** 检查文本中是否包含任意 [[build...]] 标记。 */
+    public static boolean containsBuildMarker(String content) {
+        return content != null && !content.isEmpty() && ANY_BUILD_MARKER.matcher(content).find();
+    }
+
     /** 判断本轮消息后会话的 build_wait_state 应迁移到哪个状态。 */
     public static String resolveNextBuildWaitState(String currentState, String userContent) {
         String cur = (currentState == null || currentState.isBlank()) ? ConversationRepository.WAIT_IDLE : currentState;
@@ -265,7 +280,7 @@ public class ConversationService {
             return ConversationRepository.WAIT_MATERIALS;
         }
         if (ConversationRepository.WAIT_MATERIALS.equals(cur)) {
-            return AskService.shouldForceStartBuild(userContent)
+            return AskService.hasExplicitBuildAuthorization(userContent, true)
                     ? ConversationRepository.WAIT_READY
                     : ConversationRepository.WAIT_MATERIALS;
         }
@@ -332,11 +347,14 @@ public class ConversationService {
         } else {
             repo.touch(id);
         }
+        boolean wasWaiting = ConversationRepository.WAIT_MATERIALS.equals(prevWaitState);
+        boolean buildAuthorized = !ConversationRepository.WAIT_MATERIALS.equals(nextWaitState)
+                && AskService.canEmitBuildDirective(content, wasWaiting);
         String type = body == null ? "" : body.path("type").asText("");
         String sourceSummary = dataSources.conversationSummary(ws, sourceIds(conversation.sourceIds()));
         String combinedContext = (sourceSummary == null ? "" : sourceSummary) + historicalAssetsCtx;
         return new Prepared(ws, id, content, skillAppIds, history, Catalog.TYPES.contains(type) ? type : null, attached,
-                combinedContext, nextWaitState);
+                combinedContext, nextWaitState, buildAuthorized);
     }
 
     /** 只有回答完整产生后才保存 assistant；会话已被删除时不写回。 */

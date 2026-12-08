@@ -440,3 +440,70 @@ interface Selection {
 | DELETE | `/api/admin/templates/{id}` | 管理员从灵感社区下架并清理作品快照与压缩包 |
 | PATCH | `/api/admin/feedbacks/{id}` | 更新用户反馈分诊状态（`open` / `in_progress` / `resolved` / `ignored`）与 `adminNote` 管理员备注 |
 | POST | `/api/admin/rate-limits/clear` | 清理 `rate_limit_hit` 限流计数记录（可传 `{ "bucket": "..." }` 按桶清理或全清） |
+
+## 安全升级、并发锁、交接与 AI 助手契约（2026-12 新增，V75–V79）
+
+> 管理员接口除 SSO 管理员会话外，本地/运维支持请求头 `X-Zhiye-Admin-Token` 鉴权。预览路由 `/p/{buildId}/` 须携带服务端签名的预览授权参数（`PreviewGrantService`），未鉴权不再直发管理员云令牌。
+
+### 发布预检、统一回滚与发布记录
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/apps/{id}/release-preview` | 提审/上线前预检：返回 `versionId`/`versionNumber`、`previousPublishedVersion*`、`access`、`declaredMenus`/`declaredRoles`、`tableSchemas`/`tablePolicies`、`rowCounts`、`diffVsLive`、`verifySummary`、`configFingerprint`、`legacyReconcileAudit`、`cloudEnabled` |
+| GET | `/api/apps/{id}/releases` | 持久化发布与回退历史（`app_release_snapshot`），每条含 `source`/`actionKind`/`triggerKind`、`backupStatus`（`succeeded` / `skipped_oversize` / `failed` / `not_applicable`）、`backupSnapshotId`、`backupDetail`，刷新后可回查 |
+| GET | `/api/apps/{id}/versions/{versionId}/rollback-preview` | 线上切回旧版预检，返回目标版本差异与 `estimatedBackupStatus`（`will_backup` / `may_skip_oversize`） |
+| POST | `/api/apps/{id}/versions/{versionId}/rollback-live` | 统一线上切回入口（受应用级发布生命周期锁保护）：同步切换运行服务（全栈）、`published_version_id`、`deployment`、已发布访问/策略快照并写入 `app_release_snapshot` 与 `autoBackup` |
+| GET | `/api/apps/{appId}/service/releases` | 全栈服务构建/发布记录；每条含 `versionNumber`、`formallyPublished`、`isCurrentLive`、`rollbackable`（仅**曾正式上线**且非当前线上版本的成功记录为 `true`）、`rollbackBlockedReason` |
+| POST | `/api/apps/{appId}/service/releases/{releaseId}/rollback` | 复用统一 `rollbackLive` 规则；对未正式上线的预览构建返回 `409 VERSION_NOT_PUBLISHED` |
+| POST | `/api/apps/{appId}/service/promote` | 预览零重建晋升上线；开启发布审核时返回 `403 PUBLISH_REVIEW_REQUIRED`，关闭时走统一 `publishApproved` 并写 `app_release_snapshot` |
+| GET | `/api/admin/publish-requests/{reqId}` | 查询单条发布审核单最新详情（含实时 `configDrift`：`submittedCloudEnabled`/`currentCloudEnabled`/`submittedCloudUnavailable`/`cloudDriftReason`/`missingTables`/`incompatibleColumns`/`canApplySubmitted`/`canApplyCurrent`） |
+| POST | `/api/admin/publish-requests/{reqId}/approve` | 支持 `applyMode`（`submitted` / `current`）与 `expectedFingerprint`（传入必验，防二次漂移）；返回 `autoBackup` 与 `effectiveSnapshot` |
+
+### 业务数据快照与恢复
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET / POST | `/api/apps/{id}/cloud/console/snapshots` | 查询 / 手动创建业务数据快照（`format_version = 2` + `captured_zone`；`timestamp` 按本地钟表时间 `LocalDateTime`、`timestamptz` 按精确 `Instant`、`date` 按 `YYYY-MM-DD` 存储，恢复时兼容 `format_version = 1` 旧快照） |
+| POST | `/api/apps/{id}/cloud/console/snapshots/{snapId}/restore` | 恢复前先获取应用级咨询锁 + 按表名字典序 `ACCESS EXCLUSIVE` 表锁，再**强制生成可用的恢复前快照**；超限/异常直接中止并保留原表数据 |
+
+### 应用交接预检与接手人体检
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/admin/apps/{id}/handover-preview?target=&includeDataSources=true` | 管理员只读交接预检（不创建目标空间）：返回归属人、备用联系人、线上/草稿版本、6 大类依赖（`code` / `liveSite` / `cloudData` / `dataSources` / `feishuConnectors` / `scheduledTasks`）、`requiresReauth` 与 `recoveryActions` |
+| GET | `/api/apps/{id}/handover-preview?target=&includeDataSources=true` | 归属人只读交接预检 |
+| POST | `/api/admin/apps/{id}/transfer` | 单应用转移：返回 `handoverReport`（含 6 大类 `preStatus → postStatus`、`unboundDataSources`、`unlinkedConnectors`、`affectedTriggers`、`recoveryActions`），并在 `message` 写入 `role='system'` 交接通知 |
+| POST | `/api/apps/{id}/handover-verify` | 接手人实时体检（可选 `{ "testWrite": true }` 执行 `REQUIRES_NEW` 原子回滚写探针）；每项检查带 `verificationScope`（`live_read_write_probe` / `live_read_probe` / `db_record` / `config_only`）、`verificationScopeLabel` 与 `nextManualStep` |
+
+### 会话等待态、进度只读查询与两阶段纠偏
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/conversations/{id}` | 新增 `buildWaitState`（`idle` / `waiting_materials` / `ready_to_build` / `building`）、`buildWaitReason`、`buildWaitUpdatedAt` |
+| POST | `/api/conversations/{id}/ask` | SSE `done` 新增 `buildAuthorized`、`buildWaitState`、`buildBlockedReason`；未获显式开工授权时流式与落库均剥离任何 `[[build...]]` 标记 |
+| GET | `/api/tasks/{id}/progress-summary` | 只读任务进度摘要（不触发 `steer` 或排队） |
+| POST | `/api/tasks/{id}/steer` | 两阶段状态：运行中立即返回 `{ steerId, deliveryStatus: "received", deliveryLabel: "已收到", deliveryDetail }`；执行端采纳后通过 SSE `steer_applied` 升为 `applied_current_turn`（`已用于本轮`）；`VERIFYING`/`COMMITTING` 或未消费降级为 `steer_deferred` / `queued_next_round`（`已安排到下一轮`） |
+
+### 应用内 AI 助手 SSE 扩展（`/cloud/{appId}/assistant/chat` 与 `/__zhiye/assistant/chat`）
+
+- `step_done` 新增 `ok: boolean`（失败步骤前端渲染 `✗`）。
+- 新增 `verified_metric` 事件：结构化核验指标，包含 `value`（多组无权重 `avg` 时可为 `null`）、`aggregationOp`、`totalRows`/`sourceTotalRows`、`matchedRows`、`returnedRows`、`groupCount`/`returnedGroupCount`、`truncated`/`groupTruncated`/`partial`、`coverageNote`、`groups`。
+- `provenance.sources[]` 逐来源携带真实凭据身份：`authIdentity`（`visitor` / `connector` / `app_credential` / `repo_snapshot` / `page_dom`）、`authLabel`、`totalRows`、`returnedRows`、`partial`。
+- `done` 附带 `canonicalContent`（当 `DIRECT_LOOKUP` 正文与核验主数字冲突时，先推 `reset_delta` + `delta(canonicalContent)` 再写此字段，确保单气泡唯一结论与下轮干净历史）、`verifiedCorrected`、`verifiedValue`、`verifiedMetrics`、`expectedVerifiedMetric`（`verified_metric` 丢帧时从 `done` 恢复；预期存在但缺失时前端标记 `incomplete: VERIFIED_METRIC_MISSING` 并禁止导出）。
+- `POST .../assistant/push-feishu` 对匿名/未登录调用返回 `401 AUTH_REQUIRED`。
+- `/api/apps` 摘要分离 `publishedVersion` 与真实运行健康 `liveHealth`（仅发布记录时 `status="unknown", source="publish_record"`）；`/api/dashboard` 新增单应用累计 Token 消耗统计。
+
+### 新增关键错误码
+
+| HTTP | code | 含义 |
+|---|---|---|
+| 409 | `PUBLISH_IN_PROGRESS` | 同一应用正在执行另一项上线 / 回退 / 下线操作（`app_publish_lock`） |
+| 409 | `VERSION_NOT_PUBLISHED` | 目标全栈服务版本仅预览构建、从未正式上线，禁止直接回滚 |
+| 409 | `ALREADY_REVIEWED` | 发布审批单已被其他管理员处理（返回处理人与终态） |
+| 409 | `REVIEW_CONFIG_DRIFT` | 管理员打开差异后配置再次变化，须刷新指纹后重新确认 |
+| 409 | `SUBMITTED_CLOUD_CONFIG_UNAVAILABLE` | 选择按提审快照发布，但云服务已关闭或物理表/列已不兼容 |
+| 409 | `RESTORE_IN_PROGRESS` | 同一应用正在执行另一笔业务数据恢复 |
+| 409 | `PRE_RESTORE_BACKUP_OVERSIZE` / `PRE_RESTORE_BACKUP_FAILED` | 恢复前强制备份超限或失败，已中止恢复且原表数据完全保留 |
+| 409 | `BUILD_ALREADY_STARTED` | 同一会话重复使用新幂等键触发建应用 |
+| 409 | `CLOUD_CONCURRENT_CONFLICT` | 云表写入遇到并发死锁/序列化冲突（PG `40P01`/`40001`） |
+| 503 | `CLOUD_DATA_RESTORING` / `CLOUD_BUSY` | 云表因数据恢复锁表超时（PG `55P03`）或查询取消（`57014`），提示稍后重试 |

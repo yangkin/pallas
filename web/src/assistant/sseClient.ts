@@ -21,9 +21,30 @@ export interface AssistantRuntimeCfg {
   };
 }
 
+export type SourceAuthIdentity =
+  | 'visitor'
+  | 'connector'
+  | 'app_credential'
+  | 'repo_snapshot'
+  | 'page_dom'
+  | string;
+
+export interface ProvenanceSource {
+  name: string;
+  kind: string;
+  rows?: number;
+  totalRows?: number;
+  returnedRows?: number;
+  partial?: boolean;
+  scope?: string;
+  authIdentity?: SourceAuthIdentity;
+  authLabel?: string;
+}
+
 export interface ProvenancePayload {
   visitorScope?: string;
-  sources?: { name: string; kind: string; rows?: number; scope?: string }[];
+  visitorRoles?: string[];
+  sources?: ProvenanceSource[];
 }
 
 export interface DoneMeta {
@@ -34,6 +55,11 @@ export interface DoneMeta {
   completedSteps?: string[];
   uncompletedStep?: string;
   retryable?: boolean;
+  canonicalContent?: string;
+  verifiedCorrected?: boolean;
+  verifiedValue?: number | null;
+  verifiedMetrics?: Record<string, unknown>[];
+  expectedVerifiedMetric?: boolean;
 }
 
 export class AssistantStreamError extends Error {
@@ -135,6 +161,9 @@ export async function streamAssistantChat(
       const completedSteps = Array.isArray(data.completedSteps)
         ? data.completedSteps.map((x) => String(x ?? '').trim()).filter(Boolean)
         : undefined;
+      const verifiedMetrics = Array.isArray(data.verifiedMetrics)
+        ? data.verifiedMetrics.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        : undefined;
       handlers.onDone?.({
         tokens: typeof data.tokens === 'number' ? data.tokens : undefined,
         incomplete: data.incomplete === true,
@@ -143,6 +172,13 @@ export async function streamAssistantChat(
         completedSteps,
         uncompletedStep: typeof data.uncompletedStep === 'string' ? data.uncompletedStep : undefined,
         retryable: typeof data.retryable === 'boolean' ? data.retryable : undefined,
+        canonicalContent: typeof data.canonicalContent === 'string' ? data.canonicalContent : undefined,
+        verifiedCorrected: typeof data.verifiedCorrected === 'boolean' ? data.verifiedCorrected : undefined,
+        verifiedValue:
+          typeof data.verifiedValue === 'number' || data.verifiedValue === null ? data.verifiedValue : undefined,
+        verifiedMetrics,
+        expectedVerifiedMetric:
+          typeof data.expectedVerifiedMetric === 'boolean' ? data.expectedVerifiedMetric : undefined,
       });
     } else if (ev === 'error') {
       const completedSteps = Array.isArray(data.completedSteps)

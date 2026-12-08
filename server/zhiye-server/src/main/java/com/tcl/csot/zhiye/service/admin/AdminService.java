@@ -1695,6 +1695,9 @@ public class AdminService {
         ownershipCheck.put("versionCount", versionCount);
         ownershipCheck.put("currentVersion", currentVer);
         ownershipCheck.put("summary", "已确认当前工作空间持有编辑与管理归属（共 " + versionCount + " 个版本）");
+        ownershipCheck.put("verificationScope", "db_record");
+        ownershipCheck.put("verificationScopeLabel", "归属记录核验");
+        ownershipCheck.put("nextManualStep", null);
         checks.put("ownership", ownershipCheck);
 
         // 2. liveSite
@@ -1732,6 +1735,11 @@ public class AdminService {
         liveSiteCheck.put("summary", published
                 ? ("线上站点可访问快照正常（" + siteUrl + "，访问级别 " + accessLevel + "）")
                 : "应用尚未发布线上站点");
+        liveSiteCheck.put("verificationScope", "config_only");
+        liveSiteCheck.put("verificationScopeLabel", "仅配置检查");
+        liveSiteCheck.put("nextManualStep", published
+                ? "请打开线上链接用普通成员账号登录并走通一条核心业务（当前仅核验数据库发布快照与访问配置，未发起外部 HTTP 探测）"
+                : "应用尚未上线；如需对外提供服务，请先在工作台预览核验后点击右上角「发布」");
         checks.put("liveSite", liveSiteCheck);
 
         // 3. cloudData（真实逐表读检查 + 可选原子回滚写探针）
@@ -1751,6 +1759,9 @@ public class AdminService {
             cloudCheck.put("totalRows", 0L);
             cloudCheck.put("tables", List.of());
             cloudCheck.put("summary", "未启用云数据库");
+            cloudCheck.put("verificationScope", "config_only");
+            cloudCheck.put("verificationScopeLabel", "仅配置检查");
+            cloudCheck.put("nextManualStep", "当前未启用平台云数据库；如为全栈托管应用，请前往「服务托管 → PostgreSQL 控制台」核验表数据");
         } else {
             String schema = cloudRow[1];
             List<String> tableNames = jdbc.sql("select name from app_cloud_table where app_id = ? order by name")
@@ -1800,6 +1811,25 @@ public class AdminService {
                     ? ("云数据库读取校验通过（" + tableNames.size() + " 张表，共 " + totalRows + " 条记录"
                             + (testWrite ? "；写入探针已通过并原子回滚" : "") + "）")
                     : "云数据库读写校验存在异常，请检查表结构或数据库权限");
+            if (testWrite) {
+                cloudCheck.put("verificationScope", "live_read_write_probe");
+                cloudCheck.put("verificationScopeLabel", cloudWriteOk ? "已执行实时读写探针（已回滚）" : "实时读写探针异常");
+                Object wpObj = cloudCheck.get("writeProbe");
+                String wpMode = wpObj instanceof Map<?, ?> wm ? Objects.toString(wm.get("mode"), "") : "";
+                if (!allCloudOk) {
+                    cloudCheck.put("nextManualStep", "请检查云数据库表结构、字段约束或数据库角色权限后重新运行写入探针");
+                } else if ("table_privilege_fallback".equals(wpMode) || "schema_privilege".equals(wpMode)) {
+                    cloudCheck.put("nextManualStep", "表存在自定义约束或尚无业务表，已核验数据库写权限；建议在线上用测试数据实测一次新增与删除");
+                } else {
+                    cloudCheck.put("nextManualStep", null);
+                }
+            } else {
+                cloudCheck.put("verificationScope", "live_read_probe");
+                cloudCheck.put("verificationScopeLabel", "已执行实时只读查表");
+                cloudCheck.put("nextManualStep", allCloudOk
+                        ? "如需验证写入链路，可点击「运行体检 + 写入探针（自动回滚）」执行零污染写入测试"
+                        : "部分云表读取失败，请检查物理表状态与 Schema 权限");
+            }
         }
         checks.put("cloudData", cloudCheck);
 
@@ -1913,6 +1943,13 @@ public class AdminService {
         dsCheck.put("summary", dsBroken > 0
                 ? ("存在 " + dsBroken + " 个数据源不可用或待重新绑定")
                 : (dsItems.isEmpty() ? "未绑定外部数据源" : ("全部 " + dsItems.size() + " 个绑定数据源均可在当前空间正常调用")));
+        dsCheck.put("verificationScope", "config_only");
+        dsCheck.put("verificationScopeLabel", "仅配置检查");
+        dsCheck.put("nextManualStep", dsBroken > 0
+                ? "请前往「生态中心 → 数据源」重新绑定缺失或跨空间的数据源，并点击「测试调用」确认外部接口连通"
+                : (dsItems.isEmpty()
+                        ? "当前未绑定外部数据源，无需额外核验"
+                        : "请在「生态中心 → 数据源」逐一执行测试调用，确认外部接口凭据与网络连通（当前仅核验归属与鉴权配置）"));
         checks.put("dataSources", dsCheck);
 
         // 5. feishuConnectors
@@ -2003,6 +2040,13 @@ public class AdminService {
         feishuCheck.put("summary", connBroken > 0
                 ? ("存在 " + connBroken + " 个飞书连接器待重新授权或绑定")
                 : (connItems.isEmpty() ? "无待处理的飞书连接器引用" : ("全部 " + connItems.size() + " 个飞书连接器均已就绪")));
+        feishuCheck.put("verificationScope", "config_only");
+        feishuCheck.put("verificationScopeLabel", "仅配置检查");
+        feishuCheck.put("nextManualStep", connBroken > 0
+                ? "请前往「生态中心 → 企业连接器」重新授权或绑定飞书连接器，并向飞书群发送测试消息确认有效"
+                : (connItems.isEmpty()
+                        ? "当前无飞书连接器引用，无需额外核验"
+                        : "请在生态中心向飞书群发送一条测试消息确认机器人凭据有效（当前仅核验绑定关系与 OAuth 配置）"));
         checks.put("feishuConnectors", feishuCheck);
 
         // 6. scheduledTasks
@@ -2070,9 +2114,17 @@ public class AdminService {
         tasksCheck.put("enabledCount", triggers.stream().filter(TriggerRow::enabled).count());
         tasksCheck.put("needsReauthCount", taskBroken);
         tasksCheck.put("items", taskItems);
+        long enabledTaskCount = triggers.stream().filter(TriggerRow::enabled).count();
         tasksCheck.put("summary", taskBroken > 0
                 ? ("存在 " + taskBroken + " 个启用中的触发器指向无效或跨空间连接器")
                 : (taskItems.isEmpty() ? "未配置定时任务或触发器" : "全部启用中的触发器依赖均已就绪"));
+        tasksCheck.put("verificationScope", "config_only");
+        tasksCheck.put("verificationScopeLabel", "仅配置检查");
+        tasksCheck.put("nextManualStep", taskBroken > 0
+                ? "请前往「云服务 → 自动化触发器」改绑本空间连接器或停用失效触发器"
+                : (enabledTaskCount > 0
+                        ? "请在「云服务 → 自动化触发器」手动试跑一次关键任务，确认定时/事件动作实际执行成功"
+                        : "当前无启用中的定时任务或触发器，无需额外核验"));
         checks.put("scheduledTasks", tasksCheck);
 
         boolean needsReauth = !recoveryActions.isEmpty();
@@ -2089,6 +2141,9 @@ public class AdminService {
         out.put("actor", actor == null || actor.isBlank() ? ws : actor);
         out.put("checks", checks);
         out.put("recoveryActions", recoveryActions);
+        if (testWrite && cloudCheck.containsKey("writeProbe")) {
+            out.put("writeProbe", cloudCheck.get("writeProbe"));
+        }
         return out;
     }
 

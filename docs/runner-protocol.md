@@ -199,6 +199,7 @@ runner 保留最近的消息用于回放（最多 4096 条 / 8 MB）。Java 记�
 | `thinking_end` | `durationMs` | 一段思考结束（超过 20 KB 上限后也照常发送） |
 | `turn` | `n` | 第几轮 |
 | `log` | `line` | 构建、安装等过程输出（节流，每秒最多 5 条） |
+| `steer_applied` | `steerId, text` | runner 在 `await session.steer(cmd.text)` 实际采纳纠偏指令后发出；Java 转发为 `deliveryStatus: "applied_current_turn"`（`已用于本轮`）。在此之前服务端接收请求仅返回 `received`（`已收到`）；若任务进入 `VERIFYING`/`COMMITTING` 或结束仍未消费，Java 发出 `steer_deferred`（`queued_next_round` / `已安排到下一轮`） |
 
 **`tool` 结束事件的 `detail`**（路径都相对工作区；工作区绝对路径替换为 `.`，其他用户目录替换为 `~`，工作区外的文件只显示「（工作区外）/文件名」）：
 
@@ -243,7 +244,7 @@ runner 保留最近的消息用于回放（最多 4096 条 / 8 MB）。Java 记�
 
 - 只开放 `read`、`write`、`edit`、`bash` 四个内置工具和织页自己的 `todo_write`、`request_confirm`（技能项目没有）、`screenshot`（template / vue / static / vite 项目：构建一份不带编辑桥的产物，无头 Chrome 打开，返回截图——模型支持图片输入时返回图片，否则返回页面文字摘要和横向溢出、文字截断、控制台报错等布局问题；参数 `route`、`device: desktop|mobile`、`fullPage`。系统提示要求结束前至少截一次）；不加载工作区或用户目录里的任何扩展、技能、提示模板（用自定义 ResourceLoader，或关闭发现）。
 - 安全守卫（Pi `tool_call` 事件，返回 `{ block: true, reason }`）：
-  - 读写路径必须在工作区内（例外：可以**只读** `{agentDir}/skills/**`，织页把用户引用的技能放在这里）；禁止写 `node_modules/`、`.git/`、`.zhiye/`、`.pi/`、`.env*`、锁文件
+  - 读写路径必须在工作区内（例外：可以**只读** `{agentDir}/skills/**`，织页把用户引用的技能放在这里）；禁止写 `node_modules/`、`.git/`、`.zhiye/`、`.pi/`、`.env*`、锁文件；云服务允许写 `cloud/schema.sql`、`cloud/policies.json`、`cloud/metrics.json`（可选指标口径定义）及 `functions/*.ts`
   - 禁止修改 `package.json`（template / vue 项目）
   - bash 禁止：联网和安装（`npm i`/`npm install`/`pnpm`/`yarn`/`npx` 以外的下载、`curl`、`wget`、`git clone|push|pull|fetch`）、`sudo`、`rm -rf /` 或删除工作区以外的路径、启动长期运行的服务（`vite`/`npm run dev`/`npm start`）。允许 `npx tsc --noEmit`、`ls`、`cat`、`grep` 等
 - 系统提示（中文）：项目结构和约定（template：只改 `src/`、`public/`、`index.html`，以及开发skill 用的 `skill/`、技术文档用的 `docs/`；入口 `src/App.tsx`，组件放 `src/components/`；用 Tailwind；不引用外部网络资源；界面文字用中文；布局自适应；完成后用 `npx tsc --noEmit` 自查）；不要启动开发服务器；不要修改依赖；最后按任务指令要求的结构总结。vue 项目用对应的 Vue 3 约定：入口 `src/App.vue`，`<script setup lang="ts">`，路由只能用 `createWebHashHistory`，图表用 echarts，图标用 `@lucide/vue`，用 `npx vue-tsc --noEmit` 自查。

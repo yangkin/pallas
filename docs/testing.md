@@ -4,7 +4,7 @@
 
 | 层 | 位置 | 依赖 | 命令 |
 |---|---|---|---|
-| 前端类型检查 / 构建 | `web/` | — | `cd web && npx tsc --noEmit -p .`；`npm run build -w web` |
+| 前端类型检查 / 单测 / 构建 | `web/` | — | `cd web && npm test && npm run build`（含 `tsc -b`、主包与 `dist/cloud/assistant.js`） |
 | runner 单测 | `runner/test/*.test.mjs` | `runtime/template-cache`（`dev-up.sh` 会准备） | `cd runner && npm test` |
 | 黄金评测基准（离线 / 在线） | `evals/` | 离线：模板缓存 + Chrome；在线：本地 8080 | `node evals/run-eval.mjs --offline`；`node evals/run-eval.mjs --live` |
 | 服务端集成测试 | `server/zhiye-server/src/test` | PostgreSQL `zhiye_test`（5433）；假上游 / 假统一认证 / 假 runner 都在测试里 | 见下 |
@@ -60,4 +60,12 @@ mvn -o -q spring-boot:run -pl zhiye-server -Dspring-boot.run.profiles=api,dev,mo
 ## 4. 黄金评测与回归覆盖
 
 - 核心回归套件：`e2e/tests/ui-flows.spec.ts`、`api-core.spec.ts`、`api-tasks.spec.ts`、`api-import.spec.ts`、`api-cloud.spec.ts`、`ui-timeline.spec.ts`。
+- 2026-12 新增后端集成/单元测试套件：
+  - `Phase1SafeUpgradeTest`（`ctx_phase1`）：草稿/线上隔离、空云表快照、强制前置备份中止。
+  - `GroupAHardeningTest`（`ctx_group_a`）：恢复并发写窗口、并发双恢复、同角色键扩容、同版本改名单、自动备份可见性与并发审批/二次漂移。
+  - `GroupBRbacAndHandoverTest`（`ctx_group_b`）：三角色报修台账全链路 RBAC 与 6 大类交接预检/转移/体检/恢复闭环。
+  - `GroupCAssistantAccuracyTest`（纯 JUnit/Mockito）：5 行点检表时区与口径、单气泡唯一主数字与 `canonicalContent`、3/30 部分数据覆盖、全局加权 `avg`/`min`/`max`、日报查数/列解释意图、逐来源凭据身份与丢帧恢复。
+  - `GroupDAutonomyTest`（`ctx_group_d`）：独立开工授权、跨轮 `waiting_materials`、误判模型 `[[build]]` 剥离、计划态 `没问题` 上下文守卫、运行/暂停/待确认态短句与两阶段 `steer`。
+  - `FinalClosureReleaseAndDataTest`（`ctx_final_closure` + 临时 `ctx_legacy_v74_mig`）：全栈统一回滚与拒绝预览构建、应用级发布/回退/下线并发锁、默认 `notes` 隔离、提审后云状态变更拦截、`timestamp`/`timestamptz`/`date` v2 + v1 往返精度、真实 `V74 → V79` Flyway 迁移与交接体检 `verificationScope`。
+- 2026-12 新增前端单测：`web/tests/appStatus.test.ts`、`web/tests/assistantAccuracy.test.ts`、`web/tests/groupDAutonomy.test.ts`。
 - 12 个黄金业务场景评测集：`evals/cases.json`（覆盖 React CRUD、Recharts 看板、多页哈希路由、云数据库权限、云函数流水账本、应用内 AI、Vue 3 + ECharts、Python CLI 脚本、Skill 技能包、沙箱存储降级安全、390px 移动端适配、多轮增量修改）。在线评测完成后自动在 `runtime/eval-report.json` 输出通过率、平均耗时与 Token 消耗。

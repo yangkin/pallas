@@ -22,8 +22,15 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 独立云数据库业务数据快照与恢复服务（「恢复业务数据」）：
@@ -37,6 +44,12 @@ public class CloudDataSnapshotService {
     private static final int MAX_SNAPSHOTS_PER_APP = 20;
     private static final long MAX_SNAPSHOT_TOTAL_ROWS = 10_000L;
     private static final int MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024;
+    /** v2：按 PostgreSQL 列类型精确区分 timestamp（无时区本地墙钟 ISO）、timestamptz（UTC 瞬时 ISO）与 date（YYYY-MM-DD） */
+    public static final int CURRENT_FORMAT_VERSION = 2;
+    private static final DateTimeFormatter LOCAL_DT_BASE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+    private static final Pattern HAS_ZONE_OR_OFFSET = Pattern.compile("(?i)(?:Z|[+-]\\d{2}(?::?\\d{2})?)$");
+    private static final Pattern COMPACT_OFFSET_END = Pattern.compile("([+-]\\d{2})(\\d{2})$");
+    private static final Pattern SHORT_OFFSET_END = Pattern.compile("([+-]\\d{2})$");
 
     public record AutoBackupOutcome(
             String status,
@@ -104,7 +117,8 @@ public class CloudDataSnapshotService {
     public List<Map<String, Object>> list(String ws, String appId) {
         requireApp(ws, appId);
         return jdbc.sql("""
-                select id, app_id, version_id, version_number, trigger_kind, label, table_counts, total_rows, created_by, created_at
+                select id, app_id, version_id, version_number, trigger_kind, label, table_counts, total_rows,
+                       format_version, captured_zone, created_by, created_at
                 from app_cloud_data_snapshot
                 where app_id = ?
                 order by created_at desc
@@ -120,6 +134,9 @@ public class CloudDataSnapshotService {
             m.put("label", rs.getString("label"));
             m.put("tableCounts", Json.read(rs.getString("table_counts")));
             m.put("totalRows", rs.getLong("total_rows"));
+            int fv = rs.getInt("format_version");
+            m.put("formatVersion", rs.wasNull() ? 1 : fv);
+            m.put("capturedZone", rs.getString("captured_zone"));
             m.put("createdBy", rs.getString("created_by"));
             m.put("createdAt", Db.iso(Db.ts(rs, "created_at")));
             return m;
@@ -205,8 +222,16 @@ public class CloudDataSnapshotService {
             return Map.of("status", "not_applicable", "totalRows", 0L, "maxRows", MAX_SNAPSHOT_TOTAL_ROWS,
                     "message", "该应用未启用云数据库，无需备份业务数据。");
         }
-        Map<String, Long> counts = cloud.rowCounts(cloud.forSite(appId));
-        long total = counts.values().stream().mapToLong(Long::longValue).sum();
+        CloudService.Cloud c = cloud.forSite(appId);
+        List<String> tableNames = jdbc.sql("select name from app_cloud_table where app_id = ? order by name")
+                .param(appId).query(String.class).list();
+        long total = 0L;
+        for (String name : tableNames) {
+            try {
+                Long cnt = jdbc.sql("select count(*) from \"" + c.schema() + "\".\"" + name + "\"").query(Long.class).single();
+                total += cnt == null ? 0L : cnt;
+            } catch (Exception ignored) { }
+        }
         if (total > MAX_SNAPSHOT_TOTAL_ROWS) {
             return Map.of("status", "may_skip_oversize", "totalRows", total, "maxRows", MAX_SNAPSHOT_TOTAL_ROWS,
                     "message", "当前云表共 " + total + " 条记录，已超过自动快照 " + MAX_SNAPSHOT_TOTAL_ROWS + " 行上限，切回时自动备份将超限跳过，建议先按表导出 CSV 备份。");
@@ -285,10 +310,11 @@ public class CloudDataSnapshotService {
                 log.info("跳过超大自动快照 app={} totalRows={}", app.id(), totalRows);
                 return null;
             }
+            Map<String, String> colTypes = existingPhysicalColumns(c.schema(), name);
             List<Map<String, Object>> rows;
             try {
                 rows = jdbc.sql("select * from " + q + " order by id asc")
-                        .query((rs, i) -> readRowRaw(rs)).list();
+                        .query((rs, i) -> readRowTyped(rs, colTypes)).list();
             } catch (Exception e) {
                 if (strictForRestore) {
                     throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_FAILED",
@@ -313,11 +339,15 @@ public class CloudDataSnapshotService {
         }
         String verId = app.publishedVersionId() != null ? app.publishedVersionId() : app.currentVersionId();
         Integer verNum = verId == null ? null : versions.find(verId).map(VersionRow::number).orElse(null);
+        String capturedZone = ZoneId.systemDefault().getId();
         String snapId = Ids.newId("dsnap");
         jdbc.sql("""
-                insert into app_cloud_data_snapshot (id, app_id, version_id, version_number, trigger_kind, label, table_counts, total_rows, data_json, created_by)
-                values (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?::jsonb, ?)
-                """).params(snapId, app.id(), verId, verNum, triggerKind, label, Json.write(counts), totalRows, dataJson, actor).update();
+                insert into app_cloud_data_snapshot (
+                    id, app_id, version_id, version_number, trigger_kind, label,
+                    table_counts, total_rows, data_json, format_version, captured_zone, created_by
+                ) values (?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?::jsonb, ?, ?, ?)
+                """).params(snapId, app.id(), verId, verNum, triggerKind, label,
+                Json.write(counts), totalRows, dataJson, CURRENT_FORMAT_VERSION, capturedZone, actor).update();
         pruneOld(app.id(), snapId, preserveSnapId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", snapId);
@@ -328,6 +358,8 @@ public class CloudDataSnapshotService {
         out.put("label", label);
         out.put("tableCounts", counts);
         out.put("totalRows", totalRows);
+        out.put("formatVersion", CURRENT_FORMAT_VERSION);
+        out.put("capturedZone", capturedZone);
         out.put("createdBy", actor);
         return out;
     }
@@ -362,19 +394,27 @@ public class CloudDataSnapshotService {
         }
 
         var snapOpt = jdbc.sql("""
-                select id, label, trigger_kind, version_number, table_counts, total_rows, data_json, created_at
+                select id, label, trigger_kind, version_number, table_counts, total_rows, data_json,
+                       format_version, captured_zone, created_at
                 from app_cloud_data_snapshot
                 where id = ? and app_id = ?
-                """).params(snapId, appId).query((rs, i) -> Map.<String, Object>of(
-                "id", rs.getString("id"),
-                "label", rs.getString("label"),
-                "triggerKind", rs.getString("trigger_kind"),
-                "tableCounts", rs.getString("table_counts"),
-                "totalRows", rs.getLong("total_rows"),
-                "dataJson", rs.getString("data_json"),
-                "createdAt", Db.iso(Db.ts(rs, "created_at"))
-        )).optional();
+                """).params(snapId, appId).query((rs, i) -> {
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("id", rs.getString("id"));
+            sm.put("label", rs.getString("label"));
+            sm.put("triggerKind", rs.getString("trigger_kind"));
+            sm.put("tableCounts", rs.getString("table_counts"));
+            sm.put("totalRows", rs.getLong("total_rows"));
+            sm.put("dataJson", rs.getString("data_json"));
+            int fv = rs.getInt("format_version");
+            sm.put("formatVersion", rs.wasNull() ? 1 : fv);
+            sm.put("capturedZone", rs.getString("captured_zone"));
+            sm.put("createdAt", Db.iso(Db.ts(rs, "created_at")));
+            return sm;
+        }).optional();
         Map<String, Object> snap = snapOpt.orElseThrow(() -> ApiException.notFound("业务数据快照"));
+        int formatVersion = snap.get("formatVersion") instanceof Number n ? n.intValue() : 1;
+        ZoneId compatZone = resolveZone(snap.get("capturedZone") == null ? null : String.valueOf(snap.get("capturedZone")));
 
         CloudService.Cloud c = cloud.forSite(appId);
         JsonNode dataNode = Json.read(String.valueOf(snap.get("dataJson")));
@@ -410,6 +450,7 @@ public class CloudDataSnapshotService {
 
         Map<String, Long> restoredCounts = new LinkedHashMap<>();
         long restoredTotal = 0L;
+        boolean legacyTimestampCompatApplied = false;
 
         if (dataNode != null && dataNode.isObject()) {
             List<String> sortedTables = new ArrayList<>();
@@ -444,10 +485,12 @@ public class CloudDataSnapshotService {
                             marks.append("null");
                         } else {
                             marks.append("?::").append(pgType);
-                            String strVal = (val.isObject() || val.isArray()) ? Json.write(val) : val.asText();
-                            params.add(strVal);
+                            String rawVal = (val.isObject() || val.isArray()) ? Json.write(val) : val.asText();
+                            NormalizedValue nv = normalizeForRestore(pgType, rawVal, formatVersion, compatZone);
+                            if (nv.legacyCompatApplied()) legacyTimestampCompatApplied = true;
+                            params.add(nv.value());
                             if ("id".equals(col)) {
-                                try { maxId = Math.max(maxId, Long.parseLong(strVal)); } catch (Exception ignored) { }
+                                try { maxId = Math.max(maxId, Long.parseLong(nv.value())); } catch (Exception ignored) { }
                             }
                         }
                     }
@@ -478,6 +521,11 @@ public class CloudDataSnapshotService {
         res.put("restoredCounts", restoredCounts);
         res.put("restoredTotal", restoredTotal);
         res.put("preBackupSnapshotId", preBackup == null ? null : preBackup.get("id"));
+        res.put("formatVersion", formatVersion);
+        res.put("legacyTimestampCompatApplied", legacyTimestampCompatApplied);
+        if (legacyTimestampCompatApplied) {
+            res.put("compatZone", compatZone.getId());
+        }
         return res;
     }
 
@@ -512,18 +560,122 @@ public class CloudDataSnapshotService {
         return "text";
     }
 
-    private static Map<String, Object> readRowRaw(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private record NormalizedValue(String value, boolean legacyCompatApplied) {}
+
+    private static ZoneId resolveZone(String rawZone) {
+        if (rawZone != null && !rawZone.isBlank()) {
+            try {
+                return ZoneId.of(rawZone.trim());
+            } catch (Exception ignored) { }
+        }
+        return ZoneId.systemDefault();
+    }
+
+    static String formatLocalDateTime(LocalDateTime ldt) {
+        String base = ldt.format(LOCAL_DT_BASE);
+        int nanos = ldt.getNano();
+        if (nanos == 0) return base;
+        String frac = String.format(Locale.ROOT, "%09d", nanos).replaceAll("0+$", "");
+        return base + "." + frac;
+    }
+
+    private static boolean hasExplicitZoneOrOffset(String s) {
+        if (s == null || s.isBlank()) return false;
+        return HAS_ZONE_OR_OFFSET.matcher(s.trim()).find();
+    }
+
+    private static Instant parseInstant(String raw) {
+        String s = raw.trim().replace(' ', 'T');
+        if (s.endsWith("z")) s = s.substring(0, s.length() - 1) + "Z";
+        var cm = COMPACT_OFFSET_END.matcher(s);
+        if (cm.find()) {
+            s = s.substring(0, cm.start()) + cm.group(1) + ":" + cm.group(2);
+        } else {
+            var sm = SHORT_OFFSET_END.matcher(s);
+            if (sm.find() && !s.matches(".*[+-]\\d{2}:\\d{2}$")) {
+                s = s.substring(0, sm.start()) + sm.group(1) + ":00";
+            }
+        }
+        return OffsetDateTime.parse(s).toInstant();
+    }
+
+    private static NormalizedValue normalizeForRestore(String pgType, String rawVal, int formatVersion, ZoneId compatZone) {
+        if (rawVal == null) return new NormalizedValue(null, false);
+        String s = rawVal.trim();
+        if ("timestamp".equals(pgType)) {
+            if (formatVersion <= 1 && hasExplicitZoneOrOffset(s)) {
+                try {
+                    LocalDateTime local = LocalDateTime.ofInstant(parseInstant(s), compatZone);
+                    return new NormalizedValue(formatLocalDateTime(local), true);
+                } catch (Exception ignored) { }
+            }
+            if (!s.isEmpty() && !hasExplicitZoneOrOffset(s)) {
+                String iso = s.replace(' ', 'T');
+                try {
+                    return new NormalizedValue(formatLocalDateTime(LocalDateTime.parse(iso)), false);
+                } catch (Exception ignored) {
+                    return new NormalizedValue(iso, false);
+                }
+            }
+            return new NormalizedValue(s, false);
+        }
+        if ("timestamptz".equals(pgType)) {
+            if (hasExplicitZoneOrOffset(s)) {
+                try {
+                    return new NormalizedValue(parseInstant(s).toString(), false);
+                } catch (Exception ignored) { }
+            } else if (!s.isEmpty()) {
+                try {
+                    Instant inst = LocalDateTime.parse(s.replace(' ', 'T')).atZone(compatZone).toInstant();
+                    return new NormalizedValue(inst.toString(), false);
+                } catch (Exception ignored) { }
+            }
+            return new NormalizedValue(s, false);
+        }
+        if ("date".equals(pgType)) {
+            if (formatVersion <= 1 && s.length() > 10 && hasExplicitZoneOrOffset(s)) {
+                try {
+                    LocalDate d = parseInstant(s).atZone(compatZone).toLocalDate();
+                    return new NormalizedValue(d.toString(), true);
+                } catch (Exception ignored) { }
+            }
+            if (s.length() >= 10 && s.substring(0, 10).matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+                return new NormalizedValue(s.substring(0, 10), false);
+            }
+            return new NormalizedValue(s, false);
+        }
+        return new NormalizedValue(rawVal, false);
+    }
+
+    /** 按 PostgreSQL 物理列类型读取行：timestamp 保留无时区墙钟 ISO，timestamptz 保留精确瞬时，date 保留 YYYY-MM-DD */
+    private static Map<String, Object> readRowTyped(java.sql.ResultSet rs, Map<String, String> colTypes) throws java.sql.SQLException {
         Map<String, Object> m = new LinkedHashMap<>();
         var md = rs.getMetaData();
         for (int i = 1; i <= md.getColumnCount(); i++) {
             String name = md.getColumnLabel(i);
-            Object v = rs.getObject(i);
-            if (v instanceof java.sql.Timestamp ts) v = ts.toInstant().toString();
-            else if (v instanceof java.sql.Date d) v = d.toLocalDate().toString();
-            else if (v != null && v.getClass().getName().equals("org.postgresql.util.PGobject")) {
-                String sv = String.valueOf(v);
-                if (sv.startsWith("{") || sv.startsWith("[")) v = Json.read(sv);
-                else v = sv;
+            String pgType = colTypes == null ? null : colTypes.get(name);
+            if (pgType == null) {
+                pgType = safeCastType(md.getColumnTypeName(i), md.getColumnTypeName(i));
+            }
+            Object v;
+            if ("timestamp".equals(pgType)) {
+                LocalDateTime ldt = rs.getObject(i, LocalDateTime.class);
+                v = ldt == null ? null : formatLocalDateTime(ldt);
+            } else if ("timestamptz".equals(pgType)) {
+                OffsetDateTime odt = rs.getObject(i, OffsetDateTime.class);
+                v = odt == null ? null : odt.toInstant().toString();
+            } else if ("date".equals(pgType)) {
+                LocalDate ld = rs.getObject(i, LocalDate.class);
+                v = ld == null ? null : ld.toString();
+            } else {
+                v = rs.getObject(i);
+                if (v instanceof java.sql.Timestamp ts) v = formatLocalDateTime(ts.toLocalDateTime());
+                else if (v instanceof java.sql.Date d) v = d.toLocalDate().toString();
+                else if (v != null && v.getClass().getName().equals("org.postgresql.util.PGobject")) {
+                    String sv = String.valueOf(v);
+                    if (sv.startsWith("{") || sv.startsWith("[")) v = Json.read(sv);
+                    else v = sv;
+                }
             }
             m.put(name, v);
         }

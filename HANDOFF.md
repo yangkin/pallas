@@ -51,7 +51,18 @@ cd runner && npm ci                        # runner 依赖
 - 飞书多维表格只读数据源（星Claw）**尚未实现**，见 `docs/capabilities.md` 待办。
 - 最新构建与测试结果见 `docs/test-report.md`；真实模型端到端测试说明见 `docs/testing.md`。
 
-## 当前状态（2026-11-24 深夜）
+## 当前状态（2026-12-08，Flyway V79）
+
+- **已完成安全升级、多角色 RBAC、应用交接、AI 助手可信度与创造自主性收口（V75–V79）**：
+  - 安全发布与回退：线上/草稿云表与策略隔离（含空云表快照、`draft_hidden` 保护默认占位 `notes` 表）；跨 JVM 缓存键 `publishedCacheScope`；全栈服务旧「秒级回滚」统一复用 `rollbackLive`（拒绝未正式发布预览构建 `409 VERSION_NOT_PUBLISHED`）；应用级发布生命周期锁 `app_publish_lock`（`409 PUBLISH_IN_PROGRESS`）；提审云状态变更检测（`409 SUBMITTED_CLOUD_CONFIG_UNAVAILABLE`）与二次漂移校验（`409 REVIEW_CONFIG_DRIFT`）；发布与回退自动备份结果持久化到 `app_release_snapshot` 可在「发布与回退记录」刷新回查。
+  - 业务数据快照与老应用迁移：恢复前强制备份中止 + 应用咨询锁 + 按表名字典序 `ACCESS EXCLUSIVE` 表锁（并发写返回 `503 CLOUD_DATA_RESTORING`）；快照升级 `format_version = 2`（`timestamp` 保持本地钟表时间、`timestamptz` 保持精确 `Instant`、`date` 保持 `YYYY-MM-DD`，兼容恢复 `format_version = 1` 旧快照）；`V79` + `LegacyReleaseReconciler` 自动覆盖从 `V74` 升级的同版本控制台改名单与分叉老应用。
+  - 权限与交接：预览路由 `/p/{buildId}/` 强制签名授权（`PreviewGrantService`）；声明式菜单权限与行级 RBAC（`assigneeField` / `readRoles` / `writeRoles` / `readAllRoles` / `readAllMenus`）；`?__as=member:<login>` 映射真实 `app_user.id`；6 大类应用交接预检、转移报告与工作台「交接体检」弹窗（含原子回滚写探针与 `verificationScope` 标注）。
+  - 应用内 AI 助手：`cloud/metrics.json` 统一口径；单气泡唯一核验主数字（`reset_delta` + `canonicalContent` 原位纠偏并净化下轮历史）；明确展示表总行数/命中行数/实际返回数/分组数与 `partial` 告警；全局加权 `avg`/`min`/`max`；逐来源真实凭据身份溯源；`verified_metric` 丢帧恢复；图表 PNG / 表格 CSV 统一导出保护与公式注入转义。
+  - 创造与修改自主性：独立开工授权守卫（拦截纯咨询、引号提及、疑问句、`开始做之前…` 与模型误吐 `[[build]]`）；`conversation.build_wait_state`（V78）跨轮持久化；计划阶段结合上文判断 `没问题`；运行/暂停/待确认态短句只读问答；两阶段真实纠偏状态（`已收到` → 执行端 `steer_applied` 后 `已用于本轮`）；`CompletionCard` 真实 diff、验证明细与 `版本回退` 入口；管理侧单应用累计 Token 统计。
+- **最新构建与测试**：Web **97/97** + `web/dist`（含 `dist/cloud/assistant.js`）、Runner **196/196**、Server **494 项回归绿灯**（其中 6 组新增套件 **33/33** 通过，详阅 `docs/test-report.md`）；Jar：`server/zhiye-server/target/zhiye-server.jar`（`61M`）。
+- **上线前企业环境必验项**：替换默认开发密钥 `ZHIYE_CLOUD_SECRET`；在真实企业 SSO IdP、真实飞书 OAuth/机器人、真实外部 AGW 数据源与多副本 K8s 环境中验收管理员 `/admin` 交接/并发审批抽屉、私有连接器换绑与真实定时任务触发。
+
+## 历史状态（2026-11-24 深夜）
 
 - 已把 GitHub 最新 main（agent 自主工具链 verify_app/find_files/grep_files、choice 确认、全栈单体托管、工作空间记忆、动态帮助知识库、场景模板新封面）三路合并到本地；合并时修复了远端新代码的 AppRow `visible` 字段错位（技能/导入应用被误置为不可见）和 Windows PATH 分隔符问题。
 - 数据源只能在 AGW 侧登记：前端无手工登记入口，`POST /api/sources` 一律 403 `SOURCE_MANUAL_DISABLED`；AGW 旧目录/AppKey 导入流程已移除（保留 callable-apis 新链路）。

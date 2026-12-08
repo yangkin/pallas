@@ -400,7 +400,7 @@ public class TaskController {
         return out;
     }
 
-    /** 对话中途补充要求：返回真实投递状态（applied_current_turn / pending_steer / queued_next_round）；终态或不可插话类型返回 409 */
+    /** 对话中途补充要求：两阶段真实投递状态（先返回 received「已收到」+ steerId，待 runner 实际调用 session.steer 后通过 steer_applied SSE 转为 applied_current_turn「已用于本轮」；校验/保存期返回 queued_next_round；终态或不可插话返回 409） */
     @PostMapping("/{id}/steer")
     public Map<String, Object> steer(@PathVariable String id, @RequestBody JsonNode body) {
         String ws = principal.workspaceId();
@@ -419,13 +419,16 @@ public class TaskController {
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 尚未进入编写阶段（正在准备或排队）");
         }
 
+        String steerId = com.tcl.csot.zhiye.util.Ids.newId("str");
         boolean local = signals.isLocal(t.id());
         boolean ok;
         try {
-            // 本地执行中：直接注入活跃 runner；跨实例执行中：经数据库 task_signal 转交（等待目标 worker 轮询）
+            // 本地执行中：发送到活跃 runner 控制通道；跨实例执行中：经数据库 task_signal 转交
+            // 两者在 runner 真实完成 session.steer 前均严格返回 received（已收到），绝不提前宣称已用于本轮
             ok = local
-                    ? signals.steer(t.id(), text)
-                    : taskRepo.postSignal(t.id(), "steer", null, com.tcl.csot.zhiye.util.Json.obj().put("text", text));
+                    ? signals.steer(t.id(), text, steerId)
+                    : taskRepo.postSignal(t.id(), "steer", null,
+                            com.tcl.csot.zhiye.util.Json.obj().put("text", text).put("steerId", steerId));
         } catch (UnsupportedOperationException | IllegalStateException e) {
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：" + e.getMessage());
         }
@@ -436,20 +439,25 @@ public class TaskController {
             }
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 不在编写阶段（正在准备、校验或保存）");
         }
-        String deliveryStatus = local ? TaskSignals.STEER_APPLIED_CURRENT_TURN : TaskSignals.STEER_PENDING;
+        String deliveryStatus = TaskSignals.STEER_RECEIVED;
         String deliveryLabel = TaskSignals.steerDeliveryLabel(deliveryStatus);
+        String deliveryDetail = TaskSignals.STEER_RECEIVED_DETAIL;
         var msg = messages.insertSteer(t.appId(), t.id(), text);
         Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("steerId", steerId);
         ev.put("text", text);
         ev.put("messageId", msg.id());
         ev.put("deliveryStatus", deliveryStatus);
         ev.put("deliveryLabel", deliveryLabel);
+        ev.put("deliveryDetail", deliveryDetail);
         events.emit(t.id(), "steer", ev);
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("steerId", steerId);
         out.put("message", views.message(msg));
         out.put("task", views.task(tasks.get(ws, id)));
         out.put("deliveryStatus", deliveryStatus);
         out.put("deliveryLabel", deliveryLabel);
+        out.put("deliveryDetail", deliveryDetail);
         return out;
     }
 
@@ -497,10 +505,12 @@ public class TaskController {
         if (!ok) throw ApiException.ofKey(org.springframework.http.HttpStatus.CONFLICT, "CONFIRM_EXPIRED", "zhiye.error.confirm-expired", "这个确认已经失效（任务已结束或已经选过）");
         // 随「继续」说的话记成补充要求，对话和进度里都能看到
         if (accept && !text.isEmpty()) {
+            String steerId = com.tcl.csot.zhiye.util.Ids.newId("str");
             var msg = messages.insertSteer(t.appId(), t.id(), text);
-            String ds = signals.isLocal(t.id()) ? TaskSignals.STEER_APPLIED_CURRENT_TURN : TaskSignals.STEER_PENDING;
-            events.emit(t.id(), "steer", Map.of("text", text, "messageId", msg.id(),
-                    "deliveryStatus", ds, "deliveryLabel", TaskSignals.steerDeliveryLabel(ds)));
+            String ds = TaskSignals.STEER_RECEIVED;
+            events.emit(t.id(), "steer", Map.of("steerId", steerId, "text", text, "messageId", msg.id(),
+                    "deliveryStatus", ds, "deliveryLabel", TaskSignals.steerDeliveryLabel(ds),
+                    "deliveryDetail", TaskSignals.STEER_RECEIVED_DETAIL));
         }
         return Map.of("ok", true, "accept", accept);
     }
