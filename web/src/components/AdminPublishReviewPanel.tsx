@@ -2,7 +2,32 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, errorMessage } from '../api/client';
 import { qk } from '../api/queries';
-import type { AdminPublishRequestItem } from '../api/types';
+import type { AdminPublishRequestItem, PublishConfigDrift } from '../api/types';
+
+interface SchemaTypeIncompatibility {
+  table: string;
+  column: string;
+  physicalType: string;
+  declaredType: string;
+  reason?: string;
+}
+
+type DriftWithSchemaCheck = PublishConfigDrift & {
+  currentSchemaIncompatible?: boolean;
+  currentSchemaIncompatibilities?: SchemaTypeIncompatibility[];
+};
+
+function readDriftWithSchema(drift?: PublishConfigDrift | null): DriftWithSchemaCheck | null {
+  return (drift as DriftWithSchemaCheck | null | undefined) ?? null;
+}
+
+function isCurrentSchemaIncompatible(drift?: PublishConfigDrift | null): boolean {
+  const d = readDriftWithSchema(drift);
+  if (!d) return false;
+  return Boolean(d.currentSchemaIncompatible)
+    || d.canApplyCurrent === false
+    || (d.currentSchemaIncompatibilities?.length ?? 0) > 0;
+}
 import { fmtTime } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/store';
@@ -104,9 +129,11 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
 
   const approve = async () => {
     if (!selected || busy) return;
-    const hasDrift = Boolean(selected.configDrift?.hasDrift);
-    const submittedUnavailable = Boolean(selected.configDrift?.submittedCloudUnavailable)
-      || selected.configDrift?.canApplySubmitted === false;
+    const drift = readDriftWithSchema(selected.configDrift);
+    const hasDrift = Boolean(drift?.hasDrift);
+    const submittedUnavailable = Boolean(drift?.submittedCloudUnavailable)
+      || drift?.canApplySubmitted === false;
+    const currentSchemaBlocked = isCurrentSchemaIncompatible(drift);
     if (hasDrift && !driftMode) {
       toast('审批期间配置发生了变化，请先在下方确认要按「提审时快照」还是「最新草稿配置」发布。', 'error');
       return;
@@ -115,10 +142,14 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
       toast('提审时的云数据库配置当前不可用，请刷新差异核对后重新选择发布方式。', 'error');
       return;
     }
+    if ((driftMode === 'current' || !hasDrift) && currentSchemaBlocked) {
+      toast('目标版本的 cloud/schema.sql 与现有物理数据表存在不兼容的字段类型，请先修正表结构或迁移物理列后再审批。', 'error');
+      return;
+    }
     setBusy('approve');
     setDriftRefreshedHint('');
     try {
-      const fp = selected.configDrift?.currentFingerprint ?? selected.submittedSnapshot?.configFingerprint ?? undefined;
+      const fp = drift?.currentFingerprint ?? selected.submittedSnapshot?.configFingerprint ?? undefined;
       const res = await api.adminApprovePublishRequest(
         selected.id,
         comment,
@@ -132,7 +163,13 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
       setDriftMode('');
       await refresh();
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE') {
+      if (err instanceof ApiError && err.code === 'SCHEMA_TYPE_INCOMPATIBLE') {
+        toast(err.message, 'error');
+        setDriftMode('');
+        await reloadSingle(selected.id);
+        setDriftRefreshedHint(err.message);
+        void listQ.refetch();
+      } else if (err instanceof ApiError && err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE') {
         toast(err.message, 'error');
         setDriftMode('');
         await reloadSingle(selected.id);
@@ -317,7 +354,15 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
                           <span className={`review-status-pill ${st.tone}`}>{st.label}</span>
-                          {it.status === 'pending' && it.configDrift?.hasDrift ? (
+                          {it.status === 'pending' && isCurrentSchemaIncompatible(it.configDrift) ? (
+                            <span
+                              className="review-status-pill err"
+                              title="目标版本的 cloud/schema.sql 与物理数据表列类型不兼容，需修正表结构或迁移后再审批"
+                              style={{ fontSize: 10.5 }}
+                            >
+                              字段类型冲突
+                            </span>
+                          ) : it.status === 'pending' && it.configDrift?.hasDrift ? (
                             <span
                               className="review-status-pill err"
                               title="提审后访问范围或权限配置已变化，审批时需二次确认生效内容"
@@ -386,6 +431,8 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                     !!busy
                     || (Boolean(selected.configDrift?.hasDrift) && !driftMode)
                     || (driftMode === 'submitted' && (Boolean(selected.configDrift?.submittedCloudUnavailable) || selected.configDrift?.canApplySubmitted === false))
+                    || (driftMode === 'current' && isCurrentSchemaIncompatible(selected.configDrift))
+                    || (!selected.configDrift?.hasDrift && isCurrentSchemaIncompatible(selected.configDrift))
                   }
                   onClick={() => void approve()}
                 >
@@ -534,6 +581,56 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                     </span>
                   </div>
                 ) : null}
+                {isCurrentSchemaIncompatible(selected.configDrift) ? (
+                  <div
+                    role="alert"
+                    aria-label="物理表字段类型不兼容警告"
+                    style={{
+                      border: '1px solid #ef4444',
+                      background: '#fef2f2',
+                      color: '#991b1b',
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <b>目标版本云表字段类型与物理表不兼容（SCHEMA_TYPE_INCOMPATIBLE，禁止按最新配置发布）</b>
+                      <button
+                        type="button"
+                        className="subtle-button dash-compact-btn"
+                        disabled={!!busy}
+                        onClick={() => {
+                          setDriftMode('');
+                          void reloadSingle(selected.id);
+                        }}
+                      >
+                        <Icon name="refresh" /> 刷新差异
+                      </button>
+                    </div>
+                    {(readDriftWithSchema(selected.configDrift)?.currentSchemaIncompatibilities?.length ?? 0) > 0 ? (
+                      <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        {readDriftWithSchema(selected.configDrift)!.currentSchemaIncompatibilities!.map((inc, idx) => (
+                          <li key={idx}>
+                            <code>{inc.table}.{inc.column}</code>：物理类型 <b>{inc.physicalType}</b> ≠ 声明类型{' '}
+                            <b>{inc.declaredType}</b>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span>
+                        {(selected.configDrift.incompatibleColumns?.length ?? 0) > 0
+                          ? `冲突字段：${selected.configDrift.incompatibleColumns!.join('、')}`
+                          : '存在物理表列类型与 cloud/schema.sql 声明不一致。'}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 11.5 }}>
+                      请先修正 <code>cloud/schema.sql</code> 中的字段类型，或完成物理表列类型兼容迁移后刷新再审批。
+                    </span>
+                  </div>
+                ) : null}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px dashed #fcd34d' }}>
                   <label
                     style={{
@@ -554,19 +651,31 @@ export function AdminPublishReviewPanel({ onReviewed }: { onReviewed?: () => voi
                     <span>
                       <b>按提审时快照发布</b>
                       {selected.configDrift.submittedCloudUnavailable
-                        ? '（当前不可用：提审云库已关闭或物理表缺失，请先恢复或改选最新配置）'
+                        ? '（当前不可用：提审云库已关闭、物理表缺失或字段类型冲突，请先修复或改选最新配置）'
                         : '（严格以提审时的访问范围与权限生效，忽略提审后的草稿改动）'}
                     </span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', color: '#78350f' }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      cursor: isCurrentSchemaIncompatible(selected.configDrift) ? 'not-allowed' : 'pointer',
+                      color: isCurrentSchemaIncompatible(selected.configDrift) ? '#94a3b8' : '#78350f',
+                    }}
+                  >
                     <input
                       type="radio"
                       name="drift-apply-mode"
+                      disabled={isCurrentSchemaIncompatible(selected.configDrift)}
                       checked={driftMode === 'current'}
                       onChange={() => setDriftMode('current')}
                     />
                     <span>
-                      <b>确认并按最新配置发布</b>（我已核对以上变更，同意以当前最新草稿的访问与权限配置上线）
+                      <b>确认并按最新配置发布</b>
+                      {isCurrentSchemaIncompatible(selected.configDrift)
+                        ? '（当前不可用：目标版本 cloud/schema.sql 与现有物理表存在不兼容字段类型，请先修正表结构或迁移物理列）'
+                        : '（我已核对以上变更，同意以当前最新草稿的访问与权限配置上线）'}
                     </span>
                   </label>
                 </div>

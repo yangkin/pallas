@@ -102,6 +102,9 @@ public class TaskExecutor {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskQueueService taskQueue;
+
     public TaskExecutor(TaskRepository tasks, TaskEvents events, TaskSignals signals, TaskService taskService,
                         AppRepository apps, MessageRepository messages, DraftRepository drafts, VersionRepository versions,
                         VersionService versionService, GitService git, SandboxProvider sandbox, TaskTokenService tokens,
@@ -180,13 +183,15 @@ public class TaskExecutor {
         }
     }
 
-    /** 对话中途补充：只在 agent 正在执行 prompt 时转给 runner；正在等「继续」或「方案确认」时拦截只读提问，避免误提交确认卡 */
+    /** 对话中途补充：只在 agent 正在执行 prompt 时转给 runner；正在等「继续」或「方案确认」时拦截只读提问与未决回复，避免误提交确认卡 */
     private boolean steer(TaskContext ctx, String text, String steerId) {
         String waiting = ctx.pendingConfirmId;
         if (waiting != null && ("continue".equals(ctx.pendingConfirmKind) || "choice".equals(ctx.pendingConfirmKind))) {
             if (com.tcl.csot.zhiye.service.chat.AskService.isReadOnlyAnalysisQuestion(text)
-                    || com.tcl.csot.zhiye.service.chat.AskService.isStopReasonQuery(text)) {
-                throw new IllegalStateException("当前任务正在等待确认，只读提问不会自动提交确认结果");
+                    || com.tcl.csot.zhiye.service.chat.AskService.isStopReasonQuery(text)
+                    || com.tcl.csot.zhiye.service.chat.AskService.isHesitationOrOptionQuestion(text)
+                    || com.tcl.csot.zhiye.service.chat.AskService.isShortNonChoiceReply(text)) {
+                throw new IllegalStateException("当前任务正在等待确认，只读提问或未明确选择不会自动提交确认结果");
             }
             boolean answered = answerConfirm(ctx, waiting, true, text);
             if (answered) {
@@ -236,20 +241,52 @@ public class TaskExecutor {
         events.emit(taskId, "steer_applied", p);
     }
 
-    /** 当任务进入 VERIFYING/COMMITTING 或结束时，把尚未收到 runner `steer_applied` 的补充要求诚实降级为 steer_deferred（已安排到下一轮）。 */
+    /** 当任务进入 VERIFYING/COMMITTING 或结束时，把尚未收到 runner 消费回执的补充要求真实写入 task_message_queue；仅在持久化成功拿到 queuedId 时才发 queued_next_round，否则如实发 not_applied。 */
     public void deferUnappliedSteers(String taskId, String note) {
+        deferUnappliedSteers(taskId, note, true);
+    }
+
+    public void deferUnappliedSteers(String taskId, String note, boolean allowQueue) {
         var q = pendingSteers.remove(taskId);
         if (q == null || q.isEmpty()) return;
+        TaskRow task = tasks.findById(taskId).orElse(null);
         for (PendingSteer ps; (ps = q.pollFirst()) != null; ) {
-            Map<String, Object> notice = new LinkedHashMap<>();
-            if (ps.steerId() != null && !ps.steerId().isBlank()) notice.put("steerId", ps.steerId());
-            notice.put("text", ps.text() == null ? "" : ps.text());
+            emitDeferredOrNotApplied(taskId, task, ps.steerId(), ps.text(), note, allowQueue);
+        }
+    }
+
+    private void emitDeferredOrNotApplied(String taskId, TaskRow task, String steerId, String text, String note, boolean allowQueue) {
+        String safeText = text == null ? "" : text;
+        String queuedId = null;
+        if (allowQueue && taskQueue != null && task != null && !safeText.isBlank()
+                && task.active() && !"CANCELLING".equals(task.status())) {
+            try {
+                Map<String, Object> queuedRow = taskQueue.enqueue(task.workspaceId(), task.id(), safeText, false, null);
+                if (queuedRow != null && queuedRow.get("id") != null && !String.valueOf(queuedRow.get("id")).isBlank()) {
+                    queuedId = String.valueOf(queuedRow.get("id"));
+                }
+            } catch (Exception ex) {
+                log.info("任务 {} 的未采纳 steer 写入下一轮队列失败：{}", taskId, ex.getMessage());
+            }
+        }
+        Map<String, Object> notice = new LinkedHashMap<>();
+        if (steerId != null && !steerId.isBlank()) notice.put("steerId", steerId);
+        notice.put("text", safeText);
+        if (queuedId != null) {
+            notice.put("queuedId", queuedId);
+            notice.put("queued", true);
             notice.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
             notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
             notice.put("expired", true);
-            notice.put("note", note);
-            events.emit(taskId, "steer_deferred", notice);
+            notice.put("note", note != null && !note.isBlank() ? note : "该补充要求未能在当前编写轮次采用，已加入下一轮队列。");
+        } else {
+            notice.put("queued", false);
+            notice.put("deliveryStatus", TaskSignals.STEER_NOT_APPLIED);
+            notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_NOT_APPLIED));
+            notice.put("expired", true);
+            notice.put("note", "任务已结束或无法加入下一轮队列，该补充要求本轮未采用。");
         }
+        events.emit(taskId, "steer_deferred", notice);
     }
 
     static final List<String> CLOUD_CONFIRM_ITEMS = List.of(
@@ -376,7 +413,7 @@ public class TaskExecutor {
         }
         events.status(ctx.id(), status, label, effProg);
         if ("VERIFYING".equals(status) || "COMMITTING".equals(status)) {
-            deferUnappliedSteers(ctx.id(), "任务已进入校验/保存阶段，该补充要求未能在当前编写轮次采用，请安排到下一轮。");
+            deferUnappliedSteers(ctx.id(), "任务已进入校验/保存阶段，该补充要求未能在当前编写轮次采用，已加入下一轮队列。", true);
         }
     }
 
@@ -411,7 +448,7 @@ public class TaskExecutor {
                     ctx.agentDir == null ? null : ctx.agentDir.toString(), ctx.sessionFile, true));
             tasks.finish(t.id(), "CANCELLED", "已停止", currentProgress(t.id()), "AI_NOT_FINISHED", msg, null, null);
             taskService.afterTerminal(t, "CANCELLED", "AI_NOT_FINISHED", msg);
-            expirePendingSteerSignals(t.id());
+            expirePendingSteerSignals(t.id(), false);
             events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
             events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", null, "AI_NOT_FINISHED", msg));
             return;
@@ -430,7 +467,7 @@ public class TaskExecutor {
         if (!won) return;
         taskService.afterTerminal(t, "CANCELLED", null, null);
         recordTaskMetric(t, "CANCELLED", null);
-        expirePendingSteerSignals(t.id());
+        expirePendingSteerSignals(t.id(), false);
         events.emit(t.id(), "status", Map.of("status", "CANCELLED", "phaseLabel", "已停止", "progress", currentProgress(t.id())));
         events.emit(t.id(), "finished", taskService.finishedPayload("CANCELLED", savedVersion, null, null));
     }
@@ -454,12 +491,14 @@ public class TaskExecutor {
         if (!won) return;
         taskService.afterTerminal(t, "FAILED", code, message);
         recordTaskMetric(t, "FAILED", code);
-        expirePendingSteerSignals(t.id());
+        expirePendingSteerSignals(t.id(), false);
         events.emit(t.id(), "status", Map.of("status", "FAILED", "phaseLabel", "失败", "progress", currentProgress(t.id())));
         events.emit(t.id(), "finished", taskService.finishedPayload("FAILED", committedVerId, code, message));
     }
 
     private void succeed(TaskContext ctx, String versionId, JsonNode result) {
+        // 先于终态将尚未消费的补充要求真实写入 task_message_queue，便于随后 afterTerminal 自动出队续跑
+        expirePendingSteerSignals(ctx.id(), true);
         boolean won = tasks.finish(ctx.id(), "SUCCEEDED", "已完成", 100, null, null, versionId, result);
         if (!won) {
             ctx.cleanupOnExit = true;
@@ -467,32 +506,27 @@ public class TaskExecutor {
         }
         taskService.afterTerminal(ctx.task, "SUCCEEDED", null, null);
         recordTaskMetric(ctx.task, "SUCCEEDED", null);
-        expirePendingSteerSignals(ctx.id());
         events.emit(ctx.id(), "status", Map.of("status", "SUCCEEDED", "phaseLabel", "已完成", "progress", 100));
         events.emit(ctx.id(), "finished", taskService.finishedPayload("SUCCEEDED", versionId, null, null));
         ctx.cleanupOnExit = true;
     }
 
-    /** 任务结束时安全过期尚未收到 steer_applied 的本地/跨实例 steer 信号，并发出 steer_deferred 降级提示事件。 */
-    private void expirePendingSteerSignals(String taskId) {
+    /** 任务结束时安全过期尚未收到模型消费回执的本地/跨实例 steer 信号：allowQueue=true 且持久化入队成功才发 queued_next_round，否则诚实发 not_applied。 */
+    private void expirePendingSteerSignals(String taskId, boolean allowQueue) {
         try {
-            deferUnappliedSteers(taskId, "任务已先结束，该补充要求未能在当前轮次采用，已安排到下一轮。");
+            deferUnappliedSteers(taskId, "任务已先结束，该补充要求未能在当前轮次采用，已加入下一轮队列。", allowQueue);
             record ExpiredSteer(String steerId, String text) {}
             List<ExpiredSteer> expiredRows = jdbc.sql("""
                     update task_signal set consumed_at = now()
                      where task_id = ? and kind = 'steer' and consumed_at is null
                      returning payload->>'steerId' as steer_id, payload->>'text' as text
                     """).param(taskId).query((rs, i) -> new ExpiredSteer(rs.getString("steer_id"), rs.getString("text"))).list();
-            for (ExpiredSteer row : expiredRows) {
-                String t = row.text() == null ? "" : row.text();
-                Map<String, Object> notice = new LinkedHashMap<>();
-                if (row.steerId() != null && !row.steerId().isBlank()) notice.put("steerId", row.steerId());
-                notice.put("text", t);
-                notice.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
-                notice.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
-                notice.put("expired", true);
-                notice.put("note", "任务已先结束，该补充要求未能在当前轮注入，已安排到下一轮。");
-                events.emit(taskId, "steer_deferred", notice);
+            if (!expiredRows.isEmpty()) {
+                TaskRow task = tasks.findById(taskId).orElse(null);
+                for (ExpiredSteer row : expiredRows) {
+                    emitDeferredOrNotApplied(taskId, task, row.steerId(), row.text(),
+                            "任务已先结束，该补充要求未能在当前轮注入，已加入下一轮队列。", allowQueue);
+                }
             }
         } catch (Exception ignored) {
             // 清理过期信号失败不能阻断终态事件发送

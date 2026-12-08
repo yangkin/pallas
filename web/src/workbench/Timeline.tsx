@@ -302,6 +302,9 @@ function steerPillStyle(status?: string) {
   if (status === 'queued_next_round') {
     return { background: '#eef4ff', color: '#1d4ed8', border: '1px solid #c7d7fe' };
   }
+  if (status === 'not_applied') {
+    return { background: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1' };
+  }
   return { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89' };
 }
 
@@ -368,7 +371,8 @@ function TimelineRow({
         ? resolveSteerDelivery(steerEntries, { steerId: meta.steerId, messageId: meta.messageId, text: item.text })
         : undefined;
       const tracked = steerDeliveries?.[item.text];
-      const rank = (s?: string) => (s === 'applied_current_turn' || s === 'queued_next_round' ? 2 : s ? 1 : 0);
+      const rank = (s?: string) =>
+        s === 'applied_current_turn' || s === 'queued_next_round' || s === 'not_applied' ? 2 : s ? 1 : 0;
       const best =
         rank(meta.deliveryStatus) >= rank(entry?.status) && rank(meta.deliveryStatus) >= rank(tracked?.status)
           ? { status: meta.deliveryStatus, label: meta.deliveryLabel, detail: meta.deliveryDetail }

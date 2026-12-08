@@ -204,15 +204,43 @@ public class MonolithServiceManager {
         }
     }
 
-    /** 当运行时切流已成功但后续数据库指针提交异常时，尽力将线上槽位恢复回原运行版本，避免运行态与 published_version_id 漂移。 */
+    /** 当运行时切流已成功但后续数据库指针提交异常时，尽力将线上槽位恢复回原运行版本（首次发布无旧版时直接停服），避免运行态与 published_version_id 漂移。 */
     public void bestEffortRevertLiveDeploy(AppRow app, String previousVersionId) {
-        if (app == null || previousVersionId == null || previousVersionId.isBlank()) return;
+        if (app == null || !app.isService()) return;
+        if (previousVersionId == null || previousVersionId.isBlank()) {
+            bestEffortStopOrphanLiveDeploy(app);
+            return;
+        }
         try {
             VersionRow prev = versions.find(previousVersionId).filter(v -> v.appId().equals(app.id())).orElse(null);
-            if (prev == null) return;
+            if (prev == null) {
+                bestEffortStopOrphanLiveDeploy(app);
+                return;
+            }
             rollbackDeploy(app, prev, null);
         } catch (Exception e) {
             log.warn("发布数据库回滚后自动恢复单体服务旧版本失败 app={} prevVer={}: {}", app.id(), previousVersionId, e.getMessage());
+        }
+    }
+
+    /** 当首次发布（原无线上版本）在运行态部署后、数据库元数据提交异常时，尽力停止刚启动的孤儿线上实例，防止未发布版本继续对外提供服务。 */
+    public void bestEffortStopOrphanLiveDeploy(AppRow app) {
+        if (app == null || !app.isService()) return;
+        try {
+            synchronized (lockFor(app.id())) {
+                try {
+                    provider.stop(app.id(), app.slug());
+                } catch (Exception e) {
+                    log.warn("停止孤儿线上单体服务异常 app={}: {}", app.id(), e.getMessage());
+                }
+                jdbc.sql("update app_service set status = 'stopped', running_version_id = null, endpoint_url = null, updated_at = now() where app_id = ?")
+                        .param(app.id()).update();
+                logEvent(true, "SERVICE_REVERT_STOP", app,
+                        "首次发布数据库提交失败，已自动停止新启动的线上实例：" + app.name(),
+                        null, Map.of("provider", provider.name()));
+            }
+        } catch (Exception e) {
+            log.warn("首次发布数据库回滚后自动停止单体服务失败 app={}: {}", app.id(), e.getMessage());
         }
     }
 

@@ -197,6 +197,18 @@ export function contextWindowOverride(model, want) {
   return { ...stripRuntimeFields(model), contextWindow: want }
 }
 
+function extractUserMessageText(message) {
+  if (!message) return ''
+  if (typeof message.content === 'string') return message.content
+  if (Array.isArray(message.content)) {
+    return message.content
+      .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+      .map((c) => c.text)
+      .join('')
+  }
+  return ''
+}
+
 export class Agent {
   constructor() {
     this.toolState = new Map()
@@ -205,6 +217,7 @@ export class Agent {
     this.abortRequested = false
     this.confirmWaiters = new Map()
     this.livePreview = null
+    this.pendingSteers = []
   }
 
   async init(cmd, { cwd, env = process.env }) {
@@ -355,6 +368,35 @@ export class Agent {
           this.session.abort().catch(() => {})
         }
         break
+      case 'message_start': {
+        // 仅当 Pi agent-loop 真正从 steeringQueue 取出该 user 消息并即将送入模型回合时，才上报 steer_applied 消费回执
+        if (st && e.message?.role === 'user') {
+          if (!st.initialPromptConsumed) {
+            st.initialPromptConsumed = true
+            break
+          }
+          if (this.pendingSteers.length > 0) {
+            const msgText = extractUserMessageText(e.message)
+            let idx = this.pendingSteers.findIndex((p) => p.text === msgText)
+            if (idx < 0 && msgText) {
+              const trimmed = msgText.trim()
+              idx = this.pendingSteers.findIndex((p) => p.text.trim() === trimmed)
+            }
+            if (idx >= 0) {
+              const [consumed] = this.pendingSteers.splice(idx, 1)
+              log(`steer${consumed.steerId ? `(${consumed.steerId})` : ''} consumed on turn ${st.turns}`)
+              emitEvent({
+                type: 'steer_applied',
+                ...(consumed.steerId ? { steerId: consumed.steerId } : {}),
+                text: consumed.text,
+                status: 'consumed',
+                deliveryStatus: 'applied_current_turn',
+              })
+            }
+          }
+        }
+        break
+      }
       case 'message_update': {
         const ae = e.assistantMessageEvent
         if (ae?.type === 'text_delta' && ae.delta) {
@@ -411,8 +453,9 @@ export class Agent {
   async prompt(cmd) {
     if (!this.session) throw new RunnerError('BAD_STATE', '请先执行 init')
     if (typeof cmd.text !== 'string' || !cmd.text.trim()) throw new RunnerError('BAD_REQUEST', '缺少指令文字 text')
-    const st = { turns: 0, maxTurnsHit: false, settledAborted: false }
+    const st = { turns: 0, maxTurnsHit: false, settledAborted: false, initialPromptConsumed: false }
     this.running = st
+    this.pendingSteers = []
     this.abortRequested = false
     const before = this.session.messages.length
     try {
@@ -421,6 +464,7 @@ export class Agent {
       if (!this.abortRequested) throw new RunnerError(classifyError(e.message), `模型调用失败：${e.message}`)
     } finally {
       this.livePreview?.cancel()
+      this.pendingSteers = []
       this.running = null
     }
     const msgs = this.session.messages.slice(before)
@@ -445,22 +489,24 @@ export class Agent {
     emitEvent({ type: 'todo', items })
   }
 
-  /** 运行中追加用户要求：在当前轮的工具调用结束后、下一次请求模型前送达 */
+  /** 运行中追加用户要求：仅排队进入 Pi steeringQueue，绝不在入队时提前上报 steer_applied；真正消费时由 onEvent('message_start') 上报 */
   async steer(cmd) {
     if (!this.session) throw new RunnerError('BAD_STATE', '请先执行 init')
     if (typeof cmd.text !== 'string' || !cmd.text.trim()) throw new RunnerError('BAD_REQUEST', '缺少追加内容 text')
     if (!this.running) throw new RunnerError('BAD_STATE', '当前没有正在运行的 prompt')
     const steerId = typeof cmd.steerId === 'string' && cmd.steerId.trim() ? cmd.steerId.trim() : undefined
-    const status = await this.session.steer(cmd.text)
-    log(`steer${steerId ? `(${steerId})` : ''} → ${status}`)
-    emitEvent({
-      type: 'steer_applied',
-      ...(steerId ? { steerId } : {}),
-      text: cmd.text,
-      status: status || 'applied',
-      deliveryStatus: 'applied_current_turn',
-    })
-    return { status, ...(steerId ? { steerId } : {}) }
+    const entry = { steerId, text: cmd.text, queuedAt: Date.now() }
+    this.pendingSteers.push(entry)
+    let status
+    try {
+      status = await this.session.steer(cmd.text)
+    } catch (err) {
+      const idx = this.pendingSteers.indexOf(entry)
+      if (idx >= 0) this.pendingSteers.splice(idx, 1)
+      throw err
+    }
+    log(`steer${steerId ? `(${steerId})` : ''} queued → ${status}`)
+    return { status: 'received', ...(steerId ? { steerId } : {}) }
   }
 
   /** 平台转来的用户选择（确认卡）：{ confirmId, accept, note? }（id 字段是命令自己的编号） */

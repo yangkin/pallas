@@ -29,6 +29,7 @@ import {
   isReadOnlyStoppedQuestion,
   isStopReasonQuery,
   recordSteerDelivery,
+  resolveComposerStatusBadge,
   resolveSteerDelivery,
   shortModelLabel,
   shouldAuthorizePlanExecution,
@@ -36,6 +37,7 @@ import {
   summarizeCompletionChanges,
   summarizeVerifyChecks,
   validateRunningSendLength,
+  type ComposerStatusTone,
   type ModelBadgeInfo,
   type SteerDeliveryEntry,
   type SteerDeliveryStatus,
@@ -108,6 +110,8 @@ interface LocalReadOnlyNote {
 
 type SteerTaskResponse = {
   steerId?: string;
+  queuedId?: string;
+  queuedPersisted?: boolean;
   message?: Message;
   queued?: QueuedMessage;
   task: Task;
@@ -115,6 +119,53 @@ type SteerTaskResponse = {
   deliveryLabel?: string;
   deliveryDetail?: string;
 };
+
+function workbenchStatusPalette(tone: ComposerStatusTone) {
+  switch (tone) {
+    case 'busy':
+      return { background: '#eef4ff', color: '#0e42d2', border: '1px solid #c7daff', dot: '#2563eb' };
+    case 'ready':
+      return { background: '#ecfdf3', color: '#027a48', border: '1px solid #abefc6', dot: '#12b76a' };
+    case 'warn':
+      return { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89', dot: '#f79009' };
+    case 'info':
+      return { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', dot: '#2563eb' };
+    default:
+      return { background: '#f8fafc', color: '#334155', border: '1px solid #cbd5e1', dot: '#64748b' };
+  }
+}
+
+/** 计划阶段对话自动触发生成：显式携带 triggerSource=auto，接受服务端整轮授权校验 */
+async function triggerAutoGenerate(appId: string, content: string): Promise<Task> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/apps/${encodeURIComponent(appId)}/generate`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': newIdempotencyKey(),
+      },
+      body: JSON.stringify({ content, triggerSource: 'auto' }),
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError('网络连接中断，请检查网络后重试。', 'NETWORK', 0);
+  }
+  if (!res.ok) {
+    let code = 'HTTP_' + res.status;
+    let message = `请求未完成（${res.status}），请稍后重试。`;
+    try {
+      const data = await res.json();
+      if (typeof data?.message === 'string') message = data.message;
+      if (typeof data?.code === 'string') code = data.code;
+    } catch {
+      /* fallback */
+    }
+    throw new ApiError(message, code, res.status);
+  }
+  return (await res.json()) as Task;
+}
 
 /** 启用云服务后自动发给 AI 的那句话 */
 const CLOUD_DESIGN_PROMPT = '云服务已启用。请按这个应用现在的功能设计表结构和数据权限，把数据改成云端读写。';
@@ -249,13 +300,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     setError('');
   }, [app.id]);
 
-  // 订阅任务 SSE 转发的 steer / steer_applied / steer_deferred / steer_expired 事件，实时翻转「已收到」→「已用于本轮 / 已安排到下一轮」
+  // 订阅任务 SSE 转发的 steer / steer_applied / steer_deferred / steer_expired 事件，实时翻转「已收到」→「本轮已采用 / 已加入下一轮 / 本轮未采用」
   const trackedSteerTaskId = runningTaskId ?? stream.taskId ?? null;
   useEffect(() => {
     if (!trackedSteerTaskId) return;
     const onSteerEv = (ev: Event) => {
       const detail = (ev as CustomEvent<{ taskId?: string; type?: string; payload?: SteerStreamPayload }>).detail;
       if (!detail || detail.taskId !== trackedSteerTaskId || !detail.type) return;
+      if (detail.type === 'steer_deferred' && detail.payload?.queuedId) {
+        void qc.invalidateQueries({ queryKey: ['queued', app.id] });
+      }
       setSteerEntries((prev) => {
         const next = applySteerStreamEvent(prev, detail.type!, detail.payload);
         const byMsg: Record<string, SteerDeliveryInfo> = {};
@@ -277,15 +331,17 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     };
     window.addEventListener('zhiye:task-steer-event', onSteerEv as EventListener);
     return () => window.removeEventListener('zhiye:task-steer-event', onSteerEv as EventListener);
-  }, [trackedSteerTaskId]);
+  }, [trackedSteerTaskId, app.id, qc]);
 
-  // 挂载/重连回放时同步 stream.timeline 上已携带两阶段状态的 steer 项
+  // 挂载/重连回放时同步 stream.timeline 上已携带三态投递信息的 steer 项
   useEffect(() => {
     const timelineSteers = stream.timeline.filter((x) => x.kind === 'steer') as Array<{
       kind: 'steer';
       text: string;
       steerId?: string;
       messageId?: string;
+      queuedId?: string;
+      queued?: boolean;
       deliveryStatus?: SteerDeliveryStatus;
       deliveryLabel?: string;
       deliveryDetail?: string;
@@ -298,12 +354,14 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         const evType =
           row.deliveryStatus === 'applied_current_turn'
             ? 'steer_applied'
-            : row.deliveryStatus === 'queued_next_round'
+            : row.deliveryStatus === 'queued_next_round' || row.deliveryStatus === 'not_applied'
               ? 'steer_deferred'
               : 'steer';
         cur = applySteerStreamEvent(cur, evType, {
           steerId: row.steerId,
           messageId: row.messageId,
+          queuedId: row.queuedId,
+          queued: row.queued,
           text: row.text,
           deliveryStatus: row.deliveryStatus,
           deliveryLabel: row.deliveryLabel,
@@ -639,7 +697,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         : null;
     if (runningTaskId && waitingConfirm) {
       const replyKind = classifyPendingConfirmReply(content, waitingConfirm);
-      if (replyKind === 'question') {
+      if (replyKind === 'question' || (waitingConfirm.kind === 'choice' && replyKind === 'ambiguous')) {
         readOnlyGuard = true;
         readOnlyFallbackConfirm = waitingConfirm;
         const optLines = waitingConfirm.options?.length
@@ -655,7 +713,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           (waitingConfirm.reason ? `原因：${waitingConfirm.reason}\n` : '') +
           optLines +
           itemLines +
-          `\n请仅基于以上上下文只读解答用户的风险/代价/利弊疑问，不要改代码，并在末尾提示用户确认卡仍在等待其明确选择。`;
+          `\n请仅基于以上上下文只读解答用户的疑问或帮助其做选择，不要改代码，不要替用户提交确认，并在末尾提示用户确认卡仍在等待其明确选择。`;
       } else if (waitingConfirm.kind === 'continue' || waitingConfirm.kind === 'choice') {
         if (waitingConfirm.kind === 'continue' && replyKind === 'ambiguous') {
           setError('当前任务正在等待确认是否继续：请点击上方确认卡，或回复「同意继续 / 暂不继续」；如需了解风险或代价可直接提问。');
@@ -940,14 +998,26 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         if (effectiveRunningMode === 'steer') {
           try {
             const res = (await api.steerTask(runningTaskId, fullContent)) as SteerTaskResponse;
-            const status: SteerDeliveryStatus = res.deliveryStatus ?? 'received';
-            const label = res.deliveryLabel?.trim() || steerDeliveryLabel(status);
-            const detail = res.deliveryDetail?.trim() || (status === 'received' ? '已收到，等待执行端采用' : undefined);
+            const realQueuedId = (res.queued?.id || res.queuedId || '').trim() || undefined;
+            const rawStatus: SteerDeliveryStatus = res.deliveryStatus ?? 'received';
+            const status: SteerDeliveryStatus =
+              rawStatus === 'queued_next_round' && !realQueuedId
+                ? 'not_applied'
+                : rawStatus === 'applied_current_turn'
+                  ? 'received'
+                  : rawStatus;
+            const label =
+              (status === rawStatus ? res.deliveryLabel?.trim() : undefined) || steerDeliveryLabel(status);
+            const detail =
+              res.deliveryDetail?.trim() ||
+              (status === 'received' ? '已收到，等待执行端模型回合实际消费' : undefined);
             const info: SteerDeliveryInfo = { steerId: res.steerId, status, label, detail };
             setSteerEntries((prev) =>
               recordSteerDelivery(prev, {
                 steerId: res.steerId,
                 messageId: res.message?.id,
+                queuedId: realQueuedId,
+                queued: Boolean(realQueuedId),
                 text: fullContent,
                 status,
                 label,
@@ -957,11 +1027,11 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
             setSteerDeliveriesByText((prev) => {
               const cur = prev[fullContent];
               const keep =
-                (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round') &&
+                (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round' || cur?.status === 'not_applied') &&
                 (status === 'received' || status === 'pending_steer');
               return keep ? prev : { ...prev, [fullContent]: info, [content]: info };
             });
-            if (status === 'queued_next_round') {
+            if (status === 'queued_next_round' && realQueuedId) {
               if (res.queued) {
                 const queuedItem = res.queued;
                 qc.setQueryData<QueuedMessage[]>(['queued', app.id], (old) => {
@@ -980,7 +1050,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 setSteerDeliveriesByMsgId((prev) => {
                   const cur = prev[msgItem.id];
                   const keep =
-                    (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round') &&
+                    (cur?.status === 'applied_current_turn' || cur?.status === 'queued_next_round' || cur?.status === 'not_applied') &&
                     (status === 'received' || status === 'pending_steer');
                   return keep ? prev : { ...prev, [msgItem.id]: info };
                 });
@@ -1017,7 +1087,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           setDraft('');
           setEcosystems([]);
           setQueueOpen(true);
-          toast('已安排到下一轮：将在当前任务完成后自动执行。');
+          toast('已加入下一轮：将在当前任务完成后自动执行。');
         }
       } catch (err) {
         setError(errorMessage(err));
@@ -1109,7 +1179,7 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
         setSending(true);
         setError('');
         try {
-          const next = await api.generate(app.id, undefined, undefined, content);
+          const next = await triggerAutoGenerate(app.id, content);
           setDraft('');
           void qc.invalidateQueries({ queryKey: qk.messages(app.id) });
           onTaskStarted(next);
@@ -1597,6 +1667,18 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
                 : '代码已经导入并部署，可以继续打磨。'
               : '你的想法，已经有了新的模样。';
 
+  const workbenchComposerStatus = resolveComposerStatusBadge({
+    surface: 'workbench',
+    phase,
+    runningTaskType: runningTaskId ? (activeTaskType ?? null) : null,
+    runningTaskStatus: runningTaskId ? (activeTaskStatus ?? null) : null,
+    hasPendingConfirm: Boolean(activePendingConfirm),
+    confirmKind: activePendingConfirm?.kind ?? null,
+    pendingPublishReview: Boolean(app.pendingPublishRequest && app.pendingPublishRequest.status === 'pending'),
+    hasStoppedCheckpoint: Boolean(resumableCheckpointTask),
+    asking: Boolean(asking),
+  });
+
   const renderPhaseCard = () => {
     if (phase === 'planning' || phase === 'generating' || phase === 'failed' || phase === 'stopped') {
       if (stream.taskId) {
@@ -2045,6 +2127,52 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
           </section>
         ) : null}
         </div>
+        {workbenchComposerStatus ? (() => {
+          const pal = workbenchStatusPalette(workbenchComposerStatus.tone);
+          return (
+            <div
+              role="status"
+              aria-live="polite"
+              title={workbenchComposerStatus.detail}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 10px 4px',
+                fontSize: 12,
+                color: '#475569',
+                flexWrap: 'wrap',
+              }}
+            >
+              <span
+                data-testid="composer-system-status"
+                data-status-tone={workbenchComposerStatus.tone}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: pal.background,
+                  color: pal.color,
+                  border: pal.border,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{ width: 6, height: 6, borderRadius: '50%', background: pal.dot, flexShrink: 0 }}
+                />
+                {workbenchComposerStatus.label}
+              </span>
+              {workbenchComposerStatus.detail ? (
+                <span style={{ fontSize: 12, color: '#64748b' }}>{workbenchComposerStatus.detail}</span>
+              ) : null}
+            </div>
+          );
+        })() : null}
         {phase === 'ready' || (phase === 'generating' && !!runningTaskId) ? (
           <>
             {elementContext ? (
@@ -2938,7 +3066,9 @@ function UserBubble({
                       ? { background: '#ecfdf3', color: '#027a48', border: '1px solid #abefc6' }
                       : steerDelivery.status === 'queued_next_round'
                         ? { background: '#eef4ff', color: '#1d4ed8', border: '1px solid #c7d7fe' }
-                        : { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89' }),
+                        : steerDelivery.status === 'not_applied'
+                          ? { background: '#f8fafc', color: '#475569', border: '1px solid #cbd5e1' }
+                          : { background: '#fffaeb', color: '#b54708', border: '1px solid #fedf89' }),
                   }}
                 >
                   {steerDelivery.label}
@@ -3495,7 +3625,7 @@ function CompletionCard({
             <Icon name="star" />
           </button>
         </div>
-        <div className="version-card-actions">
+        <div className="version-card-actions" style={{ flexWrap: 'wrap' }}>
           <button
             className="subtle-button"
             onClick={onFocusPreview}

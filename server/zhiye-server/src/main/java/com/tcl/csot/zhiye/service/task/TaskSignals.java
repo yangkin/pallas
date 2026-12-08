@@ -12,14 +12,16 @@ public class TaskSignals {
     public static final String STEER_APPLIED_CURRENT_TURN = "applied_current_turn";
     public static final String STEER_PENDING = "pending_steer";
     public static final String STEER_QUEUED_NEXT_ROUND = "queued_next_round";
-    public static final String STEER_RECEIVED_DETAIL = "已收到，等待执行端采用";
+    public static final String STEER_NOT_APPLIED = "not_applied";
+    public static final String STEER_RECEIVED_DETAIL = "已收到，等待执行端模型回合实际消费";
 
     public static String steerDeliveryLabel(String deliveryStatus) {
         if (deliveryStatus == null) return "已收到";
         return switch (deliveryStatus) {
             case STEER_RECEIVED -> "已收到";
-            case STEER_APPLIED_CURRENT_TURN -> "已用于本轮";
-            case STEER_QUEUED_NEXT_ROUND -> "已安排到下一轮";
+            case STEER_APPLIED_CURRENT_TURN -> "本轮已采用";
+            case STEER_QUEUED_NEXT_ROUND -> "已加入下一轮";
+            case STEER_NOT_APPLIED -> "本轮未采用";
             case STEER_PENDING -> "等待本轮处理";
             default -> "已收到";
         };

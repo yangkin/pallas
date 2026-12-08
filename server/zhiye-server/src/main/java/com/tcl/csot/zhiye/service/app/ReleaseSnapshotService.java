@@ -207,6 +207,10 @@ public class ReleaseSnapshotService {
         List<String> physicalTables = cloudEnabled
                 ? new ArrayList<>(cloud.inspectPhysicalTables(app.id()).keySet())
                 : List.of();
+        List<Map<String, Object>> currentSchemaIncompatibilities = cloudEnabled
+                ? cloud.checkSchemaTypeCompatibility(app.id(), targetVersion.id())
+                : List.of();
+        boolean currentSchemaIncompatible = !currentSchemaIncompatibilities.isEmpty();
         Map<String, Long> rowCounts = cloudEnabled ? cloud.rowCounts(cloud.forSite(app.id())) : Map.of();
         Map<String, Object> diffVsLive = computeDiff(
                 liveVer, liveAccess, liveSchema,
@@ -225,6 +229,9 @@ public class ReleaseSnapshotService {
         manifest.put("isUpgrade", isUpgrade);
         manifest.put("cloudEnabled", cloudEnabled);
         manifest.put("physicalTables", physicalTables);
+        manifest.put("currentSchemaIncompatible", currentSchemaIncompatible);
+        manifest.put("currentSchemaIncompatibilities", currentSchemaIncompatibilities);
+        manifest.put("canApplyCurrent", !currentSchemaIncompatible);
         manifest.put("access", accessToMap(acc));
         manifest.put("declaredMenus", declared.menus());
         manifest.put("declaredRoles", declared.roles());
@@ -415,6 +422,11 @@ public class ReleaseSnapshotService {
         @SuppressWarnings("unchecked")
         List<String> incompatibleColumns = cloudAvail.get("incompatibleColumns") instanceof List<?> il
                 ? (List<String>) il : List.of();
+        List<Map<String, Object>> currentSchemaIncompatibilities = (!app.isService() && currentCloudEnabled)
+                ? cloud.checkSchemaTypeCompatibility(app.id(), submittedVersionId)
+                : List.of();
+        boolean currentSchemaIncompatible = !currentSchemaIncompatibilities.isEmpty();
+        boolean canApplyCurrent = !currentSchemaIncompatible;
         if (!app.isService() && submittedSnapshotNode != null && submittedCloudEnabled != currentCloudEnabled) {
             changes.add(driftItem("cloud_enabled", "云数据库启用状态变更",
                     submittedCloudEnabled ? "已启用" : "未启用",
@@ -427,6 +439,13 @@ public class ReleaseSnapshotService {
         if (!incompatibleColumns.isEmpty()) {
             changes.add(driftItem("cloud_column_incompatible", "提审云表物理字段类型冲突",
                     "提审声明类型", String.join("、", incompatibleColumns), true));
+        } else if (currentSchemaIncompatible) {
+            List<String> reasons = new ArrayList<>();
+            for (Map<String, Object> it : currentSchemaIncompatibilities) {
+                reasons.add(Objects.toString(it.get("reason"), it.get("table") + "." + it.get("column")));
+            }
+            changes.add(driftItem("current_schema_type_incompatible", "目标版本云表物理字段类型冲突",
+                    "物理表列类型", String.join("、", reasons), true));
         }
 
         Map<String, Object> newerDraft = null;
@@ -439,6 +458,7 @@ public class ReleaseSnapshotService {
 
         boolean hasReleaseConfigDrift = !changes.isEmpty()
                 || submittedCloudUnavailable
+                || currentSchemaIncompatible
                 || (submittedFingerprint != null && !submittedFingerprint.isBlank() && !submittedFingerprint.equals(currentFingerprint));
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -454,8 +474,10 @@ public class ReleaseSnapshotService {
         out.put("cloudDriftReason", cloudAvail.get("cloudDriftReason"));
         out.put("missingTables", missingTables);
         out.put("incompatibleColumns", incompatibleColumns);
+        out.put("currentSchemaIncompatible", currentSchemaIncompatible);
+        out.put("currentSchemaIncompatibilities", currentSchemaIncompatibilities);
         out.put("canApplySubmitted", Boolean.TRUE.equals(cloudAvail.get("canApplySubmitted")));
-        out.put("canApplyCurrent", Boolean.TRUE.equals(cloudAvail.get("canApplyCurrent")));
+        out.put("canApplyCurrent", canApplyCurrent);
         return out;
     }
 
@@ -491,6 +513,10 @@ public class ReleaseSnapshotService {
     public Map<String, Object> evaluateSubmittedCloudAvailability(AppRow app, String submittedVersionId, JsonNode submittedSnapshotNode) {
         Map<String, Object> out = new LinkedHashMap<>();
         boolean currentCloudEnabled = app != null && !app.isService() && cloud.isOn(app.id());
+        List<Map<String, Object>> currentSchemaIncompat = (app != null && !app.isService() && currentCloudEnabled)
+                ? cloud.checkSchemaTypeCompatibility(app.id(), submittedVersionId)
+                : List.of();
+        boolean canApplyCurrent = currentSchemaIncompat.isEmpty();
         if (app == null || app.isService() || submittedSnapshotNode == null || !submittedSnapshotNode.isObject()) {
             out.put("available", true);
             out.put("submittedCloudUnavailable", false);
@@ -498,9 +524,13 @@ public class ReleaseSnapshotService {
             out.put("currentCloudEnabled", currentCloudEnabled);
             out.put("missingTables", List.of());
             out.put("incompatibleColumns", List.of());
+            out.put("hasMissingTableOrDisabled", false);
+            out.put("hasColumnTypeIncompatibility", false);
+            out.put("currentSchemaIncompatible", !canApplyCurrent);
+            out.put("currentSchemaIncompatibilities", currentSchemaIncompat);
             out.put("cloudDriftReason", null);
             out.put("canApplySubmitted", true);
-            out.put("canApplyCurrent", true);
+            out.put("canApplyCurrent", canApplyCurrent);
             return out;
         }
         boolean submittedCloudEnabled = parseCloudEnabledFromSnapshot(submittedSnapshotNode);
@@ -519,6 +549,10 @@ public class ReleaseSnapshotService {
             out.put("currentCloudEnabled", false);
             out.put("missingTables", missing);
             out.put("incompatibleColumns", List.of());
+            out.put("hasMissingTableOrDisabled", true);
+            out.put("hasColumnTypeIncompatibility", false);
+            out.put("currentSchemaIncompatible", false);
+            out.put("currentSchemaIncompatibilities", List.of());
             out.put("cloudDriftReason", reason);
             out.put("canApplySubmitted", false);
             out.put("canApplyCurrent", true);
@@ -541,10 +575,13 @@ public class ReleaseSnapshotService {
                 if (physCols != null) {
                     for (var colEntry : entry.getValue().entrySet()) {
                         String col = colEntry.getKey();
-                        String expectedType = canonicalColType(colEntry.getValue());
-                        String actualType = physCols.get(col);
-                        if (actualType != null && !typesCompatible(expectedType, canonicalColType(actualType))) {
-                            incompatibleColumns.add(tbl + "." + col + "（提审:" + expectedType + " / 当前:" + actualType + "）");
+                        String expectedType = CloudService.canonicalColumnType(colEntry.getValue());
+                        String rawActual = physCols.get(col);
+                        if (rawActual != null) {
+                            String actualType = CloudService.canonicalColumnType(rawActual);
+                            if (!Objects.equals(expectedType, actualType)) {
+                                incompatibleColumns.add(tbl + "." + col + " (物理类型 " + actualType + " ≠ 声明类型 " + expectedType + ")");
+                            }
                         }
                     }
                 }
@@ -566,9 +603,13 @@ public class ReleaseSnapshotService {
             out.put("currentCloudEnabled", currentCloudEnabled);
             out.put("missingTables", missingTables);
             out.put("incompatibleColumns", incompatibleColumns);
+            out.put("hasMissingTableOrDisabled", !missingTables.isEmpty());
+            out.put("hasColumnTypeIncompatibility", !incompatibleColumns.isEmpty());
+            out.put("currentSchemaIncompatible", !canApplyCurrent);
+            out.put("currentSchemaIncompatibilities", currentSchemaIncompat);
             out.put("cloudDriftReason", sb.toString());
             out.put("canApplySubmitted", false);
-            out.put("canApplyCurrent", true);
+            out.put("canApplyCurrent", canApplyCurrent);
             return out;
         }
 
@@ -578,29 +619,14 @@ public class ReleaseSnapshotService {
         out.put("currentCloudEnabled", currentCloudEnabled);
         out.put("missingTables", List.of());
         out.put("incompatibleColumns", List.of());
+        out.put("hasMissingTableOrDisabled", false);
+        out.put("hasColumnTypeIncompatibility", false);
+        out.put("currentSchemaIncompatible", !canApplyCurrent);
+        out.put("currentSchemaIncompatibilities", currentSchemaIncompat);
         out.put("cloudDriftReason", null);
         out.put("canApplySubmitted", true);
-        out.put("canApplyCurrent", true);
+        out.put("canApplyCurrent", canApplyCurrent);
         return out;
-    }
-
-    private static String canonicalColType(String raw) {
-        String s = raw == null ? "text" : raw.trim().toLowerCase(Locale.ROOT);
-        if ("integer".equals(s) || "int4".equals(s)) return "int";
-        if ("int8".equals(s)) return "bigint";
-        if ("bool".equals(s)) return "boolean";
-        if ("float4".equals(s)) return "real";
-        if ("float8".equals(s)) return "double precision";
-        if (s.contains("with time zone") || "timestamptz".equals(s)) return "timestamptz";
-        if (s.contains("timestamp")) return "timestamp";
-        return s;
-    }
-
-    private static boolean typesCompatible(String expected, String actual) {
-        if (Objects.equals(expected, actual)) return true;
-        if ("int".equals(expected) && ("bigint".equals(actual) || "numeric".equals(actual))) return true;
-        if ("real".equals(expected) && ("double precision".equals(actual) || "numeric".equals(actual))) return true;
-        return false;
     }
 
     public AccessService.Access parseAccessFromSnapshot(JsonNode snapshot) {

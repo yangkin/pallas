@@ -46,18 +46,37 @@ public class AssistantDataAggregator {
     private static final Pattern YW_RE = Pattern.compile("^(\\d{4})(?:[-/.\\s年]?(?:[Ww]|第))(\\d{1,2})周?$");
     private static final Pattern W_ONLY_RE = Pattern.compile("^(?:[Ww]|第)(\\d{1,2})周?$");
 
-    public record Dataset(String id, String label, List<Map<String, Object>> rows, boolean truncated, int rawCount) {}
+    public record Dataset(
+            String id,
+            String label,
+            List<Map<String, Object>> rows,
+            boolean truncated,
+            int rawCount,
+            boolean hasMore,
+            boolean sourceTotalUnknown,
+            int rawRowCount
+    ) {
+        public Dataset(String id, String label, List<Map<String, Object>> rows, boolean truncated, int rawCount) {
+            this(id, label, rows, truncated, rawCount, false, false, rows == null ? 0 : rows.size());
+        }
+    }
 
     private final Map<String, Dataset> datasets = new LinkedHashMap<>();
     private int seq = 0;
 
     /** 从任意常见 API JSON 载荷里自动抽取记录数组并注册为 datasetId（线程安全，支持并发多工具写入）。 */
     public synchronized ObjectNode store(String label, JsonNode payload) {
-        return store(label, payload, -1);
+        return store(label, payload, -1, false, false);
     }
 
     /** 注册 JSON 载荷，并允许显式传入上游声明的 sourceTotal 以如实标记是否被分页截断。 */
     public synchronized ObjectNode store(String label, JsonNode payload, int sourceTotal) {
+        return store(label, payload, sourceTotal, false, false);
+    }
+
+    /** 注册 JSON 载荷，支持显式标记上游分页 hasMore 与总条数未知（sourceTotalUnknown），并向下游聚合与跨期对比传播。 */
+    public synchronized ObjectNode store(String label, JsonNode payload, int sourceTotal,
+                                         boolean hasMore, boolean sourceTotalUnknown) {
         List<Map<String, Object>> rows = new ArrayList<>();
         ArrayNode arr = extractArray(payload);
         int rawCount = arr == null ? 0 : arr.size();
@@ -70,12 +89,22 @@ public class AssistantDataAggregator {
             rows.add(flattenRow(payload));
             rawCount = 1;
         }
-        int effectiveTotal = sourceTotal >= 0 ? Math.max(sourceTotal, rawCount) : rawCount;
-        return registerDataset(label, rows, effectiveTotal);
+        boolean effectiveHasMore = hasMore || detectHasMore(payload);
+        boolean effectiveTotalUnknown = sourceTotalUnknown || (effectiveHasMore && sourceTotal <= 0);
+        int effectiveTotal = effectiveTotalUnknown
+                ? -1
+                : (sourceTotal >= 0 ? Math.max(sourceTotal, rawCount) : rawCount);
+        return registerDataset(label, rows, effectiveTotal, effectiveHasMore, effectiveTotalUnknown);
     }
 
     /** 直接注册已结构化的行列表（供 pageContext.tables、pageContext.custom、cloud_query、cloud_aggregate 复用）。 */
     public synchronized ObjectNode storeTableRows(String label, List<Map<String, Object>> rows, int sourceTotal) {
+        return storeTableRows(label, rows, sourceTotal, false, false);
+    }
+
+    /** 直接注册已结构化的行列表，并显式记录 hasMore / sourceTotalUnknown。 */
+    public synchronized ObjectNode storeTableRows(String label, List<Map<String, Object>> rows, int sourceTotal,
+                                                  boolean hasMore, boolean sourceTotalUnknown) {
         List<Map<String, Object>> copied = new ArrayList<>();
         int inputSize = rows == null ? 0 : rows.size();
         if (rows != null) {
@@ -84,20 +113,39 @@ public class AssistantDataAggregator {
                 copied.add(row == null ? new LinkedHashMap<>() : new LinkedHashMap<>(row));
             }
         }
-        int effectiveTotal = Math.max(sourceTotal, inputSize);
-        return registerDataset(label, copied, effectiveTotal);
+        boolean effectiveTotalUnknown = sourceTotalUnknown || (hasMore && sourceTotal <= 0);
+        int effectiveTotal = effectiveTotalUnknown ? -1 : Math.max(sourceTotal, inputSize);
+        return registerDataset(label, copied, effectiveTotal, hasMore, effectiveTotalUnknown);
     }
 
-    private ObjectNode registerDataset(String label, List<Map<String, Object>> rows, int sourceTotal) {
+    private ObjectNode registerDataset(String label, List<Map<String, Object>> rows, int sourceTotal,
+                                       boolean hasMore, boolean sourceTotalUnknown) {
         if (datasets.size() >= MAX_DATASETS) {
             String oldest = datasets.keySet().iterator().next();
             datasets.remove(oldest);
         }
         String id = "ds_" + (++seq);
-        boolean truncated = sourceTotal > rows.size();
-        Dataset ds = new Dataset(id, label == null || label.isBlank() ? id : label, rows, truncated, sourceTotal);
+        boolean truncated = hasMore || sourceTotalUnknown || (sourceTotal > rows.size());
+        int storedRawCount = sourceTotalUnknown ? -1 : Math.max(sourceTotal, rows.size());
+        Dataset ds = new Dataset(
+                id,
+                label == null || label.isBlank() ? id : label,
+                rows,
+                truncated,
+                storedRawCount,
+                hasMore,
+                sourceTotalUnknown,
+                rows.size());
         datasets.put(id, ds);
         return describe(ds);
+    }
+
+    private static boolean detectHasMore(JsonNode payload) {
+        if (payload == null || !payload.isObject()) return false;
+        if (payload.path("has_more").asBoolean(false) || payload.path("hasMore").asBoolean(false)) return true;
+        JsonNode data = payload.get("data");
+        return data != null && data.isObject()
+                && (data.path("has_more").asBoolean(false) || data.path("hasMore").asBoolean(false));
     }
 
     public synchronized Dataset get(String datasetId) {
@@ -256,19 +304,30 @@ public class AssistantDataAggregator {
         }
 
         int returnedRows = ds.rows().size();
-        int sourceTotalRows = Math.max(ds.rawCount(), returnedRows);
-        boolean truncated = ds.truncated() || returnedRows < sourceTotalRows;
+        int rawRowCount = ds.rawRowCount();
+        boolean hasMore = ds.hasMore();
+        boolean sourceTotalUnknown = ds.sourceTotalUnknown();
+        int sourceTotalRows = sourceTotalUnknown ? -1 : Math.max(ds.rawCount(), returnedRows);
+        boolean truncated = ds.truncated() || hasMore || sourceTotalUnknown || (!sourceTotalUnknown && returnedRows < sourceTotalRows);
         int returnedGroupCount = finalRows.size();
         boolean groupTruncated = sliced;
-        boolean partial = truncated || groupTruncated;
+        boolean partial = truncated || hasMore || sourceTotalUnknown || groupTruncated;
 
         ObjectNode res = Json.obj();
         res.put("datasetId", ds.id());
         res.put("sourceLabel", ds.label());
+        res.put("rawRowCount", rawRowCount);
         res.put("totalRows", returnedRows);
-        res.put("sourceTotal", sourceTotalRows);
-        res.put("sourceTotalRows", sourceTotalRows);
+        if (sourceTotalUnknown) {
+            res.putNull("sourceTotal");
+            res.putNull("sourceTotalRows");
+        } else {
+            res.put("sourceTotal", sourceTotalRows);
+            res.put("sourceTotalRows", sourceTotalRows);
+        }
         res.put("returnedRows", returnedRows);
+        res.put("hasMore", hasMore);
+        res.put("sourceTotalUnknown", sourceTotalUnknown);
         res.put("matchedRows", filtered.size());
         res.put("matchedRowCount", filtered.size());
         res.put("grandTotal", filtered.size());
@@ -334,7 +393,7 @@ public class AssistantDataAggregator {
         res.put("truncated", truncated);
         res.put("groupTruncated", groupTruncated);
         res.put("partial", partial);
-        String coverageNote = buildCoverageNote(truncated, returnedRows, sourceTotalRows,
+        String coverageNote = buildCoverageNote(ds.label(), truncated, hasMore, sourceTotalUnknown, returnedRows, sourceTotalRows,
                 groupTruncated, returnedGroupCount, outRows.size(), filtered.size());
         if (coverageNote != null) {
             res.put("coverageNote", coverageNote);
@@ -446,17 +505,30 @@ public class AssistantDataAggregator {
         res.put("targetPeriod", normTarget);
         res.put("primaryMetric", resolvedPrimary);
         int cmpReturnedRows = ds.rows().size();
-        int cmpSourceTotalRows = Math.max(ds.rawCount(), cmpReturnedRows);
-        boolean cmpTruncated = ds.truncated() || cmpReturnedRows < cmpSourceTotalRows;
+        int cmpRawRowCount = ds.rawRowCount();
+        boolean cmpHasMore = ds.hasMore();
+        boolean cmpTotalUnknown = ds.sourceTotalUnknown();
+        int cmpSourceTotalRows = cmpTotalUnknown ? -1 : Math.max(ds.rawCount(), cmpReturnedRows);
+        boolean cmpTruncated = ds.truncated() || cmpHasMore || cmpTotalUnknown || (!cmpTotalUnknown && cmpReturnedRows < cmpSourceTotalRows);
+        res.put("rawRowCount", cmpRawRowCount);
         res.put("totalRows", cmpReturnedRows);
-        res.put("sourceTotal", cmpSourceTotalRows);
-        res.put("sourceTotalRows", cmpSourceTotalRows);
+        if (cmpTotalUnknown) {
+            res.putNull("sourceTotal");
+            res.putNull("sourceTotalRows");
+        } else {
+            res.put("sourceTotal", cmpSourceTotalRows);
+            res.put("sourceTotalRows", cmpSourceTotalRows);
+        }
         res.put("returnedRows", cmpReturnedRows);
+        res.put("hasMore", cmpHasMore);
+        res.put("sourceTotalUnknown", cmpTotalUnknown);
         res.put("truncatedSource", cmpTruncated);
         res.put("truncated", cmpTruncated);
         res.put("partial", cmpTruncated);
-        if (cmpTruncated) {
-            res.put("coverageNote", "仅获取 " + cmpReturnedRows + " / 共 " + cmpSourceTotalRows + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论");
+        String cmpNote = buildCoverageNote(ds.label(), cmpTruncated, cmpHasMore, cmpTotalUnknown, cmpReturnedRows, cmpSourceTotalRows,
+                false, 0, 0, filtered.size());
+        if (cmpNote != null) {
+            res.put("coverageNote", cmpNote);
         }
         res.set("overall", overallNode);
 
@@ -535,7 +607,7 @@ public class AssistantDataAggregator {
             res.put("groupTruncated", sliced);
             if (sliced) {
                 res.put("partial", true);
-                String note = buildCoverageNote(cmpTruncated, cmpReturnedRows, cmpSourceTotalRows,
+                String note = buildCoverageNote(ds.label(), cmpTruncated, cmpHasMore, cmpTotalUnknown, cmpReturnedRows, cmpSourceTotalRows,
                         true, take, entries.size(), filtered.size());
                 if (note != null) res.put("coverageNote", note);
             }
@@ -631,20 +703,34 @@ public class AssistantDataAggregator {
 
     private ObjectNode describe(Dataset ds) {
         int returnedRows = ds.rows().size();
-        int sourceTotalRows = Math.max(ds.rawCount(), returnedRows);
-        boolean truncated = ds.truncated() || returnedRows < sourceTotalRows;
+        int rawRowCount = ds.rawRowCount();
+        boolean hasMore = ds.hasMore();
+        boolean sourceTotalUnknown = ds.sourceTotalUnknown();
+        int sourceTotalRows = sourceTotalUnknown ? -1 : Math.max(ds.rawCount(), returnedRows);
+        boolean truncated = ds.truncated() || hasMore || sourceTotalUnknown || (!sourceTotalUnknown && returnedRows < sourceTotalRows);
         ObjectNode o = Json.obj();
         o.put("datasetId", ds.id());
         o.put("label", ds.label());
         o.put("rowCount", returnedRows);
+        o.put("rawRowCount", rawRowCount);
         o.put("returnedRows", returnedRows);
-        o.put("rawCount", sourceTotalRows);
-        o.put("sourceTotal", sourceTotalRows);
-        o.put("sourceTotalRows", sourceTotalRows);
+        if (sourceTotalUnknown) {
+            o.put("rawCount", returnedRows);
+            o.putNull("sourceTotal");
+            o.putNull("sourceTotalRows");
+        } else {
+            o.put("rawCount", sourceTotalRows);
+            o.put("sourceTotal", sourceTotalRows);
+            o.put("sourceTotalRows", sourceTotalRows);
+        }
+        o.put("hasMore", hasMore);
+        o.put("sourceTotalUnknown", sourceTotalUnknown);
         o.put("truncated", truncated);
         o.put("partial", truncated);
-        if (truncated) {
-            o.put("coverageNote", "仅获取 " + returnedRows + " / 共 " + sourceTotalRows + " 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论");
+        String note = buildCoverageNote(ds.label(), truncated, hasMore, sourceTotalUnknown, returnedRows, sourceTotalRows,
+                false, 0, 0, returnedRows);
+        if (note != null) {
+            o.put("coverageNote", note);
         }
         Map<String, String> colTypes = new LinkedHashMap<>();
         Map<String, Object> samples = new LinkedHashMap<>();
@@ -1048,6 +1134,32 @@ public class AssistantDataAggregator {
 
     static String buildCoverageNote(boolean truncated, int returnedRows, int sourceTotalRows,
                                     boolean groupTruncated, int returnedGroupCount, int groupCount, int matchedRows) {
+        return buildCoverageNote(null, truncated, false, false, returnedRows, sourceTotalRows,
+                groupTruncated, returnedGroupCount, groupCount, matchedRows);
+    }
+
+    static String buildCoverageNote(String sourceLabel, boolean truncated, boolean hasMore, boolean sourceTotalUnknown,
+                                    int returnedRows, int sourceTotalRows,
+                                    boolean groupTruncated, int returnedGroupCount, int groupCount, int matchedRows) {
+        boolean isFeishu = sourceLabel != null && sourceLabel.contains("飞书");
+        if (hasMore && sourceTotalUnknown) {
+            String base = "仅获取当前分页 " + returnedRows + " 行（"
+                    + (isFeishu ? "飞书" : "上游")
+                    + "返回 has_more=true 且未提供总条数）";
+            if (groupTruncated) {
+                return base + "，且分组仅返回前 " + returnedGroupCount + " / 共 " + groupCount
+                        + " 组，以下统计仅为部分数据，不可当成全量结论";
+            }
+            return base + "，以下统计仅为部分数据，不可当成全量结论";
+        }
+        if (sourceTotalUnknown && truncated) {
+            String base = "仅获取当前分页 " + returnedRows + " 行（未提供总条数）";
+            if (groupTruncated) {
+                return base + "，且分组仅返回前 " + returnedGroupCount + " / 共 " + groupCount
+                        + " 组，以下统计仅为部分数据，不可当成全量结论";
+            }
+            return base + "，以下统计仅为部分数据，不可当成全量结论";
+        }
         if (truncated && groupTruncated) {
             return "仅获取 " + returnedRows + " / 共 " + sourceTotalRows + " 行，且分组仅返回前 "
                     + returnedGroupCount + " / 共 " + groupCount + " 组，以下统计仅覆盖已返回的部分数据，不可当成全量结论";

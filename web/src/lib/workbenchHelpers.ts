@@ -283,14 +283,27 @@ export function validateRunningSendLength(mode: 'steer' | 'queue', length: numbe
 }
 
 export type ConversationBuildWaitState = 'idle' | 'waiting_materials' | 'ready_to_build' | 'building';
-export type SteerDeliveryStatus = 'received' | 'applied_current_turn' | 'pending_steer' | 'queued_next_round';
+export type SteerDeliveryStatus =
+  | 'received'
+  | 'applied_current_turn'
+  | 'pending_steer'
+  | 'queued_next_round'
+  | 'not_applied';
 
 /** 引用片段（提及「开始做」等词而非发出祈使指令时须先剥离） */
 const QUOTED_MENTION_RE = /(?:「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|'[^']*'|`[^`]*`)/g;
 
 /** 暂缓构建/分步给料表达（与后端 AskService.DEFER_BUILD_REQUEST 保持一致） */
 export const DEFER_BUILD_REQUEST_RE =
-  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!别)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+  /(先不(?:要)?(?:开始|动手|做|写|建|生成|开发|搭建|构建)|先别(?:开始|动手|做|写|建|生成|开发|搭建|构建)|(?:别|不要|不用|暂不|暂时不|先不|先不要|先别)(?:直接|急着|马上)?(?:开始|动手|构建|创建|生成|开发|搭框架|搭建|写代码|做应用)|(?:再|才)(?:开始|动手|生成|做|开发|写|建|搭建|执行)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)(?:我|下|一下|会儿|一会|后面|稍后|后续|给你|发你|发给|传给|上传|收到|提供).{0,20}(?:再|才|开始|动手|做|开发|生成|写)|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿)[^\n。！!]{0,14}(?:后|之后|以后|再|才|可以|我们|开始|动手|做|开发|生成|写)|(?:还缺|还差|缺少|少了|缺了?|差了?)[^\n。！!]{0,14}(?:材料|资料|素材|文档|文件|数据|接口|字段|信息|截图|原型|附件|清单|内容)|(?:材料|资料|素材|文档|需求|数据|信息)?(?:还?没齐|没备齐|未齐|尚未齐|还?没准备好|还没收集完|还没整理完|还不全|不完整)|(?:还?没想好|还没决定|拿不定主意|再想想|先想想|再考虑(?:一下)?|先考虑(?:一下)?|暂缓|先等等|先放一放)|(?:后面|稍后|后续|一会|待会|回头|等会|接下来)(?:我)?(?:再|会|再把|把)?(?:给你?|发你?|传给你?|提供|上传)|分[两三四五六七八九十\d一二]+次(?:给你?|发你?|传给你?|提供|上传|给)|分批(?:给你?|发你?|传给你?|提供|上传|给)|先(?:把[^\n。！!]{0,16})?列(?:出来|一下)?(?:让我|给我)确认|到时(?:候)?(?:再|基于|按|照|根据)|(?:这|这个|上面|这份|当前|目前)(?:只|仅|仅仅|还只)是(?:需求|文档|参考|背景|资料|草稿|说明|原型|大纲|素材)|先(?:发你看看|给你看看|了解一下|消化|记住|记下来|聊|讨论|对齐))/;
+
+/** 后置转折/缺料前提（如「我觉得可以开始做，但还缺两份材料」）：整轮否决开工授权 */
+const TRAILING_CAVEAT_RE =
+  /(?:但是|但|不过|只是|前提是|除非|可惜|然而)[^\n。！!]{0,30}(?:缺|差|少|没|未|还没|需要先|要先|先确认|再|等|不能|别|不[行够全齐能要]|待)/;
+
+/** 犹豫未决或询问选项含义（如「我还没想好」「两个选项分别是什么意思」） */
+const HESITATION_OR_OPTION_QUESTION_RE =
+  /(?:我?还?没想好|还没决定|拿不定主意|不确定(?:选|用|要|做)?|再考虑(?:一下)?|先考虑(?:一下)?|再想想|先想想|(?:这|那)?(?:两个|几个|两种|几种|各项|各个)?选项(?:分别|各)?(?:是什么|什么意思|代表什么|有何区别|有什么区别)|(?:分别|各)是什么意思|选项[^\n。！!]{0,10}(?:区别|差异|意思|含义)|方案[^\n。！!]{0,10}(?:区别|差异|意思|含义)|怎么选|选哪个|推荐哪个|哪个(?:更)?合适|哪个更好)/;
 
 /** 咨询/疑问句式（未搭配明确构建动词时绝不误判为立即开工） */
 export const ADVISORY_QUESTION_RE =
@@ -302,11 +315,11 @@ const TEMPORAL_PRECONDITION_RE =
 
 /** 疑问/确认请求标记 */
 const QUESTION_OR_CONFIRM_RE =
-  /(?:[？?]$|吗(?=[，,。！!？?\s]|$)|么(?=[，,。！!？?\s]|$)|呢(?=[，,。！!？?\s]|$)|能不能|可不可以|能否|是否|要不要|能把|先列|列出|让我确认|给我看看|怎么|怎样|如何|为什么|为啥|为何|从哪|从何|会不会|有什么风险|有哪些风险|有什么代价|各有什么代价|有什么好处|有哪些好处|有什么影响|有哪些影响|优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|有哪些)/;
+  /(?:[？?]$|吗(?=[，,。！!？?\s]|$)|么(?=[，,。！!？?\s]|$)|呢(?=[，,。！!？?\s]|$)|能不能|可不可以|能否|是否|要不要|能把|先列|列出|让我确认|给我看看|怎么|怎样|如何|为什么|为啥|为何|从哪|从何|会不会|有什么风险|有哪些风险|有什么代价|各有什么代价|有什么好处|有哪些好处|有什么影响|有哪些影响|优缺点|区别是什么|有什么区别|行不行|好不好|对不对|什么是|什么意思|有哪些)/;
 
 /** 假设/条件/延后表达 */
 const HYPOTHETICAL_CONDITIONAL_RE =
-  /(?:如果|假如|要是|万一|一旦|倘若|假设|等会儿|等一会|等会|待会儿|待一会|待会|稍后|确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再)/;
+  /(?:如果|假如|要是|万一|一旦|倘若|假设|等会儿|等一会|等会|待会儿|待一会|待会|稍后|(?<!不用)(?<!不要)(?<!不必)(?<!别)(?<!再)(?:等|待)[^\n。！!]{0,16}(?:审核|审批|确认|通过|同意|回复|拍板|定下来|评审|签字|定稿|齐|完)[^\n。！!]{0,10}(?:后|之后|以后|再|才)|确认后再|确认完再|核对后再|看完再|聊完再|讨论完再|补完再)/;
 
 /** 讨论「开始/生成」本身的元问题 */
 const META_BUILD_DISCUSSION_RE =
@@ -332,15 +345,19 @@ export const START_REQUEST_RE =
 
 /** 计划阶段显式执行/生成指令（不依赖上一条助手提问） */
 const EXPLICIT_PLAN_EXECUTE_RE =
-  /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:(?:按(?:这个|以上|当前|这份)?计划|按当前方案|确认|同意)(?:[，,、并和且\s]*(?:直接|立刻|马上)?)?(?:开始(?:做|生成|开发|搭建|构建|创建|执行)?|执行(?:当前|以上|这个)?计划|生成|开发|动手|开工)|(?:立即|立刻|马上|直接|正式)(?:执行|生成|开始做|开始生成|开始开发|开始搭建|开始构建|开始执行|开工|动手)|(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|动手做|动手写|动手吧|开工|开干|生成吧|写代码吧)(?:吧|啦|了)?(?=[，,。！!\s]|$))(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
+  /(?<![别不勿没非无再才后])(?<!不要)(?<!不用)(?<!先不)(?<!先别)(?<!怎么)(?<!如何)(?<!从何)(?:(?:按(?:这个|以上|当前|这份)?(?:计划|方案)|确认|同意)(?:[，,、并和且\s]*(?:直接|立刻|马上)?)?(?:开始(?:做|生成|开发|搭建|构建|创建|执行)?|执行(?:当前|以上|这个)?计划|生成|开发|动手|开工)|(?:立即|立刻|马上|直接|正式)(?:执行|生成|开始做|开始生成|开始开发|开始搭建|开始构建|开始执行|开工|动手)|(?:开始做|开始生成|开始开发|开始创建|开始搭建|开始构建|开始执行|动手做|动手写|动手吧|开工|开干|生成吧|写代码吧)(?:吧|啦|了)?(?=[，,。！!\s]|$))(?!之前|以前|前先|前(?![端后])|的时候|时(?![间长])|的话|之后|以后|后(?![端台续])|完(?![整善]))/;
 
 /** 计划阶段简短肯定词：必须结合上一条助手消息是否明确询问执行完整计划 */
 const SHORT_AFFIRMATIVE_RE =
   /^(?:没问题|没有问题|没意见|没有意见|好的?|可以了?|行|行啊|行的|ok|同意|嗯|嗯嗯|赞同|收到|明白|了解|认可|通过|满意|就这样|就这么定|对|是的|没错|开始吧|可以开始)(?:啊|呀|哦|吧|啦|了|的)?[。！!～~]*$/i;
 
-/** 助手明确询问是否确认执行当前完整计划并开始生成/开发 */
+/** 非决策简短肯定词（如「没问题」「收到」等）：确认字段或面对方案选择卡时绝不自动提交选项或开工 */
+const SHORT_NON_CHOICE_AFFIRMATIVE_RE =
+  /^(?:没问题|没有问题|没意见|没有意见|好的?|可以了?|行|行啊|行的|ok|嗯|嗯嗯|赞同|收到|明白|了解|认可|通过|满意|对|是的|没错)(?:啊|呀|哦|吧|啦|了|的)?[。！!～~]*$/i;
+
+/** 助手明确询问是否确认执行当前完整计划并开始生成/开发/创建 */
 const PLAN_EXECUTION_PROMPT_RE =
-  /(?:确认(?:按(?:以上|当前|这个|该|这份)?)?(?:计划|方案)?(?:开始(?:生成|开发|做|搭建|构建|创建|执行)|执行(?:当前|以上|这个|这份)?计划)|(?:可以|是否|要不?要)(?:现在)?(?:开始(?:生成|开发|做|搭建|构建|执行)|执行(?:当前|以上|这个|这份)?计划)|(?:如无|若无|没有)(?:其他)?(?:异议|问题|修改|调整)[^\n。！？?]{0,20}(?:开始(?:生成|开发|做|搭建|执行)|执行计划)|(?:点击|点)[^\n。！？?]{0,12}(?:开始开发|开始生成|立即执行)[^\n。！？?]{0,16}(?:回复|说)[^\n。！？?]{0,12}(?:开始|生成|开发|执行)|回复[^\n。！？?]{0,14}(?:即|就)?(?:可)?开始(?:生成|开发|做|搭建|执行))/;
+  /(?:确认(?:按(?:以上|当前|这个|该|这份)?)?(?:计划|方案)?(?:开始(?:生成|开发|做|搭建|构建|创建|执行)|创建应用|执行(?:当前|以上|这个|这份)?计划)|(?:可以|是否|要不?要)(?:现在)?(?:开始(?:生成|开发|做|搭建|构建|创建|执行)|创建应用|执行(?:当前|以上|这个|这份)?计划)|(?:如无|若无|没有)(?:其他)?(?:异议|问题|修改|调整)[^\n。！？?]{0,20}(?:开始(?:生成|开发|做|搭建|创建|执行)|创建应用|执行计划)|(?:点击|点)[^\n。！？?]{0,12}(?:开始开发|开始生成|立即执行)[^\n。！？?]{0,16}(?:回复|说)[^\n。！？?]{0,12}(?:开始|生成|开发|执行)|回复[^\n。！？?]{0,14}(?:即|就)?(?:可)?开始(?:生成|开发|做|搭建|创建|执行))/;
 
 /** 显式继续/恢复中断任务（含「继续」「同意继续」「继续刚才的任务」；捕获组 5 为可选补充说明） */
 export const RESUME_TASK_RE =
@@ -362,7 +379,7 @@ const IMPERATIVE_EDIT_RE =
 
 /** 只读利弊/风险/对比/原因类提问（例如「改成每页 20 条有什么好处」「这样做有什么风险」「A 和 B 各有什么代价」） */
 const READ_ONLY_ANALYSIS_QUERY_RE =
-  /(?:有什么好处|有哪些好处|好处是什么|有什么风险|有哪些风险|风险是什么|风险大吗|有什么代价|各有什么代价|代价是什么|有什么影响|有哪些影响|影响是什么|有什么隐患|有什么利弊|利弊是什么|优缺点|优势和劣势|区别是什么|有什么区别|差异是什么|为什么|为啥|为何|怎么选|选哪个|哪种更好|哪个更好|会不会(?:影响|破坏|丢失|出错|导致|覆盖|报错)|是否会(?:影响|破坏|丢失|出错)|值得吗|合理吗|有必要吗)/;
+  /(?:有什么好处|有哪些好处|好处是什么|有什么风险|有哪些风险|风险是什么|风险大吗|有什么代价|各有什么代价|代价是什么|有什么影响|有哪些影响|影响是什么|有什么隐患|有什么利弊|利弊是什么|优缺点|优势和劣势|区别是什么|有什么区别|差异是什么|分别是什么意思|各是什么意思|什么意思|为什么|为啥|为何|怎么选|选哪个|推荐哪个|哪种更好|哪个更好|会不会(?:影响|破坏|丢失|出错|导致|覆盖|报错)|是否会(?:影响|破坏|丢失|出错)|值得吗|合理吗|有必要吗)/;
 
 /** 显式附带动作请求（与分析问句混合时不再视为纯只读） */
 const EXPLICIT_ACTION_OVERRIDE_RE =
@@ -407,8 +424,22 @@ function sentenceHasBuildBlocker(sentence: string): boolean {
     TEMPORAL_PRECONDITION_RE.test(sentence) ||
     QUESTION_OR_CONFIRM_RE.test(sentence) ||
     HYPOTHETICAL_CONDITIONAL_RE.test(sentence) ||
-    META_BUILD_DISCUSSION_RE.test(sentence)
+    META_BUILD_DISCUSSION_RE.test(sentence) ||
+    TRAILING_CAVEAT_RE.test(sentence) ||
+    HESITATION_OR_OPTION_QUESTION_RE.test(sentence)
   );
+}
+
+function hasWholeTurnBuildVeto(unquoted: string): boolean {
+  if (!unquoted.trim()) return true;
+  if (
+    DEFER_BUILD_REQUEST_RE.test(unquoted) ||
+    TRAILING_CAVEAT_RE.test(unquoted) ||
+    HESITATION_OR_OPTION_QUESTION_RE.test(unquoted)
+  ) {
+    return true;
+  }
+  return splitSentences(unquoted).some(sentenceHasBuildBlocker);
 }
 
 function matchesAuthorizedSentence(
@@ -416,13 +447,12 @@ function matchesAuthorizedSentence(
   authTest: (sentence: string) => boolean,
   strictTrailingOnly: boolean,
 ): boolean {
+  if (hasWholeTurnBuildVeto(unquoted)) return false;
   const sentences = splitSentences(unquoted);
   if (!sentences.length) return false;
   const last = sentences[sentences.length - 1];
-  if (sentenceHasBuildBlocker(last)) return false;
   if (authTest(last)) return true;
   if (strictTrailingOnly || sentences.length === 1) return false;
-  if (sentences.some(sentenceHasBuildBlocker)) return false;
   return sentences.some(authTest);
 }
 
@@ -437,7 +467,23 @@ export function stripAllBuildMarkers(text: string): string {
 export function isDeferredBuildRequest(text: string): boolean {
   const clean = stripEco(text);
   const unquoted = stripQuotedMentions(clean);
-  return Boolean(unquoted) && DEFER_BUILD_REQUEST_RE.test(unquoted);
+  return Boolean(unquoted) && (DEFER_BUILD_REQUEST_RE.test(unquoted) || TRAILING_CAVEAT_RE.test(unquoted));
+}
+
+/** 犹豫未决或询问选项含义（如「我还没想好」「两个选项分别是什么意思」） */
+export function isHesitationOrOptionQuestion(text: string): boolean {
+  const clean = stripEco(text);
+  if (!clean) return false;
+  const unquoted = stripQuotedMentions(clean);
+  return Boolean(unquoted) && HESITATION_OR_OPTION_QUESTION_RE.test(unquoted);
+}
+
+/** 非决策简短肯定词（如「没问题」「收到」等） */
+export function isShortNonChoiceReply(text: string): boolean {
+  const clean = stripEco(text);
+  if (!clean) return false;
+  const unquoted = stripQuotedMentions(clean);
+  return Boolean(unquoted) && SHORT_NON_CHOICE_AFFIRMATIVE_RE.test(unquoted);
 }
 
 /** 独立构建授权门禁（与后端 AskService.hasExplicitBuildAuthorization 严格一致） */
@@ -445,7 +491,7 @@ export function hasExplicitBuildAuthorization(raw: string, waitingForMaterials: 
   const clean = stripEco(raw);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
-  if (!unquoted || DEFER_BUILD_REQUEST_RE.test(unquoted)) return false;
+  if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
   if (waitingForMaterials) {
     return matchesAuthorizedSentence(unquoted, (s) => WAITING_RELEASE_START_RE.test(s), true);
   }
@@ -457,33 +503,27 @@ export function hasExplicitBuildAuthorization(raw: string, waitingForMaterials: 
 }
 
 /** 判断本轮会话是否允许模型 [[build...]] 标记生效（即使模型违规吐出也据此拦截） */
-export function canEmitBuildDirective(raw: string, wasWaitingForMaterials: boolean): boolean {
+export function canEmitBuildDirective(
+  raw: string,
+  wasWaitingForMaterials: boolean,
+  lastAssistantMessage?: string | null,
+): boolean {
   const clean = stripEco(raw);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
-  if (!unquoted || DEFER_BUILD_REQUEST_RE.test(unquoted)) return false;
+  if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
   if (wasWaitingForMaterials) {
     return hasExplicitBuildAuthorization(raw, true);
   }
   const sentences = splitSentences(unquoted);
   if (!sentences.length) return false;
-  const last = sentences[sentences.length - 1];
-  if (
-    sentenceHasBuildBlocker(last) ||
-    ADVISORY_QUESTION_RE.test(last) ||
-    READ_ONLY_ANALYSIS_QUERY_RE.test(last)
-  ) {
-    return false;
-  }
-  const trailingExplicit =
-    WAITING_RELEASE_START_RE.test(last) || START_REQUEST_RE.test(last) || DIRECT_IMPERATIVE_BUILD_RE.test(last);
-  if (!trailingExplicit) {
-    for (let i = 0; i < sentences.length - 1; i++) {
-      const s = sentences[i];
-      if (sentenceHasBuildBlocker(s) || ADVISORY_QUESTION_RE.test(s) || READ_ONLY_ANALYSIS_QUERY_RE.test(s)) {
-        return false;
-      }
+  for (const s of sentences) {
+    if (ADVISORY_QUESTION_RE.test(s) || READ_ONLY_ANALYSIS_QUERY_RE.test(s)) {
+      return false;
     }
+  }
+  if (SHORT_NON_CHOICE_AFFIRMATIVE_RE.test(unquoted)) {
+    return assistantExplicitlyAskedToExecutePlan(lastAssistantMessage);
   }
   if (unquoted !== clean && !hasExplicitBuildAuthorization(raw, false) && START_REQUEST_RE.test(clean)) {
     return false;
@@ -497,7 +537,7 @@ export function isAdvisoryQuestion(text: string): boolean {
   const unquoted = stripQuotedMentions(clean);
   if (!unquoted) return false;
   if (
-    !DEFER_BUILD_REQUEST_RE.test(unquoted) &&
+    !hasWholeTurnBuildVeto(unquoted) &&
     matchesAuthorizedSentence(unquoted, (s) => WAITING_RELEASE_START_RE.test(s) || START_REQUEST_RE.test(s), true)
   ) {
     return false;
@@ -505,6 +545,7 @@ export function isAdvisoryQuestion(text: string): boolean {
   return (
     ADVISORY_QUESTION_RE.test(unquoted) ||
     TEMPORAL_PRECONDITION_RE.test(unquoted) ||
+    HESITATION_OR_OPTION_QUESTION_RE.test(unquoted) ||
     isReadOnlyAnalysisQuestion(clean)
   );
 }
@@ -513,7 +554,7 @@ export function shouldForceStartBuild(text: string): boolean {
   const clean = stripEco(text);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
-  if (!unquoted || DEFER_BUILD_REQUEST_RE.test(unquoted)) return false;
+  if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
   return matchesAuthorizedSentence(
     unquoted,
     (s) => WAITING_RELEASE_START_RE.test(s) || START_REQUEST_RE.test(s),
@@ -538,17 +579,18 @@ export function shouldBlockAutoBuild(input: {
   text: string;
   buildWaitState?: ConversationBuildWaitState | null;
   serverBuildAuthorized?: boolean;
+  lastAssistantMessage?: string | null;
 }): boolean {
   if (input.serverBuildAuthorized === false) return true;
-  if (isDeferredBuildRequest(input.text)) return true;
+  if (isDeferredBuildRequest(input.text) || isHesitationOrOptionQuestion(input.text)) return true;
   const wasWaiting = input.buildWaitState === 'waiting_materials';
   if (wasWaiting) {
     return !hasExplicitBuildAuthorization(input.text, true);
   }
-  return !canEmitBuildDirective(input.text, false);
+  return !canEmitBuildDirective(input.text, false, input.lastAssistantMessage);
 }
 
-/** 计划阶段上下文感知执行授权：简短肯定词（「没问题」「好的」「可以」等）必须结合上一条助手是否明确询问执行完整计划 */
+/** 计划阶段上下文感知执行授权：整轮否决暂缓/缺料转折/犹豫提问；简短肯定词（「没问题」「好的」「可以」等）必须结合上一条助手是否明确询问执行完整计划 */
 export function shouldAuthorizePlanExecution(
   userMessage: string,
   lastAssistantMessage?: string | null,
@@ -556,15 +598,10 @@ export function shouldAuthorizePlanExecution(
   const clean = stripEco(userMessage);
   if (!clean) return false;
   const unquoted = stripQuotedMentions(clean);
-  if (!unquoted || DEFER_BUILD_REQUEST_RE.test(unquoted)) return false;
+  if (!unquoted || hasWholeTurnBuildVeto(unquoted)) return false;
   const sentences = splitSentences(unquoted);
   if (!sentences.length) return false;
-  const last = sentences[sentences.length - 1];
-  if (sentenceHasBuildBlocker(last)) return false;
-  if (EXPLICIT_PLAN_EXECUTE_RE.test(last)) return true;
-  if (sentences.length > 1 && !sentences.some(sentenceHasBuildBlocker)) {
-    if (sentences.some((s) => EXPLICIT_PLAN_EXECUTE_RE.test(s))) return true;
-  }
+  if (sentences.some((s) => EXPLICIT_PLAN_EXECUTE_RE.test(s))) return true;
   if (SHORT_AFFIRMATIVE_RE.test(unquoted)) {
     return assistantExplicitlyAskedToExecutePlan(lastAssistantMessage);
   }
@@ -643,7 +680,7 @@ export function isReadOnlyStoppedQuestion(text: string, opts?: { hasAssets?: boo
 
 export type PendingConfirmReplyKind = 'question' | 'accept' | 'decline' | 'choice_reply' | 'ambiguous';
 
-/** 在 PAUSED / pending confirm 确认卡等待期间判定用户输入意图，避免把风险/代价提问误提交成确认决定 */
+/** 在 PAUSED / pending confirm 确认卡等待期间判定用户输入意图，避免把风险/代价/犹豫/选项提问或简短确认误提交成确认决定 */
 export function classifyPendingConfirmReply(
   text: string,
   confirm: Pick<ConfirmRequest, 'kind'>,
@@ -654,6 +691,7 @@ export function classifyPendingConfirmReply(
   const isQuestion =
     isStopReasonQuery(clean) ||
     isReadOnlyAnalysisQuestion(clean) ||
+    isHesitationOrOptionQuestion(clean) ||
     CONFIRM_QUESTION_HINT_RE.test(unquoted) ||
     (/[？?]$/.test(unquoted) && !EXPLICIT_ACTION_OVERRIDE_RE.test(unquoted));
   if (isQuestion) return 'question';
@@ -663,6 +701,9 @@ export function classifyPendingConfirmReply(
     return 'ambiguous';
   }
   if (confirm.kind === 'choice') {
+    if (isShortNonChoiceReply(clean) || isDeferredBuildRequest(clean)) {
+      return 'ambiguous';
+    }
     return 'choice_reply';
   }
   if (CONFIRM_YES_SHORT_RE.test(clean)) return 'accept';
@@ -693,9 +734,11 @@ export function steerDeliveryLabel(status: SteerDeliveryStatus | string | null |
     case 'received':
       return '已收到';
     case 'applied_current_turn':
-      return '已用于本轮';
+      return '本轮已采用';
     case 'queued_next_round':
-      return '已安排到下一轮';
+      return '已加入下一轮';
+    case 'not_applied':
+      return '本轮未采用';
     case 'pending_steer':
       return '等待本轮处理';
     default:
@@ -709,20 +752,25 @@ export function formatSteerDeliveryToast(
 ): string {
   const tag = label?.trim() || steerDeliveryLabel(status);
   if (status === 'received') {
-    return `${tag}：已收到，等待执行端采用。`;
+    return `${tag}：已送达执行端，等待模型回合实际消费。`;
   }
   if (status === 'applied_current_turn') {
-    return `${tag}：补充要求已被执行端采纳并用于本轮。`;
+    return `${tag}：补充要求已被当前模型回合消费。`;
   }
   if (status === 'queued_next_round') {
-    return `${tag}：未在当前编写阶段采用，已安排到下一轮。`;
+    return `${tag}：已真实写入下一轮队列，将在当前任务完成后自动执行。`;
   }
-  return `${tag}：已提交补充要求，等待执行节点轮询注入（若本轮先结束将提示安排到下一轮）。`;
+  if (status === 'not_applied') {
+    return `${tag}：任务已结束或未能入队，本轮未采用该补充要求。`;
+  }
+  return `${tag}：已提交补充要求，等待执行端模型回合实际消费。`;
 }
 
 export interface SteerDeliveryEntry {
   steerId?: string;
   messageId?: string;
+  queuedId?: string;
+  queued?: boolean;
   text: string;
   status: SteerDeliveryStatus;
   label: string;
@@ -732,6 +780,8 @@ export interface SteerDeliveryEntry {
 export interface SteerStreamPayload {
   steerId?: string;
   messageId?: string;
+  queuedId?: string;
+  queued?: boolean;
   text?: string;
   deliveryStatus?: string;
   deliveryLabel?: string;
@@ -740,9 +790,16 @@ export interface SteerStreamPayload {
   note?: string;
 }
 
-function normalizeSteerStatus(raw?: string | null): SteerDeliveryStatus {
-  if (raw === 'applied_current_turn' || raw === 'queued_next_round' || raw === 'pending_steer' || raw === 'received') {
+function isTerminalSteerStatus(s?: string | null): boolean {
+  return s === 'applied_current_turn' || s === 'queued_next_round' || s === 'not_applied';
+}
+
+function normalizeSteerStatus(raw?: string | null, queuedId?: string, queuedFlag?: boolean): SteerDeliveryStatus {
+  if (raw === 'applied_current_turn' || raw === 'not_applied' || raw === 'pending_steer' || raw === 'received') {
     return raw;
+  }
+  if (raw === 'queued_next_round') {
+    return queuedId && queuedFlag !== false ? 'queued_next_round' : 'not_applied';
   }
   return 'received';
 }
@@ -777,35 +834,47 @@ function findSteerEntryIndex(
   return -1;
 }
 
-/** 登记 POST /api/tasks/:id/steer 初始响应（若 SSE 已抢先回报 applied_current_turn / queued_next_round，则绝不倒退回 received） */
+/** 登记 POST /api/tasks/:id/steer 初始响应（若 SSE 已抢先回报终态回执，绝不倒退回 received；无真实 queuedId 时绝不伪称已加入下一轮） */
 export function recordSteerDelivery(
   list: ReadonlyArray<SteerDeliveryEntry>,
   entry: SteerDeliveryEntry,
 ): SteerDeliveryEntry[] {
+  const safeQueuedId = entry.queuedId?.trim() || undefined;
+  const safeStatus: SteerDeliveryStatus =
+    entry.status === 'queued_next_round' && (!safeQueuedId || entry.queued === false)
+      ? 'not_applied'
+      : entry.status;
+  const normalizedEntry: SteerDeliveryEntry = {
+    ...entry,
+    queuedId: safeQueuedId,
+    status: safeStatus,
+    label: safeStatus === entry.status ? entry.label : steerDeliveryLabel(safeStatus),
+  };
   const idx = findSteerEntryIndex(list, {
-    steerId: entry.steerId,
-    messageId: entry.messageId,
+    steerId: normalizedEntry.steerId,
+    messageId: normalizedEntry.messageId,
   });
   if (idx < 0) {
-    return [...list, entry];
+    return [...list, normalizedEntry];
   }
   const prev = list[idx];
   const keepPrevStatus =
-    (prev.status === 'applied_current_turn' || prev.status === 'queued_next_round') &&
-    (entry.status === 'received' || entry.status === 'pending_steer');
+    isTerminalSteerStatus(prev.status) &&
+    (normalizedEntry.status === 'received' || normalizedEntry.status === 'pending_steer');
   const merged: SteerDeliveryEntry = {
     ...prev,
-    ...entry,
-    steerId: entry.steerId || prev.steerId,
-    messageId: entry.messageId || prev.messageId,
-    status: keepPrevStatus ? prev.status : entry.status,
-    label: keepPrevStatus ? prev.label : entry.label,
-    detail: keepPrevStatus ? prev.detail : (entry.detail ?? prev.detail),
+    ...normalizedEntry,
+    steerId: normalizedEntry.steerId || prev.steerId,
+    messageId: normalizedEntry.messageId || prev.messageId,
+    queuedId: normalizedEntry.queuedId || prev.queuedId,
+    status: keepPrevStatus ? prev.status : normalizedEntry.status,
+    label: keepPrevStatus ? prev.label : normalizedEntry.label,
+    detail: keepPrevStatus ? prev.detail : (normalizedEntry.detail ?? prev.detail),
   };
   return list.map((x, i) => (i === idx ? merged : x));
 }
 
-/** 将任务 SSE 的 steer / steer_applied / steer_deferred / steer_expired 事件折叠进两阶段投递账本 */
+/** 将任务 SSE 的 steer / steer_applied / steer_deferred / steer_expired 事件折叠进三态真实投递账本 */
 export function applySteerStreamEvent(
   list: ReadonlyArray<SteerDeliveryEntry>,
   eventType: string,
@@ -814,6 +883,7 @@ export function applySteerStreamEvent(
   const p = payload ?? {};
   const steerId = typeof p.steerId === 'string' && p.steerId.trim() ? p.steerId.trim() : undefined;
   const messageId = typeof p.messageId === 'string' && p.messageId.trim() ? p.messageId.trim() : undefined;
+  const queuedId = typeof p.queuedId === 'string' && p.queuedId.trim() ? p.queuedId.trim() : undefined;
   const text = typeof p.text === 'string' ? p.text : '';
 
   if (eventType === 'steer_applied') {
@@ -828,21 +898,28 @@ export function applySteerStreamEvent(
               messageId: e.messageId || messageId,
               status: 'applied_current_turn',
               label,
-              detail: '已用于本轮执行',
+              detail: '已被当前模型回合实际消费',
             }
           : e,
       );
     }
-    return [...list, { steerId, messageId, text, status: 'applied_current_turn', label, detail: '已用于本轮执行' }];
+    return [...list, { steerId, messageId, text, status: 'applied_current_turn', label, detail: '已被当前模型回合实际消费' }];
   }
 
   if (
     eventType === 'steer_deferred' ||
     eventType === 'steer_expired' ||
-    (eventType === 'steer' && (p.expired || p.deliveryStatus === 'queued_next_round'))
+    (eventType === 'steer' && (p.expired || p.deliveryStatus === 'queued_next_round' || p.deliveryStatus === 'not_applied'))
   ) {
-    const label = p.deliveryLabel?.trim() || steerDeliveryLabel('queued_next_round');
-    const detail = p.note?.trim() || '未在当前轮采用，已安排到下一轮';
+    const isRealQueued = Boolean(queuedId) && p.deliveryStatus !== 'not_applied' && p.queued !== false;
+    const targetStatus: SteerDeliveryStatus = isRealQueued ? 'queued_next_round' : 'not_applied';
+    const label =
+      (isRealQueued ? p.deliveryLabel?.trim() : undefined) ||
+      (targetStatus === 'not_applied' && p.deliveryStatus === 'not_applied' ? p.deliveryLabel?.trim() : undefined) ||
+      steerDeliveryLabel(targetStatus);
+    const detail =
+      p.note?.trim() ||
+      (isRealQueued ? '未在当前轮采用，已真实加入下一轮队列' : '本轮未采用，未加入下一轮队列');
     const idx = findSteerEntryIndex(list, { steerId, messageId, text, unappliedOnly: true });
     if (idx >= 0) {
       return list.map((e, i) =>
@@ -851,27 +928,29 @@ export function applySteerStreamEvent(
               ...e,
               steerId: e.steerId || steerId,
               messageId: e.messageId || messageId,
-              status: 'queued_next_round',
+              queuedId: isRealQueued ? queuedId : e.queuedId,
+              queued: isRealQueued,
+              status: targetStatus,
               label,
               detail,
             }
           : e,
       );
     }
-    return [...list, { steerId, messageId, text, status: 'queued_next_round', label, detail }];
+    return [...list, { steerId, messageId, queuedId: isRealQueued ? queuedId : undefined, queued: isRealQueued, text, status: targetStatus, label, detail }];
   }
 
   if (eventType === 'steer') {
-    const status = normalizeSteerStatus(p.deliveryStatus);
+    const status = normalizeSteerStatus(p.deliveryStatus, queuedId, p.queued);
     const label = p.deliveryLabel?.trim() || steerDeliveryLabel(status);
-    const detail = p.deliveryDetail?.trim() || (status === 'received' ? '已收到，等待执行端采用' : undefined);
-    return recordSteerDelivery(list, { steerId, messageId, text, status, label, detail });
+    const detail = p.deliveryDetail?.trim() || (status === 'received' ? '已收到，等待执行端模型回合实际消费' : undefined);
+    return recordSteerDelivery(list, { steerId, messageId, queuedId, queued: p.queued, text, status, label, detail });
   }
 
   return [...list];
 }
 
-/** 按 steerId → messageId → text 查找最新的两阶段投递状态 */
+/** 按 steerId → messageId → text 查找最新的三态投递状态 */
 export function resolveSteerDelivery(
   list: ReadonlyArray<SteerDeliveryEntry>,
   query: { steerId?: string; messageId?: string; text?: string },
@@ -889,10 +968,13 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
   const p = payload ?? {};
   const steerId = typeof p.steerId === 'string' && p.steerId.trim() ? p.steerId.trim() : undefined;
   const messageId = typeof p.messageId === 'string' && p.messageId.trim() ? p.messageId.trim() : undefined;
+  const queuedId = typeof p.queuedId === 'string' && p.queuedId.trim() ? p.queuedId.trim() : undefined;
   const text = typeof p.text === 'string' ? p.text : '';
   type SteerRow = T & {
     steerId?: string;
     messageId?: string;
+    queuedId?: string;
+    queued?: boolean;
     deliveryStatus?: SteerDeliveryStatus;
     deliveryLabel?: string;
     deliveryDetail?: string;
@@ -901,12 +983,16 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
     !r.deliveryStatus || r.deliveryStatus === 'received' || r.deliveryStatus === 'pending_steer';
 
   if (eventType === 'steer') {
-    const status = normalizeSteerStatus(p.deliveryStatus);
-    const label = p.deliveryLabel?.trim() || steerDeliveryLabel(status);
-    const detail = p.deliveryDetail?.trim() || (status === 'received' ? '已收到，等待执行端采用' : p.note?.trim());
-    // 找到刚刚追加的最后一条匹配 text 且尚未绑定 steerId 的 steer 行，或已同 steerId 的行
+    const status = normalizeSteerStatus(p.deliveryStatus, queuedId, p.queued);
+    const label =
+      (status === p.deliveryStatus ? p.deliveryLabel?.trim() : undefined) || steerDeliveryLabel(status);
+    const detail =
+      p.deliveryDetail?.trim() ||
+      (status === 'received'
+        ? '已收到，等待执行端模型回合实际消费'
+        : p.note?.trim());
     const next = [...timeline] as SteerRow[];
-    if (p.expired || status === 'queued_next_round') {
+    if (p.expired || status === 'queued_next_round' || status === 'not_applied') {
       const targetIdx = next.findIndex(
         (x) =>
           x.kind === 'steer' &&
@@ -914,7 +1000,13 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
       );
       if (targetIdx >= 0 && targetIdx < next.length - 1 && next[next.length - 1].kind === 'steer' && next[next.length - 1].text === text) {
         next.pop();
-        next[targetIdx] = { ...next[targetIdx], deliveryStatus: 'queued_next_round', deliveryLabel: label, deliveryDetail: detail };
+        next[targetIdx] = {
+          ...next[targetIdx],
+          ...(queuedId ? { queuedId, queued: true } : { queued: false }),
+          deliveryStatus: status,
+          deliveryLabel: label,
+          deliveryDetail: detail,
+        };
         return next;
       }
     }
@@ -925,6 +1017,7 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
           ...row,
           ...(steerId ? { steerId } : {}),
           ...(messageId ? { messageId } : {}),
+          ...(queuedId ? { queuedId, queued: true } : {}),
           deliveryStatus: status,
           deliveryLabel: label,
           ...(detail ? { deliveryDetail: detail } : {}),
@@ -936,13 +1029,21 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
   }
 
   if (eventType === 'steer_applied' || eventType === 'steer_deferred' || eventType === 'steer_expired') {
+    const isRealQueued =
+      eventType !== 'steer_applied' && Boolean(queuedId) && p.deliveryStatus !== 'not_applied' && p.queued !== false;
     const targetStatus: SteerDeliveryStatus =
-      eventType === 'steer_applied' ? 'applied_current_turn' : 'queued_next_round';
-    const targetLabel = p.deliveryLabel?.trim() || steerDeliveryLabel(targetStatus);
+      eventType === 'steer_applied'
+        ? 'applied_current_turn'
+        : isRealQueued
+          ? 'queued_next_round'
+          : 'not_applied';
+    const targetLabel =
+      (targetStatus === p.deliveryStatus || eventType === 'steer_applied' ? p.deliveryLabel?.trim() : undefined) ||
+      steerDeliveryLabel(targetStatus);
     const targetDetail =
       eventType === 'steer_applied'
-        ? '已用于本轮执行'
-        : (p.note?.trim() || '未在当前轮采用，已安排到下一轮');
+        ? '已被当前模型回合实际消费'
+        : p.note?.trim() || (isRealQueued ? '未在当前轮采用，已真实加入下一轮队列' : '本轮未采用，未加入下一轮队列');
     const next = [...timeline] as SteerRow[];
     let idx = steerId ? next.findIndex((x) => x.kind === 'steer' && x.steerId === steerId) : -1;
     if (idx < 0 && text) {
@@ -952,6 +1053,7 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
       next[idx] = {
         ...next[idx],
         ...(steerId ? { steerId } : {}),
+        ...(isRealQueued ? { queuedId, queued: true } : eventType !== 'steer_applied' ? { queued: false } : {}),
         deliveryStatus: targetStatus,
         deliveryLabel: targetLabel,
         deliveryDetail: targetDetail,
@@ -961,6 +1063,277 @@ export function applySteerEventToTimeline<T extends { kind: string; key: string;
   }
 
   return [...timeline];
+}
+
+const ASSISTANT_AWAITING_CONFIRM_RE =
+  /(?:等你确认|等待确认|等待你确认|请先?确认|确认后再|确认之后再|等你回复|等你补充|等待补充|待你确认|还有待确认|先确认一下|是否需要|请回复确认|确认后(?:我再|再|即可|我们再)(?:开始|生成|创建|动手)|材料齐[全备]?后|补齐后再)/;
+
+const STARTED_CLAIM_RE =
+  /(系统(?:已经|正在)(?:开始)?(?:构建|创建|生成|编写)|已经(?:开始|在)(?:构建|创建|生成|编写|写)|正在(?:生成|编写|创建|写)(?:代码|文件|后端|前端|项目)|正在落盘|开始创建项目文件|开始写代码)/;
+
+/** 判断助手消息是否正在等待用户确认/补充（此类回复下方绝不闪现「创建应用未完成 · 点击重试」） */
+export function isAssistantAwaitingConfirmation(content?: string | null): boolean {
+  const text = (content ?? '').trim();
+  if (!text) return false;
+  if (text.includes('[[questions]]')) return true;
+  return ASSISTANT_AWAITING_CONFIRM_RE.test(text);
+}
+
+/** 严苛判定助手是否漏掉了 [[build]] 却声称已经开工；只要包含「等你确认 / 请确认后再继续」或用户未明确授权，一律返回 false */
+export function isMissedStartClaim(
+  messages: ReadonlyArray<{ role: string; content: string }>,
+  index: number,
+  waitState: ConversationBuildWaitState = 'idle',
+): boolean {
+  if (waitState === 'waiting_materials' || waitState === 'building') return false;
+  const answer = messages[index];
+  if (!answer || answer.role !== 'assistant') return false;
+  if (isAssistantAwaitingConfirmation(answer.content)) return false;
+  if (!STARTED_CLAIM_RE.test(answer.content)) return false;
+  if (messages.slice(index + 1).some((m) => m.role === 'assistant')) return false;
+  let userIdx = -1;
+  for (let i = index - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      userIdx = i;
+      break;
+    }
+  }
+  if (userIdx < 0) return false;
+  const userText = stripEco(messages[userIdx].content);
+  let prevAssistant: string | null = null;
+  for (let i = userIdx - 1; i >= 0; i--) {
+    if (messages[i].role === 'assistant' && messages[i].content.trim()) {
+      prevAssistant = messages[i].content;
+      break;
+    }
+  }
+  return (
+    !isDeferredBuildRequest(userText) &&
+    !isAdvisoryQuestion(userText) &&
+    !isHesitationOrOptionQuestion(userText) &&
+    canEmitBuildDirective(userText, false, prevAssistant) &&
+    shouldForceStartBuild(userText) &&
+    hasExplicitBuildAuthorization(userText, false)
+  );
+}
+
+/** 是否在会话助手气泡下方展示「创建应用未完成 · 点击重试」（仅限已授权创建确实失败，或真正满足 isMissedStartClaim） */
+export function shouldShowMissedStartRetry(input: {
+  messages: ReadonlyArray<{ role: string; content: string; pending?: boolean; builtApp?: boolean }>;
+  index: number;
+  waitState?: ConversationBuildWaitState | null;
+  hasAppId?: boolean;
+  buildFailed?: boolean;
+  building?: boolean;
+}): boolean {
+  const waitState = input.waitState ?? 'idle';
+  if (input.hasAppId || input.building || waitState === 'waiting_materials' || waitState === 'building') {
+    return false;
+  }
+  const answer = input.messages[input.index];
+  if (!answer || answer.role !== 'assistant' || answer.pending) return false;
+  if (isAssistantAwaitingConfirmation(answer.content)) return false;
+  if (input.messages.slice(input.index + 1).some((m) => m.role === 'assistant')) return false;
+  let userIdx = -1;
+  for (let i = input.index - 1; i >= 0; i--) {
+    if (input.messages[i].role === 'user') {
+      userIdx = i;
+      break;
+    }
+  }
+  if (userIdx < 0) return false;
+  const userText = stripEco(input.messages[userIdx].content);
+  let prevAssistant: string | null = null;
+  for (let i = userIdx - 1; i >= 0; i--) {
+    if (input.messages[i].role === 'assistant' && input.messages[i].content.trim()) {
+      prevAssistant = input.messages[i].content;
+      break;
+    }
+  }
+  if (
+    isDeferredBuildRequest(userText) ||
+    isAdvisoryQuestion(userText) ||
+    isHesitationOrOptionQuestion(userText) ||
+    !canEmitBuildDirective(userText, false, prevAssistant)
+  ) {
+    return false;
+  }
+  if (input.buildFailed && answer.builtApp) {
+    return true;
+  }
+  return isMissedStartClaim(input.messages, input.index, waitState);
+}
+
+/** 计算自进入等待补充材料阶段以来用户已发送的轮次（1=刚宣布暂缓等待材料；>1=已收到后续补充材料） */
+export function countMaterialTurns(messages: ReadonlyArray<{ role: string; content: string }>): number {
+  let deferUserIdx = -1;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === 'user' && isDeferredBuildRequest(messages[i].content)) {
+      deferUserIdx = i;
+      break;
+    }
+  }
+  let count = 0;
+  const start = deferUserIdx >= 0 ? deferUserIdx : 0;
+  for (let i = start; i < messages.length; i++) {
+    if (messages[i].role === 'user' && messages[i].content.trim()) count++;
+  }
+  return count;
+}
+
+export type ComposerStatusTone = 'wait' | 'info' | 'busy' | 'ready' | 'warn';
+
+export interface ComposerStatusBadge {
+  tone: ComposerStatusTone;
+  label: string;
+  detail?: string;
+}
+
+export type ComposerStatusInput =
+  | {
+      surface: 'chat';
+      waitState?: ConversationBuildWaitState | null;
+      building?: boolean;
+      asking?: boolean;
+      hasApp?: boolean;
+      materialTurns?: number;
+      awaitingConfirm?: boolean;
+      waitReason?: string | null;
+    }
+  | {
+      surface: 'workbench';
+      phase?: string | null;
+      runningTaskType?: string | null;
+      runningTaskStatus?: TaskStatus | null;
+      hasPendingConfirm?: boolean;
+      confirmKind?: string | null;
+      pendingPublishReview?: boolean;
+      hasStoppedCheckpoint?: boolean;
+      asking?: boolean;
+    };
+
+/** 计算输入框旁实时系统状态胶囊（严格反映真实后端/运行时状态，不臆测未发生动作） */
+export function resolveComposerStatusBadge(input: ComposerStatusInput): ComposerStatusBadge | null {
+  if (input.surface === 'chat') {
+    if (input.building || input.waitState === 'building') {
+      return { tone: 'busy', label: '正在创建应用', detail: '正在初始化工作台与项目结构…' };
+    }
+    if (input.hasApp) return null;
+    if (input.waitState === 'waiting_materials') {
+      if ((input.materialTurns ?? 0) > 1) {
+        return {
+          tone: 'wait',
+          label: '已收到补充材料',
+          detail: '材料齐备后说「材料齐了，开始做」或点右侧按钮开始',
+        };
+      }
+      return {
+        tone: 'wait',
+        label: '等待补充材料',
+        detail: '发齐材料后说「材料齐了，开始做」或点右侧按钮开始',
+      };
+    }
+    if (input.waitState === 'ready_to_build') {
+      return {
+        tone: 'ready',
+        label: '已授权 · 准备开始',
+        detail: '已获得开工授权，可点击右侧「开始生成」立即创建',
+      };
+    }
+    if (input.awaitingConfirm) {
+      return {
+        tone: 'info',
+        label: '等待确认',
+        detail: '回复确认或补充细节后继续',
+      };
+    }
+    return null;
+  }
+
+  // Workbench / ChatPanel
+  if (input.hasPendingConfirm) {
+    return {
+      tone: 'warn',
+      label: '等待确认',
+      detail:
+        input.confirmKind === 'choice'
+          ? '请点选上方方案确认卡，或先提问了解各选项差异'
+          : input.confirmKind === 'continue'
+            ? '请确认是否继续当前任务'
+            : '请确认上方操作卡片后继续',
+    };
+  }
+  const activeTask =
+    Boolean(input.runningTaskType) &&
+    input.runningTaskStatus !== 'SUCCEEDED' &&
+    input.runningTaskStatus !== 'FAILED' &&
+    input.runningTaskStatus !== 'CANCELLED';
+  if (activeTask) {
+    if (input.runningTaskStatus === 'PAUSED') {
+      return {
+        tone: 'warn',
+        label: '等待确认',
+        detail: '任务已暂停，可先提问原因或说「继续」恢复',
+      };
+    }
+    if (input.runningTaskType === 'plan') {
+      return { tone: 'busy', label: '正在规划', detail: '正在整理创造计划…' };
+    }
+    if (
+      input.runningTaskType === 'modify' ||
+      input.runningTaskType === 'visual_save' ||
+      input.runningTaskType === 'code_save'
+    ) {
+      return {
+        tone: 'busy',
+        label: '正在修改',
+        detail:
+          input.runningTaskStatus === 'VERIFYING'
+            ? '正在构建与校验改动…'
+            : input.runningTaskStatus === 'COMMITTING'
+              ? '正在保存新版本…'
+              : 'AI 正在修改中',
+      };
+    }
+    return {
+      tone: 'busy',
+      label: '正在生成',
+      detail:
+        input.runningTaskStatus === 'VERIFYING'
+          ? '正在校验构建结果…'
+          : input.runningTaskStatus === 'COMMITTING'
+            ? '正在保存版本…'
+            : 'AI 正在生成中',
+    };
+  }
+  if (input.pendingPublishReview) {
+    return {
+      tone: 'wait',
+      label: '等待审核',
+      detail: '发布申请审核中，线上版本暂未切换',
+    };
+  }
+  if (input.phase === 'plan') {
+    return {
+      tone: 'info',
+      label: '等待确认方案',
+      detail: '可继续讨论修改计划，或说「按这个计划开始做」启动生成',
+    };
+  }
+  if (input.hasStoppedCheckpoint || input.phase === 'stopped' || input.phase === 'failed') {
+    return {
+      tone: 'warn',
+      label: '任务已暂停',
+      detail: '已保留中断进度，可先提问原因或说「继续」恢复',
+    };
+  }
+  if (input.phase === 'planning') {
+    return { tone: 'busy', label: '正在规划', detail: '正在整理创造计划…' };
+  }
+  if (input.phase === 'generating') {
+    return { tone: 'busy', label: '正在生成', detail: '正在生成应用…' };
+  }
+  return null;
 }
 
 const TASK_STATUS_LABEL: Record<string, string> = {

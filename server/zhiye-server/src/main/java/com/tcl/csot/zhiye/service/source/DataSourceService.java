@@ -300,7 +300,8 @@ public class DataSourceService {
         Integer status = null;
         try {
             boolean isAgwUser = "agw_user".equals(s.authType());
-            String loginName = isAgwUser ? resolveAgwLoginName(s, appId, origin, callerLoginName) : null;
+            ResolvedAgwIdentity agwIdentity = isAgwUser ? resolveAgwIdentity(s, appId, origin, callerLoginName) : null;
+            String loginName = agwIdentity == null ? null : agwIdentity.loginName();
             boolean hasProjectId = s.authHeader() != null && !s.authHeader().isBlank();
             String cacheKey = isAgwUser ? agwAuthCacheKey(s.url(), hasProjectId) : null;
             List<AgwUserAuthMode> modes = isAgwUser ? resolveAgwUserModes(cacheKey, hasProjectId) : List.of();
@@ -373,9 +374,32 @@ public class DataSourceService {
                 redirect.put("message", "数据源返回跳转；平台没有自动跟随，请由应用按业务需要处理");
                 data = redirect;
             }
+            String actualAuthIdentity;
+            String actualLoginName;
+            String actualAuthLabel;
+            if (isAgwUser && agwIdentity != null) {
+                actualLoginName = agwIdentity.loginName();
+                if (agwIdentity.workspaceOwner()) {
+                    actualAuthIdentity = "workspace_owner";
+                    actualAuthLabel = "作者工作空间凭据（" + actualLoginName + "）";
+                } else {
+                    actualAuthIdentity = "visitor";
+                    actualAuthLabel = "员工本人凭据（" + actualLoginName + "）";
+                }
+            } else {
+                actualAuthIdentity = "app_credential";
+                actualLoginName = null;
+                actualAuthLabel = "应用/数据源凭据（" + s.authType() + "）";
+            }
+            int latencyMs = (int) ((System.nanoTime() - start) / 1_000_000);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("data", data);
             out.put("status", status);
+            out.put("latencyMs", latencyMs);
+            out.put("authType", s.authType());
+            out.put("actualAuthIdentity", actualAuthIdentity);
+            out.put("actualLoginName", actualLoginName);
+            out.put("actualAuthLabel", actualAuthLabel);
             record(s.id(), appId, origin, status, true, start, null);
             return out;
         } catch (ApiException e) {
@@ -1035,27 +1059,69 @@ public class DataSourceService {
 
     // ---------------- 凭证加解密 ----------------
 
+    private static final Set<String> WORKSPACE_OWNER_ORIGINS = Set.of(
+            "preview_assistant_admin", "preview", "test", "ask_chat", "agent_probe", "fn_trigger");
+
+    private record ResolvedAgwIdentity(String loginName, boolean workspaceOwner) {}
+
+    private static boolean isSyntheticLogin(String login) {
+        if (login == null || login.isBlank()) return true;
+        String lower = login.trim().toLowerCase(Locale.ROOT);
+        return "anon".equals(lower)
+                || "member".equals(lower)
+                || "preview-member".equals(lower)
+                || lower.startsWith("preview:")
+                || lower.startsWith("preview-");
+    }
+
+    private static boolean isAdminPlaceholderLogin(String login) {
+        if (isSyntheticLogin(login)) return true;
+        String lower = login.trim().toLowerCase(Locale.ROOT);
+        return "author".equals(lower) || "admin".equals(lower);
+    }
+
     /**
-     * 解析 agw_user 数据源的调用工号：
-     * - 发布站点（site）、云函数（fn）、全栈后端（service）与匿名预览（preview_anon）：严格要求当前访问者本人的登录工号，绝不回退借用创建人身份；
-     * - 工作台预览（preview）、试调用（test）、对话探查（ask_chat）、自动化定时触发（fn_trigger）：使用传入工号或工作空间所有者工号。
+     * 严格解析 agw_user 数据源的调用工号（默认拒绝，仅白名单作者/工作台场景允许回退工作空间所有者）：
+     * - 匿名预览（preview_anon / preview_assistant_anon）：一律 401 LOGIN_REQUIRED；
+     * - 成员预览（preview_assistant_member）：必须传入具体员工真实工号（拒绝空白/member/preview-member/preview:*）；
+     * - 发布站点（site / site_assistant）、云函数（fn）、全栈后端（service）：严格要求当前访问者本人真实工号，绝不回退借用创建人身份；
+     * - 作者/管理员预览（preview_assistant_admin / preview）、试调用（test）、对话探查（ask_chat / agent_probe）、自动化定时触发（fn_trigger）：
+     *   有真实工号时用真实工号，否则显式使用工作空间所有者身份并记入日志与返回元数据。
      */
-    private String resolveAgwLoginName(Source s, String appId, String origin, String callerLoginName) {
+    private ResolvedAgwIdentity resolveAgwIdentity(Source s, String appId, String origin, String callerLoginName) {
         String caller = callerLoginName == null ? "" : callerLoginName.trim();
-        if ("preview_anon".equals(origin)) {
+        if ("preview_anon".equals(origin) || "preview_assistant_anon".equals(origin)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "当前预览为未登录视角，该数据源按员工本人身份鉴权，需要登录后才能调用");
         }
-        if ("site".equals(origin) || "fn".equals(origin) || "service".equals(origin)) {
-            if (caller.isEmpty()) {
+        if ("preview_assistant_member".equals(origin)) {
+            if (isSyntheticLogin(caller)) {
+                throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "当前预览为通用模拟成员视角，该数据源按员工本人身份鉴权，请切换为具体员工身份后再调用");
+            }
+            return new ResolvedAgwIdentity(caller, false);
+        }
+        if ("site".equals(origin) || "site_assistant".equals(origin) || "fn".equals(origin) || "service".equals(origin)) {
+            if (isSyntheticLogin(caller)) {
                 String msg = "service".equals(origin)
                         ? "该数据源按当前登录员工身份鉴权，请使用公司统一账号登录并在服务端调用时透传 X-Zhiye-User-Login 请求头"
+                        : "site_assistant".equals(origin)
+                        ? "该数据源按员工本人身份鉴权，请先登录统一认证账号后再查询"
                         : "该数据源按当前登录员工身份鉴权，请先使用公司统一账号登录（并在发布设置中选择「员工登录」或「指定人员」）";
                 throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", msg);
             }
-            return caller;
+            return new ResolvedAgwIdentity(caller, false);
         }
-        if (!caller.isEmpty()) return caller;
-        return workspaceLoginName(s, appId);
+        if (origin != null && WORKSPACE_OWNER_ORIGINS.contains(origin)) {
+            if (!isAdminPlaceholderLogin(caller)) {
+                return new ResolvedAgwIdentity(caller, false);
+            }
+            String ownerLogin = workspaceLoginName(s, appId);
+            log.info("agw_user 数据源使用作者工作空间身份 key={} origin={} appId={} owner={}", s.key(), origin, appId, ownerLogin);
+            return new ResolvedAgwIdentity(ownerLogin, true);
+        }
+        if (isSyntheticLogin(caller)) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "LOGIN_REQUIRED", "该数据源按员工本人身份鉴权，请先登录统一认证账号后再查询");
+        }
+        return new ResolvedAgwIdentity(caller, false);
     }
 
     private String workspaceLoginName(Source s, String appId) {

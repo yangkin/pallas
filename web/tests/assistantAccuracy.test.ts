@@ -8,9 +8,12 @@ import {
   parseAssistantContent,
 } from '../src/assistant/protocol.ts';
 import {
+  appendCsvCoverageHeader,
   applyProvenanceExtras,
   buildChatHistory,
+  buildVerifiedCoverageLines,
   canExportMessage,
+  composeMessageReportSpec,
   finalizeAssistantMessage,
   prepareRetryInPlace,
   recordVerifiedMetric,
@@ -362,4 +365,146 @@ test('dropped verified_metric SSE frame hydrates from done.verifiedMetrics and m
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('verified-driven empty-prose synthesis succeeds cleanly while interrupted stream without verified metric stays retryable', async () => {
+  const cfg: AssistantRuntimeCfg = { appId: 'app_v', api: 'http://mock.local/cloud/app_v', token: 'tok' };
+  const origFetch = globalThis.fetch;
+  try {
+    // 场景 A：模型空正文但服务端直接以核验结果合成 canonicalContent + verifiedDriven=true + incomplete=false
+    globalThis.fetch = (async () =>
+      new Response(
+        'event:verified_metric\ndata:{"label":"匹配记录数","value":3,"unit":"条","aggregationOp":"count","matchedRows":3,"rawRowCount":3,"sourceTotalRows":5,"returnedRows":5,"totalRows":5,"partial":false,"dateScope":"2026-10-15","table":"inspections"}\n\n' +
+          'event:done\ndata:{"tokens":64,"incomplete":false,"verifiedDriven":true,"verifiedValue":3,"canonicalContent":"共 **3** 条（时间范围：2026-10-15；来源：inspections）。","expectedVerifiedMetric":true,"verifiedMetrics":[{"label":"匹配记录数","value":3,"unit":"条","aggregationOp":"count","matchedRows":3,"rawRowCount":3,"sourceTotalRows":5,"returnedRows":5,"totalRows":5,"partial":false,"dateScope":"2026-10-15","table":"inspections"}]}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )) as typeof fetch;
+
+    const msgSynth: StoredMessage = { id: 'a_synth', role: 'assistant', content: '', retryPrompt: '昨天日报完成率是多少' };
+    let doneSynth: DoneMeta | undefined;
+    await streamAssistantChat(
+      cfg,
+      { runId: 'r_synth', message: '昨天日报完成率是多少', history: [] },
+      {
+        onVerifiedMetric: (vm) => recordVerifiedMetric(msgSynth, vm),
+        onDelta: (t) => { msgSynth.content += t; },
+        onDone: (m) => { doneSynth = m; },
+      },
+      new AbortController().signal,
+    );
+    assert.equal(doneSynth?.verifiedDriven, true);
+    assert.equal(doneSynth?.incomplete, false);
+    finalizeAssistantMessage(msgSynth, {
+      aborted: false,
+      doneMeta: doneSynth,
+      parts: parseAssistantContent(msgSynth.content, false),
+    });
+    assert.equal(msgSynth.incomplete, undefined);
+    assert.equal(msgSynth.content, '共 **3** 条（时间范围：2026-10-15；来源：inspections）。');
+    assert.equal(canExportMessage(msgSynth, false), true);
+
+    // 场景 B：无核验指标且中途断流 → 保留已完成部分正文并标记 incomplete=true（可重试、禁导出）
+    globalThis.fetch = (async () =>
+      new Response(
+        'event:delta\ndata:{"text":"已完成前半段分析：甲班共 2 条"}\n\n' +
+          'event:done\ndata:{"tokens":45,"incomplete":true,"reason":"STREAM_INTERRUPTED","message":"连接中断","retryable":true,"expectedVerifiedMetric":false,"verifiedMetrics":[]}\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )) as typeof fetch;
+
+    const msgPartial: StoredMessage = { id: 'a_part', role: 'assistant', content: '', retryPrompt: '做个总结' };
+    let donePartial: DoneMeta | undefined;
+    await streamAssistantChat(
+      cfg,
+      { runId: 'r_part', message: '做个总结', history: [] },
+      { onDelta: (t) => { msgPartial.content += t; }, onDone: (m) => { donePartial = m; } },
+      new AbortController().signal,
+    );
+    assert.equal(donePartial?.retryable, true);
+    finalizeAssistantMessage(msgPartial, {
+      aborted: false,
+      doneMeta: donePartial,
+      parts: parseAssistantContent(msgPartial.content, false),
+    });
+    assert.equal(msgPartial.incomplete, true);
+    assert.equal(msgPartial.content, '已完成前半段分析：甲班共 2 条');
+    assert.equal(canExportMessage(msgPartial, false), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('export specs and CSV propagate truncated 3/30 and Feishu has_more unknown-total coverage warnings consistently', () => {
+  // 1) 截断 3/30 且原始记录行数(3)与分组数(2)明确区分
+  const truncVm: VerifiedMetric = {
+    label: '待处理条数',
+    value: 3,
+    unit: '条',
+    aggregationOp: 'count',
+    matchedRows: 3,
+    rawRowCount: 3,
+    sourceTotalRows: 30,
+    returnedRows: 3,
+    groupCount: 2,
+    returnedGroupCount: 2,
+    truncated: true,
+    groupTruncated: false,
+    partial: true,
+    coverageNote: '仅获取 3 / 共 30 行，以下统计仅覆盖已返回的部分数据，不可当成全量结论',
+    dateScope: '2026-10-15',
+    filterSummary: 'status != 已处理',
+    table: 'inspections',
+  };
+  const spec = composeMessageReportSpec(
+    parseAssistantContent('共 **3** 条待处理（A班 2 条、B班 1 条）。', false),
+    '巡检汇总',
+    [truncVm],
+  );
+  assert.equal(spec.kpis?.[0].label, '待处理条数');
+  assert.equal(spec.kpis?.[0].value, '3');
+  assert.ok(spec.kpis?.[0].note?.includes('部分数据'));
+  assert.ok(spec.markdown.includes('## 数据覆盖范围说明'));
+  assert.ok(spec.markdown.includes('原始记录行数：3 行'));
+  assert.ok(spec.markdown.includes('源表共 30 行'));
+  assert.ok(spec.markdown.includes('分组数：2 组'));
+  assert.ok(spec.markdown.includes('⚠ 部分数据 / 截断提示'));
+  assert.ok(spec.markdown.includes('仅获取 3 / 共 30 行'));
+
+  // 2) 飞书 has_more=true 且无总条数（sourceTotalUnknown=true）
+  const feishuVm: VerifiedMetric = {
+    label: '匹配记录数',
+    value: 3,
+    unit: '条',
+    aggregationOp: 'count',
+    matchedRows: 3,
+    rawRowCount: 3,
+    returnedRows: 3,
+    hasMore: true,
+    sourceTotalUnknown: true,
+    truncated: true,
+    partial: true,
+    groupCount: 2,
+    coverageNote: '仅获取当前分页 3 行（飞书返回 has_more=true 且未提供总条数），以下统计仅为部分数据，不可当成全量结论',
+    table: '飞书巡检表',
+  };
+  const fsLines = buildVerifiedCoverageLines([feishuVm]).join('\n');
+  assert.ok(fsLines.includes('源表总条数未知（has_more=true）'));
+  assert.ok(fsLines.includes('飞书返回 has_more=true 且未提供总条数'));
+  assert.ok(fsLines.includes('分组数：2 组'));
+
+  // 3) CSV 覆盖提示行保持 UTF-8 BOM 并防公式注入
+  const baseCsv = buildTableCsv([{ key: 'shift', label: '班组' }, { key: 'cnt', label: '条数' }], [{ shift: 'A班', cnt: 2 }]);
+  const csvWithNote = appendCsvCoverageHeader(baseCsv, truncVm.coverageNote);
+  assert.ok(csvWithNote.startsWith('\uFEFF'));
+  const csvLines = csvWithNote.slice(1).split('\r\n');
+  assert.ok(csvLines[0].includes('仅获取 3 / 共 30 行'));
+  assert.equal(csvLines[1], '班组,条数');
+  assert.equal(csvLines[2], 'A班,2');
+
+  // 4) entry.ts 紧凑核验卡（首屏主数值/时间/来源 + 折叠明细）与导出接线校验
+  const entrySrc = readFileSync(new URL('../src/assistant/entry.ts', import.meta.url), 'utf8');
+  assert.ok(entrySrc.includes('<details class="p-vm-details">'));
+  assert.ok(entrySrc.includes('查看口径与明细（原始'));
+  assert.ok(entrySrc.includes('时间范围：'));
+  assert.ok(entrySrc.includes('messageToReportSpec(parts, title, m.verifiedMetrics)'));
+  assert.ok(entrySrc.includes('entry.coverageNote'));
+  assert.ok(entrySrc.includes('auth-workspace_owner'));
 });

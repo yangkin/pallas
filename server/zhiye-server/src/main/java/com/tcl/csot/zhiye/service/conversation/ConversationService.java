@@ -58,11 +58,21 @@ public class ConversationService {
         this.files = files;
     }
 
+    private static final Object[] BUILD_LOCKS = new Object[64];
+    static {
+        for (int i = 0; i < BUILD_LOCKS.length; i++) BUILD_LOCKS[i] = new Object();
+    }
+
     public record BuildRequest(String type, String mode, String model, List<String> assetIds, List<String> skillAppIds, List<String> sourceIds,
-                               String billingType, Boolean assistantEnabled, String assistantPresetId) {
+                               String billingType, Boolean assistantEnabled, String assistantPresetId, String triggerSource) {
+        public BuildRequest(String type, String mode, String model, List<String> assetIds, List<String> skillAppIds, List<String> sourceIds,
+                            String billingType, Boolean assistantEnabled, String assistantPresetId) {
+            this(type, mode, model, assetIds, skillAppIds, sourceIds, billingType, assistantEnabled, assistantPresetId, null);
+        }
+
         public BuildRequest(String type, String mode, String model, List<String> assetIds, List<String> skillAppIds, List<String> sourceIds,
                             String billingType) {
-            this(type, mode, model, assetIds, skillAppIds, sourceIds, billingType, null, null);
+            this(type, mode, model, assetIds, skillAppIds, sourceIds, billingType, null, null, null);
         }
     }
 
@@ -347,9 +357,16 @@ public class ConversationService {
         } else {
             repo.touch(id);
         }
+        String prevAssistant = null;
+        for (int i = prevMessages.size() - 1; i >= 0; i--) {
+            if ("assistant".equals(prevMessages.get(i).role()) && prevMessages.get(i).content() != null && !prevMessages.get(i).content().isBlank()) {
+                prevAssistant = prevMessages.get(i).content();
+                break;
+            }
+        }
         boolean wasWaiting = ConversationRepository.WAIT_MATERIALS.equals(prevWaitState);
         boolean buildAuthorized = !ConversationRepository.WAIT_MATERIALS.equals(nextWaitState)
-                && AskService.canEmitBuildDirective(content, wasWaiting);
+                && AskService.canEmitBuildDirective(content, wasWaiting, prevAssistant);
         String type = body == null ? "" : body.path("type").asText("");
         String sourceSummary = dataSources.conversationSummary(ws, sourceIds(conversation.sourceIds()));
         String combinedContext = (sourceSummary == null ? "" : sourceSummary) + historicalAssetsCtx;
@@ -404,15 +421,36 @@ public class ConversationService {
         ConversationRepository.ConversationRow conversation = require(ws, id);
         List<ConversationRepository.MessageRow> messages = repo.messages(id);
         boolean hasUser = false;
-        for (ConversationRepository.MessageRow msg : messages) {
-            if ("user".equals(msg.role()) && !msg.content().isBlank()) {
+        int lastUserIdx = -1;
+        for (int i = 0; i < messages.size(); i++) {
+            ConversationRepository.MessageRow msg = messages.get(i);
+            if ("user".equals(msg.role()) && msg.content() != null && !msg.content().isBlank()) {
                 hasUser = true;
-                break;
+                lastUserIdx = i;
             }
         }
         if (!hasUser) throw ApiException.validation("对话还没有用户需求，请先聊几句再创建应用");
 
         BuildRequest req = request == null ? new BuildRequest(null, null, null, null, null, null, null) : request;
+        boolean manualButton = "manual_button".equalsIgnoreCase(req.triggerSource());
+        if (!manualButton) {
+            String currentWaitState = conversation.buildWaitState() == null
+                    ? ConversationRepository.WAIT_IDLE : conversation.buildWaitState();
+            String lastUserText = messages.get(lastUserIdx).content();
+            String prevAssistantText = null;
+            for (int i = lastUserIdx - 1; i >= 0; i--) {
+                ConversationRepository.MessageRow msg = messages.get(i);
+                if ("assistant".equals(msg.role()) && msg.content() != null && !msg.content().isBlank()) {
+                    prevAssistantText = msg.content();
+                    break;
+                }
+            }
+            if (ConversationRepository.WAIT_MATERIALS.equals(currentWaitState)
+                    || !AskService.canEmitBuildDirective(lastUserText, false, prevAssistantText)) {
+                throw ApiException.conflict("BUILD_NOT_AUTHORIZED",
+                        "本轮对话尚未获得明确的开工授权，系统未创建应用。如需立即开始，请明确回复「材料齐了，开始做」或点击「开始生成」按钮。");
+            }
+        }
         String brief = dialogueBrief(messages, MAX_BRIEF_CHARS);
         // 复用现有创建入口时不能超过它的 prompt 限制；两次压缩都保留首条需求、最近 assistant 和最近 user。
         String prompt = brief.length() <= APP_PROMPT_CHARS ? brief : dialogueBrief(messages, APP_PROMPT_CHARS);
@@ -467,38 +505,41 @@ public class ConversationService {
                 directive.skipPlan(), directive.preferredShape(), req.assistantEnabled(), req.assistantPresetId());
         String prevWaitState = conversation.buildWaitState() == null ? ConversationRepository.WAIT_IDLE : conversation.buildWaitState();
         String prevWaitReason = conversation.buildWaitReason();
-        if (!repo.claimBuilding(ws, id)) {
-            if (idemKey != null && !idemKey.isBlank()) {
-                boolean sameIdem = jdbc.sql("""
-                        select 1 from app_conversation ac
-                          join app a on a.id = ac.app_id
-                          join task t on t.app_id = a.id
-                         where ac.conversation_id = ? and a.workspace_id = ? and a.deleted_at is null and t.idempotency_key = ?
-                         limit 1
-                        """).params(id, ws, idemKey).query(Integer.class).optional().isPresent();
-                if (sameIdem) {
-                    return apps.create(ws, create, idemKey);
+        Object lock = BUILD_LOCKS[Math.floorMod(id.hashCode(), BUILD_LOCKS.length)];
+        synchronized (lock) {
+            if (!repo.claimBuilding(ws, id)) {
+                if (idemKey != null && !idemKey.isBlank()) {
+                    boolean sameIdem = jdbc.sql("""
+                            select 1 from app_conversation ac
+                              join app a on a.id = ac.app_id
+                              join task t on t.app_id = a.id
+                             where ac.conversation_id = ? and a.workspace_id = ? and a.deleted_at is null and t.idempotency_key = ?
+                             limit 1
+                            """).params(id, ws, idemKey).query(Integer.class).optional().isPresent();
+                    if (sameIdem) {
+                        return apps.create(ws, create, idemKey);
+                    }
+                }
+                throw ApiException.conflict("BUILD_ALREADY_STARTED", "该会话已启动应用创建，请勿重复生成");
+            }
+            Map<String, Object> app;
+            try {
+                app = apps.create(ws, create, idemKey);
+            } catch (Exception e) {
+                repo.updateBuildWaitState(id, prevWaitState, prevWaitReason);
+                throw e;
+            }
+            Object appId = app.get("id");
+            if (appId != null) {
+                // 记下来源会话：工作台据此把对话和应用显示在一起，并把建前对话 token 归属回填给新应用
+                jdbc.sql("insert into app_conversation (app_id, conversation_id) values (?, ?) on conflict (app_id) do nothing")
+                        .params(String.valueOf(appId), id).update();
+                if (usageService != null) {
+                    usageService.backfillConversationApp(id, String.valueOf(appId));
                 }
             }
-            throw ApiException.conflict("BUILD_ALREADY_STARTED", "该会话已启动应用创建，请勿重复生成");
+            return app;
         }
-        Map<String, Object> app;
-        try {
-            app = apps.create(ws, create, idemKey);
-        } catch (Exception e) {
-            repo.updateBuildWaitState(id, prevWaitState, prevWaitReason);
-            throw e;
-        }
-        Object appId = app.get("id");
-        if (appId != null) {
-            // 记下来源会话：工作台据此把对话和应用显示在一起，并把建前对话 token 归属回填给新应用
-            jdbc.sql("insert into app_conversation (app_id, conversation_id) values (?, ?) on conflict (app_id) do nothing")
-                    .params(String.valueOf(appId), id).update();
-            if (usageService != null) {
-                usageService.backfillConversationApp(id, String.valueOf(appId));
-            }
-        }
-        return app;
     }
 
     /**

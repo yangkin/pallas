@@ -75,7 +75,16 @@ public class AppAssistantController {
         if (!cloud.verifyToken(token).equals(appId)) throw ApiException.notFound("应用");
         String role = cloud.tokenRole(token);
         CloudPolicy.Who who = access.previewWho(appId, role);
-        String origin = "anon".equals(role) ? "preview_assistant_anon" : "preview_assistant";
+        String origin;
+        if ("anon".equals(role)) {
+            origin = "preview_assistant_anon";
+        } else if ("admin".equals(role)) {
+            origin = "preview_assistant_admin";
+        } else if ("member".equals(role) || (role != null && role.startsWith("member:"))) {
+            origin = "preview_assistant_member";
+        } else {
+            origin = "preview_assistant_anon";
+        }
         return new Caller(appId, who, origin);
     }
 

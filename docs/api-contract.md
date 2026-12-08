@@ -481,15 +481,17 @@ interface Selection {
 |---|---|---|
 | GET | `/api/conversations/{id}` | 新增 `buildWaitState`（`idle` / `waiting_materials` / `ready_to_build` / `building`）、`buildWaitReason`、`buildWaitUpdatedAt` |
 | POST | `/api/conversations/{id}/ask` | SSE `done` 新增 `buildAuthorized`、`buildWaitState`、`buildBlockedReason`；未获显式开工授权时流式与落库均剥离任何 `[[build...]]` 标记 |
+| POST | `/api/conversations/{id}/build` | 支持 `triggerSource`（`"auto"` / `"manual_button"`）；默认与 `"auto"` 均在服务端校验本轮整轮开工授权，未授权返回 `409 BUILD_NOT_AUTHORIZED`；同会话并发/连点经分段锁 + `claimBuilding` 保证仅创建 1 个应用（重复返 `409 BUILD_ALREADY_STARTED`，同 `Idempotency-Key` 幂等返回同一应用） |
+| POST | `/api/apps/{id}/generate` | 支持 `triggerSource`（`"auto"` / `"manual_button"`）；`"auto"` 校验计划阶段上文授权，未授权返回 `409 GENERATE_NOT_AUTHORIZED` |
 | GET | `/api/tasks/{id}/progress-summary` | 只读任务进度摘要（不触发 `steer` 或排队） |
-| POST | `/api/tasks/{id}/steer` | 两阶段状态：运行中立即返回 `{ steerId, deliveryStatus: "received", deliveryLabel: "已收到", deliveryDetail }`；执行端采纳后通过 SSE `steer_applied` 升为 `applied_current_turn`（`已用于本轮`）；`VERIFYING`/`COMMITTING` 或未消费降级为 `steer_deferred` / `queued_next_round`（`已安排到下一轮`） |
+| POST | `/api/tasks/{id}/steer` | 三态真实回执：运行中接收先返 `{ steerId, deliveryStatus: "received", deliveryLabel: "已收到" }`；仅当 runner 收到 Pi `message_start` 模型真实消费该纠偏用户消息时才发 `steer_applied` 升为 `applied_current_turn`（`本轮已采用`）；未消费进入 `VERIFYING`/`COMMITTING` 或结束前先真实写入 `task_message_queue`，仅入队成功（带 `queuedId`）才发 `steer_deferred`（`queued_next_round` / `已加入下一轮`），否则标 `not_applied`（`本轮未采用`） |
 
 ### 应用内 AI 助手 SSE 扩展（`/cloud/{appId}/assistant/chat` 与 `/__zhiye/assistant/chat`）
 
 - `step_done` 新增 `ok: boolean`（失败步骤前端渲染 `✗`）。
 - 新增 `verified_metric` 事件：结构化核验指标，包含 `value`（多组无权重 `avg` 时可为 `null`）、`aggregationOp`、`totalRows`/`sourceTotalRows`、`matchedRows`、`returnedRows`、`groupCount`/`returnedGroupCount`、`truncated`/`groupTruncated`/`partial`、`coverageNote`、`groups`。
-- `provenance.sources[]` 逐来源携带真实凭据身份：`authIdentity`（`visitor` / `connector` / `app_credential` / `repo_snapshot` / `page_dom`）、`authLabel`、`totalRows`、`returnedRows`、`partial`。
-- `done` 附带 `canonicalContent`（当 `DIRECT_LOOKUP` 正文与核验主数字冲突时，先推 `reset_delta` + `delta(canonicalContent)` 再写此字段，确保单气泡唯一结论与下轮干净历史）、`verifiedCorrected`、`verifiedValue`、`verifiedMetrics`、`expectedVerifiedMetric`（`verified_metric` 丢帧时从 `done` 恢复；预期存在但缺失时前端标记 `incomplete: VERIFIED_METRIC_MISSING` 并禁止导出）。
+- `provenance.sources[]` 逐来源携带真实凭据身份：`authIdentity`（`visitor` / `workspace_owner` / `connector` / `app_credential` / `repo_snapshot` / `page_dom`）、`authLabel`、`totalRows`、`returnedRows`、`partial`。站点助手（`site_assistant`）、匿名预览（`preview_assistant_anon`）与模拟成员预览（`preview_assistant_member`）调用 `agw_user` 数据源时严格按访客本人身份鉴权（fail-closed，未登录/匿名返回 `401 LOGIN_REQUIRED`，绝不回退借用工作空间所有者身份）。
+- `done` 附带 `canonicalContent`（当 `DIRECT_LOOKUP` 正文与核验主数字冲突——含阿拉伯数字、中文数字「还有两条」、零值否定「没有待处理记录」或同段双数字矛盾——先推 `reset_delta` + `delta(canonicalContent)` 再写此字段，确保单气泡、下轮历史与导出使用同一份核验结果）、`verifiedCorrected`、`verifiedValue`、`verifiedDriven`（模型空正文但已有核验结果时直接由核验驱动输出）、`verifiedMetrics`、`expectedVerifiedMetric`（`verified_metric` 丢帧时从 `done` 恢复；预期存在但缺失时前端标记 `incomplete: VERIFIED_METRIC_MISSING` 并禁止导出）。
 - `POST .../assistant/push-feishu` 对匿名/未登录调用返回 `401 AUTH_REQUIRED`。
 - `/api/apps` 摘要分离 `publishedVersion` 与真实运行健康 `liveHealth`（仅发布记录时 `status="unknown", source="publish_record"`）；`/api/dashboard` 新增单应用累计 Token 消耗统计。
 
@@ -502,6 +504,8 @@ interface Selection {
 | 409 | `ALREADY_REVIEWED` | 发布审批单已被其他管理员处理（返回处理人与终态） |
 | 409 | `REVIEW_CONFIG_DRIFT` | 管理员打开差异后配置再次变化，须刷新指纹后重新确认 |
 | 409 | `SUBMITTED_CLOUD_CONFIG_UNAVAILABLE` | 选择按提审快照发布，但云服务已关闭或物理表/列已不兼容 |
+| 409 | `SCHEMA_TYPE_INCOMPATIBLE` | 按最新或提审配置发布时复核物理表结构发现列类型与声明不兼容（返回具体 `table.column` 物理类型与声明类型） |
+| 409 | `BUILD_NOT_AUTHORIZED` / `GENERATE_NOT_AUTHORIZED` | 会话自动建应用或计划自动生成未通过服务端整轮授权校验 |
 | 409 | `RESTORE_IN_PROGRESS` | 同一应用正在执行另一笔业务数据恢复 |
 | 409 | `PRE_RESTORE_BACKUP_OVERSIZE` / `PRE_RESTORE_BACKUP_FAILED` | 恢复前强制备份超限或失败，已中止恢复且原表数据完全保留 |
 | 409 | `BUILD_ALREADY_STARTED` | 同一会话重复使用新幂等键触发建应用 |

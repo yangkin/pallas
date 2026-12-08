@@ -7,24 +7,31 @@ import {
   applySteerStreamEvent,
   canEmitBuildDirective,
   classifyPendingConfirmReply,
+  countMaterialTurns,
   formatConfirmContextExplanation,
   formatSteerDeliveryToast,
   formatStoppedTaskExplanation,
   formatTaskProgressSummary,
   hasExplicitBuildAuthorization,
   isAdvisoryQuestion,
+  isAssistantAwaitingConfirmation,
   isDeferredBuildRequest,
+  isHesitationOrOptionQuestion,
+  isMissedStartClaim,
   isProgressQuery,
   isReadOnlyAnalysisQuestion,
   isReadOnlyStoppedQuestion,
+  isShortNonChoiceReply,
   isStopReasonQuery,
   looksLikePureStaticPrompt,
   nextBuildWaitState,
   recordSteerDelivery,
+  resolveComposerStatusBadge,
   resolveSteerDelivery,
   shouldAuthorizePlanExecution,
   shouldBlockAutoBuild,
   shouldForceStartBuild,
+  shouldShowMissedStartRetry,
   steerDeliveryLabel,
   stripAllBuildMarkers,
   stripQuotedMentions,
@@ -129,12 +136,14 @@ test('Scenario 4: running task progress query vs imperative steer and honest del
   assert.ok(summary.includes('实现筛选栏'));
   assert.ok(summary.includes('编辑 src/App.tsx +22 行'));
 
-  assert.equal(steerDeliveryLabel('applied_current_turn'), '已用于本轮');
+  assert.equal(steerDeliveryLabel('applied_current_turn'), '本轮已采用');
   assert.equal(steerDeliveryLabel('pending_steer'), '等待本轮处理');
-  assert.equal(steerDeliveryLabel('queued_next_round'), '已安排到下一轮');
+  assert.equal(steerDeliveryLabel('queued_next_round'), '已加入下一轮');
+  assert.equal(steerDeliveryLabel('not_applied'), '本轮未采用');
   assert.ok(formatSteerDeliveryToast('pending_steer').includes('等待本轮处理'));
-  assert.ok(!formatSteerDeliveryToast('pending_steer').includes('已用于本轮'));
-  assert.ok(formatSteerDeliveryToast('queued_next_round').includes('已安排到下一轮'));
+  assert.ok(!formatSteerDeliveryToast('pending_steer').includes('本轮已采用'));
+  assert.ok(formatSteerDeliveryToast('queued_next_round').includes('已加入下一轮'));
+  assert.ok(formatSteerDeliveryToast('not_applied').includes('本轮未采用'));
 });
 
 test('Scenario 5: stopped/paused reason query never matches explicit resume', () => {
@@ -378,10 +387,10 @@ test('Scenario 9: running progress queries, paused benefit/risk questions, resum
   assert.ok(fallback.includes('任务仍保持暂停'));
 });
 
-test('Scenario 10: real two-stage honest steer delivery status (received -> applied_current_turn / queued_next_round)', () => {
+test('Scenario 10: real three-way honest steer delivery status (received -> applied_current_turn / queued_next_round with queuedId / not_applied)', () => {
   assert.equal(steerDeliveryLabel('received'), '已收到');
   assert.ok(formatSteerDeliveryToast('received').includes('已收到'));
-  assert.ok(!formatSteerDeliveryToast('received').includes('已用于本轮'));
+  assert.ok(!formatSteerDeliveryToast('received').includes('本轮已采用'));
 
   // 1) POST /steer 初始响应：严格停留在 received（已收到）
   let ledger: SteerDeliveryEntry[] = [];
@@ -391,7 +400,7 @@ test('Scenario 10: real two-stage honest steer delivery status (received -> appl
     text: '签收先别做',
     status: 'received',
     label: '已收到',
-    detail: '已收到，等待执行端采用',
+    detail: '已收到，等待执行端模型回合实际消费',
   });
   ledger = recordSteerDelivery(ledger, {
     steerId: 'str_002',
@@ -399,20 +408,27 @@ test('Scenario 10: real two-stage honest steer delivery status (received -> appl
     text: '导出按钮放右侧',
     status: 'received',
     label: '已收到',
-    detail: '已收到，等待执行端采用',
+    detail: '已收到，等待执行端模型回合实际消费',
+  });
+  ledger = recordSteerDelivery(ledger, {
+    steerId: 'str_003',
+    messageId: 'msg_003',
+    text: '字体换小一号',
+    status: 'received',
+    label: '已收到',
   });
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_001' })?.status, 'received');
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_001' })?.label, '已收到');
 
-  // 2) 收到 runner steer_applied SSE → 精确按 steerId 翻转为 applied_current_turn（已用于本轮）
+  // 2) 仅在收到 runner steer_applied 消费回执 SSE 时才翻转为 applied_current_turn（本轮已采用）
   ledger = applySteerStreamEvent(ledger, 'steer_applied', {
     steerId: 'str_001',
     text: '签收先别做',
     deliveryStatus: 'applied_current_turn',
-    deliveryLabel: '已用于本轮',
+    deliveryLabel: '本轮已采用',
   });
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_001' })?.status, 'applied_current_turn');
-  assert.equal(resolveSteerDelivery(ledger, { messageId: 'msg_001' })?.label, '已用于本轮');
+  assert.equal(resolveSteerDelivery(ledger, { messageId: 'msg_001' })?.label, '本轮已采用');
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_002' })?.status, 'received');
 
   // 乱序到达的旧 steer(received) 绝不能把已采纳的 steer 倒退回 received
@@ -425,34 +441,260 @@ test('Scenario 10: real two-stage honest steer delivery status (received -> appl
   });
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_001' })?.status, 'applied_current_turn');
 
-  // 3) 未被采纳的 steer 收到 steer_deferred → 翻转为 queued_next_round（已安排到下一轮）
+  // 3) 仅当 steer_deferred 携带真实落库 queuedId 时，才翻转为 queued_next_round（已加入下一轮）
   ledger = applySteerStreamEvent(ledger, 'steer_deferred', {
     steerId: 'str_002',
+    queuedId: 'queue_real_001',
+    queued: true,
     text: '导出按钮放右侧',
     deliveryStatus: 'queued_next_round',
-    deliveryLabel: '已安排到下一轮',
+    deliveryLabel: '已加入下一轮',
     expired: true,
   });
   assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_002' })?.status, 'queued_next_round');
-  assert.equal(resolveSteerDelivery(ledger, { messageId: 'msg_002' })?.label, '已安排到下一轮');
+  assert.equal(resolveSteerDelivery(ledger, { messageId: 'msg_002' })?.label, '已加入下一轮');
+  assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_002' })?.queuedId, 'queue_real_001');
 
-  // 4) 无 steerId 时按 text 匹配最早一条未采纳记录
+  // 4) 若 steer_deferred 缺少真实 queuedId（例如任务取消/入队失败），绝不伪称「已加入下一轮」，必须降级为 not_applied（本轮未采用）
+  ledger = applySteerStreamEvent(ledger, 'steer_deferred', {
+    steerId: 'str_003',
+    text: '字体换小一号',
+    deliveryStatus: 'queued_next_round',
+    deliveryLabel: '已加入下一轮',
+    expired: true,
+  });
+  assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_003' })?.status, 'not_applied');
+  assert.equal(resolveSteerDelivery(ledger, { steerId: 'str_003' })?.label, '本轮未采用');
+
+  // 5) 无 steerId 时按 text 匹配最早一条未采纳记录
   let dupLedger: SteerDeliveryEntry[] = [
     { steerId: 'str_a', text: '调大字号', status: 'received', label: '已收到' },
     { steerId: 'str_b', text: '调大字号', status: 'received', label: '已收到' },
   ];
   dupLedger = applySteerStreamEvent(dupLedger, 'steer_applied', { text: '调大字号' });
   assert.equal(dupLedger[0].status, 'applied_current_turn');
+  assert.equal(dupLedger[0].label, '本轮已采用');
   assert.equal(dupLedger[1].status, 'received');
 
-  // 5) Timeline 同步更新验证
-  let tl: Array<{ kind: string; key: string; text?: string; steerId?: string; deliveryStatus?: string; deliveryLabel?: string }> = [
+  // 6) Timeline 同步更新验证（含真实 queuedId 与无 queuedId 降级）
+  let tl: Array<{
+    kind: string;
+    key: string;
+    text?: string;
+    steerId?: string;
+    queuedId?: string;
+    deliveryStatus?: string;
+    deliveryLabel?: string;
+  }> = [
     { kind: 'steer', key: 'sr1', text: '签收先别做' },
+    { kind: 'steer', key: 'sr2', text: '导出按钮放右侧' },
+    { kind: 'steer', key: 'sr3', text: '字体换小一号' },
   ];
   tl = applySteerEventToTimeline(tl, 'steer', { steerId: 'str_001', text: '签收先别做', deliveryStatus: 'received', deliveryLabel: '已收到' });
-  assert.equal(tl[0].deliveryStatus, 'received');
-  assert.equal(tl[0].deliveryLabel, '已收到');
-  tl = applySteerEventToTimeline(tl, 'steer_applied', { steerId: 'str_001', text: '签收先别做', deliveryStatus: 'applied_current_turn', deliveryLabel: '已用于本轮' });
+  tl = applySteerEventToTimeline(tl, 'steer', { steerId: 'str_002', text: '导出按钮放右侧', deliveryStatus: 'received', deliveryLabel: '已收到' });
+  tl = applySteerEventToTimeline(tl, 'steer', { steerId: 'str_003', text: '字体换小一号', deliveryStatus: 'received', deliveryLabel: '已收到' });
+  tl = applySteerEventToTimeline(tl, 'steer_applied', { steerId: 'str_001', text: '签收先别做', deliveryStatus: 'applied_current_turn', deliveryLabel: '本轮已采用' });
+  tl = applySteerEventToTimeline(tl, 'steer_deferred', { steerId: 'str_002', queuedId: 'queue_tl_1', queued: true, text: '导出按钮放右侧', deliveryStatus: 'queued_next_round', deliveryLabel: '已加入下一轮' });
+  tl = applySteerEventToTimeline(tl, 'steer_deferred', { steerId: 'str_003', queued: false, text: '字体换小一号', deliveryStatus: 'not_applied', deliveryLabel: '本轮未采用' });
   assert.equal(tl[0].deliveryStatus, 'applied_current_turn');
-  assert.equal(tl[0].deliveryLabel, '已用于本轮');
+  assert.equal(tl[0].deliveryLabel, '本轮已采用');
+  assert.equal(tl[1].deliveryStatus, 'queued_next_round');
+  assert.equal(tl[1].deliveryLabel, '已加入下一轮');
+  assert.equal(tl[1].queuedId, 'queue_tl_1');
+  assert.equal(tl[2].deliveryStatus, 'not_applied');
+  assert.equal(tl[2].deliveryLabel, '本轮未采用');
+});
+
+test('Scenario 11: whole-turn veto blocks conditional futures, trailing caveats, hesitation, option questions, and field confirmations', () => {
+  const blockedPhrases = [
+    '等负责人审核通过后，我们可以开始做',
+    '我觉得可以开始做，但还缺两份材料',
+    '我还没想好',
+    '两个选项分别是什么意思',
+  ];
+  for (const phrase of blockedPhrases) {
+    assert.equal(hasExplicitBuildAuthorization(phrase, false), false, `idle auth blocked: ${phrase}`);
+    assert.equal(hasExplicitBuildAuthorization(phrase, true), false, `waiting auth blocked: ${phrase}`);
+    assert.equal(canEmitBuildDirective(phrase, false), false, `canEmit blocked: ${phrase}`);
+    assert.equal(shouldForceStartBuild(phrase), false, `forceStart blocked: ${phrase}`);
+    assert.equal(shouldBlockAutoBuild({ text: phrase, buildWaitState: 'idle' }), true, `autoBuild blocked: ${phrase}`);
+    assert.equal(shouldAuthorizePlanExecution(phrase, '确认按以上计划开始生成吗？'), false, `planExec blocked: ${phrase}`);
+  }
+
+  assert.equal(isDeferredBuildRequest('等负责人审核通过后，我们可以开始做'), true);
+  assert.equal(isDeferredBuildRequest('我觉得可以开始做，但还缺两份材料'), true);
+  assert.equal(isDeferredBuildRequest('我还没想好'), true);
+  assert.equal(isHesitationOrOptionQuestion('我还没想好'), true);
+  assert.equal(isHesitationOrOptionQuestion('两个选项分别是什么意思'), true);
+  assert.equal(isShortNonChoiceReply('没问题'), true);
+
+  // 确认字段时回复「没问题」：0 create, 0 generate, 0 confirm
+  const fieldPrompt = '报修单包含设备编号、故障现象、紧急程度三个字段，这些字段可以吗？';
+  assert.equal(canEmitBuildDirective('没问题', false, fieldPrompt), false);
+  assert.equal(shouldBlockAutoBuild({ text: '没问题', buildWaitState: 'idle', lastAssistantMessage: fieldPrompt }), true);
+  assert.equal(shouldAuthorizePlanExecution('没问题', fieldPrompt), false);
+
+  // 确认卡/方案选择卡：我还没想好 / 两个选项分别是什么意思 / 没问题 绝不触发 confirm 提交
+  assert.equal(classifyPendingConfirmReply('我还没想好', { kind: 'choice' }), 'question');
+  assert.equal(classifyPendingConfirmReply('两个选项分别是什么意思', { kind: 'choice' }), 'question');
+  assert.equal(classifyPendingConfirmReply('没问题', { kind: 'choice' }), 'ambiguous');
+  assert.equal(classifyPendingConfirmReply('没问题', { kind: 'continue' }), 'ambiguous');
+  assert.equal(classifyPendingConfirmReply('没问题', { kind: 'cloud' }), 'ambiguous');
+
+  // 明确授权「材料齐了，按这个方案开始做」干净放行
+  const explicitAuth = '材料齐了，按这个方案开始做';
+  assert.equal(hasExplicitBuildAuthorization(explicitAuth, true), true);
+  assert.equal(hasExplicitBuildAuthorization(explicitAuth, false), true);
+  assert.equal(shouldBlockAutoBuild({ text: explicitAuth, buildWaitState: 'waiting_materials' }), false);
+  assert.equal(shouldAuthorizePlanExecution(explicitAuth, fieldPrompt), true);
+});
+
+test('Scenario 12: no spurious retry banner under awaiting-confirm replies and accurate composer status pill', () => {
+  // 助手回复「等你确认」「请确认后再继续」时，missedStart 与 shouldShowMissedStartRetry 均必须返回 false
+  assert.equal(isAssistantAwaitingConfirmation('字段已整理完毕，等你确认后再开始创建。'), true);
+  assert.equal(isAssistantAwaitingConfirmation('以上方案请确认后再继续。'), true);
+
+  const awaitingMessages = [
+    { role: 'user', content: '材料齐了，开始做' },
+    { role: 'assistant', content: '系统已经准备好方案，等你确认后再开始构建。', builtApp: true },
+  ];
+  assert.equal(isMissedStartClaim(awaitingMessages, 1, 'ready_to_build'), false);
+  assert.equal(
+    shouldShowMissedStartRetry({
+      messages: awaitingMessages,
+      index: 1,
+      waitState: 'ready_to_build',
+      hasAppId: false,
+      buildFailed: true,
+    }),
+    false,
+  );
+
+  const confirmContinueMessages = [
+    { role: 'user', content: '开始做' },
+    { role: 'assistant', content: '已整理字段清单，请确认后再继续。', builtApp: true },
+  ];
+  assert.equal(isMissedStartClaim(confirmContinueMessages, 1, 'idle'), false);
+  assert.equal(
+    shouldShowMissedStartRetry({
+      messages: confirmContinueMessages,
+      index: 1,
+      waitState: 'idle',
+      hasAppId: false,
+      buildFailed: false,
+    }),
+    false,
+  );
+
+  // 真正已授权且未询问确认的失败才允许展示重试按钮
+  const genuineFailedMessages = [
+    { role: 'user', content: '材料齐了，按这个方案开始做' },
+    { role: 'assistant', content: '收到，系统正在为你创建应用。', builtApp: true },
+  ];
+  assert.equal(
+    shouldShowMissedStartRetry({
+      messages: genuineFailedMessages,
+      index: 1,
+      waitState: 'ready_to_build',
+      hasAppId: false,
+      buildFailed: true,
+    }),
+    true,
+  );
+
+  // resolveComposerStatusBadge 准确映射全部真实系统状态
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'chat',
+      waitState: 'waiting_materials',
+      materialTurns: countMaterialTurns([{ role: 'user', content: '先别开始，先发旧表' }]),
+    })?.label,
+    '等待补充材料',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'chat',
+      waitState: 'waiting_materials',
+      materialTurns: countMaterialTurns([
+        { role: 'user', content: '先别开始，先发旧表' },
+        { role: 'assistant', content: '好的，已记下。' },
+        { role: 'user', content: '再补一个紧急程度字段' },
+      ]),
+    })?.label,
+    '已收到补充材料',
+  );
+  // 连续两轮都带延期/补料措辞（例如「我觉得可以开始做，但还缺权限规则」）仍应累计为已收到补充材料
+  assert.equal(
+    countMaterialTurns([
+      { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
+      { role: 'assistant', content: '已收到表格，请继续补充。' },
+      { role: 'user', content: '我觉得可以开始做，但还缺权限规则，我先发给你' },
+    ]),
+    2,
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'chat',
+      waitState: 'waiting_materials',
+      materialTurns: countMaterialTurns([
+        { role: 'user', content: '先别开始做，我先发一张合成设备台账表给你' },
+        { role: 'assistant', content: '已收到表格，请继续补充。' },
+        { role: 'user', content: '我觉得可以开始做，但还缺权限规则，我先发给你' },
+      ]),
+    })?.label,
+    '已收到补充材料',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'chat',
+      waitState: 'idle',
+      awaitingConfirm: true,
+    })?.label,
+    '等待确认',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'workbench',
+      phase: 'ready',
+      pendingPublishReview: true,
+    })?.label,
+    '等待审核',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'workbench',
+      phase: 'generating',
+      runningTaskType: 'generate',
+      runningTaskStatus: 'RUNNING',
+    })?.label,
+    '正在生成',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'workbench',
+      phase: 'ready',
+      runningTaskType: 'modify',
+      runningTaskStatus: 'RUNNING',
+    })?.label,
+    '正在修改',
+  );
+  assert.equal(
+    resolveComposerStatusBadge({
+      surface: 'workbench',
+      phase: 'generating',
+      runningTaskType: 'generate',
+      runningTaskStatus: 'RUNNING',
+      hasPendingConfirm: true,
+      confirmKind: 'choice',
+    })?.label,
+    '等待确认',
+  );
+
+  // 确认 ChatPage.tsx 与 ChatPanel.tsx 均渲染了 composer-system-status 状态胶囊
+  const chatPageSrc = readFileSync('src/pages/ChatPage.tsx', 'utf8');
+  const chatPanelSrc = readFileSync('src/workbench/ChatPanel.tsx', 'utf8');
+  assert.ok(chatPageSrc.includes('data-testid="composer-system-status"'));
+  assert.ok(chatPanelSrc.includes('data-testid="composer-system-status"'));
+  assert.ok(chatPageSrc.includes("triggerSource: opts?.manual ? 'manual_button' : 'auto'"));
+  assert.ok(chatPanelSrc.includes("triggerSource: 'auto'"));
 });

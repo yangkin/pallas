@@ -17,6 +17,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -341,15 +346,15 @@ class GroupDAutonomyTest extends IntegrationTest {
         assertThat(received.path("deliveryDetail").asText()).contains("已收到");
         assertThat(received.path("message").path("steer").asBoolean()).isTrue();
 
-        // 紧接着发送第二条 steer 且不发送 steer_applied 回执 → 任务离开 RUNNING 进入 VERIFYING 时诚实降级为 steer_deferred（已安排到下一轮）
+        // 紧接着发送第二条 steer 且不发送 steer_applied 回执 → 任务离开 RUNNING 进入 VERIFYING 时真实写入 task_message_queue 并降级为 steer_deferred（已加入下一轮 + queuedId）
         JsonNode unacked = c.ok(c.post("/api/tasks/" + tid + "/steer", Map.of("text", "导出按钮放右侧")));
         String unackedId = unacked.path("steerId").asText();
         assertThat(unackedId).startsWith("str_").isNotEqualTo(steerId);
         assertThat(unacked.path("deliveryStatus").asText()).isEqualTo(TaskSignals.STEER_RECEIVED);
         assertThat(unacked.path("deliveryLabel").asText()).isEqualTo("已收到");
 
-        // 模拟 runner 对第一条 steer 真实完成 session.steer 后回报 steer_applied → 推送 applied_current_turn（已用于本轮）并从待确认队列移除
-        taskExecutor.emitSteerApplied(tid, steerId, "签收先别做", "applied");
+        // 模拟 runner 对第一条 steer 在模型回合真实消费后回报 steer_applied → 推送 applied_current_turn（本轮已采用）并从待确认队列移除
+        taskExecutor.emitSteerApplied(tid, steerId, "签收先别做", "consumed");
 
         JsonNode done = c.waitTask(tid);
         assertThat(done.path("status").asText()).isEqualTo("SUCCEEDED");
@@ -363,22 +368,35 @@ class GroupDAutonomyTest extends IntegrationTest {
                 "steer_applied".equals(e.path("type").asText())
                         && steerId.equals(e.path("payload").path("steerId").asText())
                         && "applied_current_turn".equals(e.path("payload").path("deliveryStatus").asText())
-                        && "已用于本轮".equals(e.path("payload").path("deliveryLabel").asText()));
+                        && "本轮已采用".equals(e.path("payload").path("deliveryLabel").asText()));
         assertThat(evs).noneMatch(e ->
                 "steer_deferred".equals(e.path("type").asText())
                         && steerId.equals(e.path("payload").path("steerId").asText()));
-        assertThat(evs).anyMatch(e ->
-                "steer_deferred".equals(e.path("type").asText())
-                        && unackedId.equals(e.path("payload").path("steerId").asText())
-                        && "queued_next_round".equals(e.path("payload").path("deliveryStatus").asText())
-                        && "已安排到下一轮".equals(e.path("payload").path("deliveryLabel").asText()));
+        JsonNode deferredEv = evs.stream()
+                .filter(e -> "steer_deferred".equals(e.path("type").asText())
+                        && unackedId.equals(e.path("payload").path("steerId").asText()))
+                .findFirst().orElseThrow();
+        assertThat(deferredEv.path("payload").path("deliveryStatus").asText()).isEqualTo("queued_next_round");
+        assertThat(deferredEv.path("payload").path("deliveryLabel").asText()).isEqualTo("已加入下一轮");
+        String persistedQueuedId = deferredEv.path("payload").path("queuedId").asText();
+        assertThat(persistedQueuedId).startsWith("queue_");
+
+        // 验证 task_message_queue 中确实落库了该 queuedId 行；若 afterTerminal 已自动派发下一轮任务则等其结束避免活跃任务冲突
+        Map<String, Object> queueRow = jdbc.sql("""
+                select id, content, status, sent_task_id from task_message_queue where id = ?
+                """).param(persistedQueuedId).query().singleRow();
+        assertThat(queueRow.get("content")).isEqualTo("导出按钮放右侧");
+        Object sentTaskIdObj = queueRow.get("sent_task_id");
+        if (sentTaskIdObj != null && !String.valueOf(sentTaskIdObj).isBlank()) {
+            c.waitTask(String.valueOf(sentTaskIdObj));
+        }
 
         // 任务终态后再 steer → 409 NOT_STEERABLE
         Client.Res afterDone = c.post("/api/tasks/" + tid + "/steer", Map.of("text", "补一个字段"));
         assertThat(afterDone.status()).isEqualTo(409);
         assertThat(afterDone.code()).isEqualTo("NOT_STEERABLE");
 
-        // 模拟跨实例（非本机 signals）RUNNING 任务 → 同样先返回 received（已收到）并落 task_signal（含 steerId）；切换为 VERIFYING → queued_next_round
+        // 模拟跨实例（非本机 signals）RUNNING 任务 → 同样先返回 received（已收到）并落 task_signal（含 steerId）；切换为 VERIFYING → queued_next_round（已加入下一轮 + 真实 queuedId）
         String remoteTid = "tsk_remote_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         jdbc.sql("""
                 insert into task (id, workspace_id, app_id, type, status, input, attempt,
@@ -400,8 +418,9 @@ class GroupDAutonomyTest extends IntegrationTest {
                     .param(remoteTid).update();
             JsonNode queued = c.ok(c.post("/api/tasks/" + remoteTid + "/steer", Map.of("text", "导出按钮放右侧")));
             assertThat(queued.path("deliveryStatus").asText()).isEqualTo("queued_next_round");
-            assertThat(queued.path("deliveryLabel").asText()).isEqualTo("已安排到下一轮");
+            assertThat(queued.path("deliveryLabel").asText()).isEqualTo("已加入下一轮");
             assertThat(queued.path("queued").path("id").asText()).isNotBlank();
+            assertThat(queued.path("queuedId").asText()).isEqualTo(queued.path("queued").path("id").asText());
         } finally {
             jdbc.sql("update task set status = 'CANCELLED', finished_at = clock_timestamp() where id = ?")
                     .param(remoteTid).update();
@@ -439,5 +458,165 @@ class GroupDAutonomyTest extends IntegrationTest {
                 .contains("errorCode=TURN_LIMIT")
                 .contains("errorMessage=超过最大轮数 60，已停止")
                 .contains("严禁");
+    }
+
+    @Test
+    void wholeTurnVetoEnforcesServerSideBuildAndGenerateAuthorization() {
+        List<String> vetoPhrases = List.of(
+                "等负责人审核通过后，我们可以开始做",
+                "我觉得可以开始做，但还缺两份材料",
+                "我还没想好",
+                "两个选项分别是什么意思"
+        );
+        for (String phrase : vetoPhrases) {
+            assertThat(AskService.hasExplicitBuildAuthorization(phrase, false)).as("idle auth: %s", phrase).isFalse();
+            assertThat(AskService.hasExplicitBuildAuthorization(phrase, true)).as("waiting auth: %s", phrase).isFalse();
+            assertThat(AskService.canEmitBuildDirective(phrase, false)).as("canEmit: %s", phrase).isFalse();
+            assertThat(AskService.shouldForceStartBuild(phrase)).as("forceStart: %s", phrase).isFalse();
+            assertThat(AskService.shouldAuthorizePlanExecution(phrase, "确认按以上计划开始生成吗？"))
+                    .as("planExec: %s", phrase).isFalse();
+        }
+        assertThat(AskService.isHesitationOrOptionQuestion("我还没想好")).isTrue();
+        assertThat(AskService.isHesitationOrOptionQuestion("两个选项分别是什么意思")).isTrue();
+        assertThat(AskService.isShortNonChoiceReply("没问题")).isTrue();
+        assertThat(AskService.canEmitBuildDirective("没问题", false, "字段列表包含设备编号与紧急程度，这些字段可以吗？")).isFalse();
+        assertThat(AskService.hasExplicitBuildAuthorization("材料齐了，按这个方案开始做", true)).isTrue();
+        assertThat(AskService.shouldAuthorizePlanExecution("材料齐了，按这个方案开始做", "要不要加紧急程度字段？")).isTrue();
+
+        Client c = client();
+        // 1) 四类未授权语料 + 确认字段时回复「没问题」：POST /ask 剥离 [[build]]，POST /build(triggerSource=auto) 严格返回 409 BUILD_NOT_AUTHORIZED，0 应用创建
+        for (String phrase : vetoPhrases) {
+            String convId = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+            Client.Res askRes = c.send("POST", "/api/conversations/" + convId + "/ask",
+                    Map.of("content", "[slowstream] " + phrase),
+                    Map.of("Accept", "text/event-stream"));
+            assertThat(askRes.status()).isEqualTo(200);
+            assertThat(askRes.body())
+                    .doesNotContain("[[build")
+                    .contains("\"buildAuthorized\":false");
+            Client.Res autoBuild = c.post("/api/conversations/" + convId + "/build",
+                    Map.of("triggerSource", "auto"));
+            assertThat(autoBuild.status()).as("auto build rejected for: %s", phrase).isEqualTo(409);
+            assertThat(autoBuild.code()).isEqualTo("BUILD_NOT_AUTHORIZED");
+        }
+
+        // 确认字段时回复「没问题」
+        String fieldConvId = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, created_at) values (?, ?, 'user', '做一个设备报修台账', clock_timestamp() - interval '3 seconds')")
+                .params("cmsg_u1_" + UUID.randomUUID().toString().substring(0, 8), fieldConvId).update();
+        jdbc.sql("insert into conversation_message (id, conversation_id, role, content, created_at) values (?, ?, 'assistant', '请确认报修单是否需要包含紧急程度与责任人字段？', clock_timestamp() - interval '2 seconds')")
+                .params("cmsg_a1_" + UUID.randomUUID().toString().substring(0, 8), fieldConvId).update();
+        Client.Res okFieldAsk = c.send("POST", "/api/conversations/" + fieldConvId + "/ask",
+                Map.of("content", "[slowstream] 没问题"),
+                Map.of("Accept", "text/event-stream"));
+        assertThat(okFieldAsk.status()).isEqualTo(200);
+        assertThat(okFieldAsk.body()).doesNotContain("[[build").contains("\"buildAuthorized\":false");
+        Client.Res okFieldBuild = c.post("/api/conversations/" + fieldConvId + "/build", Map.of("triggerSource", "auto"));
+        assertThat(okFieldBuild.status()).isEqualTo(409);
+        assertThat(okFieldBuild.code()).isEqualTo("BUILD_NOT_AUTHORIZED");
+        assertThat(c.ok(c.get("/api/apps")).size()).isZero();
+
+        // 2) 计划阶段服务端授权门禁：POST /api/apps/{id}/generate(triggerSource=auto) 拒绝未授权对话
+        JsonNode planApp = c.createApp("做一个设备报修计划台账");
+        String appId = planApp.path("id").asText();
+        jdbc.sql("insert into message (id, app_id, role, content, status, created_at) values (?, ?, 'assistant', '要不要加紧急程度字段？', 'ok', clock_timestamp() - interval '2 seconds')")
+                .params("msg_pa_" + UUID.randomUUID().toString().substring(0, 8), appId).update();
+        jdbc.sql("insert into message (id, app_id, role, content, status, created_at) values (?, ?, 'user', '没问题', 'ok', clock_timestamp() - interval '1 second')")
+                .params("msg_pu_" + UUID.randomUUID().toString().substring(0, 8), appId).update();
+
+        Client.Res genFieldConfirm = c.post("/api/apps/" + appId + "/generate", Map.of("triggerSource", "auto"));
+        assertThat(genFieldConfirm.status()).isEqualTo(409);
+        assertThat(genFieldConfirm.code()).isEqualTo("GENERATE_NOT_AUTHORIZED");
+
+        for (String phrase : vetoPhrases) {
+            Client.Res genBlocked = c.post("/api/apps/" + appId + "/generate",
+                    Map.of("triggerSource", "auto", "content", phrase));
+            assertThat(genBlocked.status()).as("auto generate rejected for: %s", phrase).isEqualTo(409);
+            assertThat(genBlocked.code()).isEqualTo("GENERATE_NOT_AUTHORIZED");
+        }
+        long genTaskCount = 0;
+        for (JsonNode t : c.ok(c.get("/api/apps/" + appId + "/tasks"))) {
+            if ("generate".equals(t.path("type").asText())) genTaskCount++;
+        }
+        assertThat(genTaskCount).isZero();
+    }
+
+    @Test
+    void explicitAuthorizationAndManualButtonCreateStrictlyOneAppUnderConcurrency() throws Exception {
+        Client c = client();
+        // 1) waiting_materials → 明确授权「材料齐了，按这个方案开始做」→ 并发连点 + 同幂等键重试，严格仅创建 1 个应用
+        String conv1 = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        assertThat(c.send("POST", "/api/conversations/" + conv1 + "/ask",
+                Map.of("content", "先别开始做，我还缺两份材料"), Map.of("Accept", "text/event-stream")).status()).isEqualTo(200);
+        assertThat(c.ok(c.get("/api/conversations/" + conv1)).path("buildWaitState").asText()).isEqualTo("waiting_materials");
+
+        Client.Res authTurn = c.send("POST", "/api/conversations/" + conv1 + "/ask",
+                Map.of("content", "材料齐了，按这个方案开始做"), Map.of("Accept", "text/event-stream"));
+        assertThat(authTurn.status()).isEqualTo(200);
+        assertThat(authTurn.body()).contains("\"buildAuthorized\":true");
+        assertThat(c.ok(c.get("/api/conversations/" + conv1)).path("buildWaitState").asText()).isEqualTo("ready_to_build");
+
+        String keyA = "trackc-auto-a-" + UUID.randomUUID();
+        String keyB = "trackc-auto-b-" + UUID.randomUUID();
+        CountDownLatch gate = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Client.Res> callA = () -> {
+                gate.await();
+                return c.post("/api/conversations/" + conv1 + "/build", Map.of("triggerSource", "auto"), keyA);
+            };
+            Callable<Client.Res> callB = () -> {
+                gate.await();
+                return c.post("/api/conversations/" + conv1 + "/build", Map.of("triggerSource", "auto"), keyB);
+            };
+            Future<Client.Res> fa = pool.submit(callA);
+            Future<Client.Res> fb = pool.submit(callB);
+            gate.countDown();
+            Client.Res ra = fa.get();
+            Client.Res rb = fb.get();
+            int okCount = (ra.status() == 200 ? 1 : 0) + (rb.status() == 200 ? 1 : 0);
+            int conflictCount = (ra.status() == 409 ? 1 : 0) + (rb.status() == 409 ? 1 : 0);
+            assertThat(okCount).isEqualTo(1);
+            assertThat(conflictCount).isEqualTo(1);
+            Client.Res winner = ra.status() == 200 ? ra : rb;
+            Client.Res loser = ra.status() == 200 ? rb : ra;
+            String winnerKey = ra.status() == 200 ? keyA : keyB;
+            assertThat(loser.code()).isEqualTo("BUILD_ALREADY_STARTED");
+            String createdAppId = winner.json().path("id").asText();
+            // 同幂等键重试返回同一个应用，不新建第二个
+            JsonNode retrySame = c.ok(c.post("/api/conversations/" + conv1 + "/build",
+                    Map.of("triggerSource", "auto"), winnerKey));
+            assertThat(retrySame.path("id").asText()).isEqualTo(createdAppId);
+            long linkedApps = jdbc.sql("select count(*) from app_conversation where conversation_id = ?")
+                    .param(conv1).query(Long.class).single();
+            assertThat(linkedApps).isEqualTo(1L);
+            String activeTid = winner.json().path("activeTask").path("id").asText("");
+            if (!activeTid.isBlank()) c.waitTask(activeTid);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 2) waiting_materials 状态下 auto 被拒，manual_button 显式按钮允许开工且连点严格仅创建 1 个应用
+        String conv2 = c.ok(c.post("/api/conversations", Map.of())).path("id").asText();
+        assertThat(c.send("POST", "/api/conversations/" + conv2 + "/ask",
+                Map.of("content", "等负责人审核通过后，我们可以开始做"), Map.of("Accept", "text/event-stream")).status()).isEqualTo(200);
+        Client.Res blockedAuto = c.post("/api/conversations/" + conv2 + "/build", Map.of("triggerSource", "auto"));
+        assertThat(blockedAuto.status()).isEqualTo(409);
+        assertThat(blockedAuto.code()).isEqualTo("BUILD_NOT_AUTHORIZED");
+
+        String mKey1 = "trackc-manual-1-" + UUID.randomUUID();
+        String mKey2 = "trackc-manual-2-" + UUID.randomUUID();
+        JsonNode manualOk = c.ok(c.post("/api/conversations/" + conv2 + "/build",
+                Map.of("triggerSource", "manual_button"), mKey1));
+        assertThat(manualOk.path("id").asText()).isNotBlank();
+        Client.Res manualDup = c.post("/api/conversations/" + conv2 + "/build",
+                Map.of("triggerSource", "manual_button"), mKey2);
+        assertThat(manualDup.status()).isEqualTo(409);
+        assertThat(manualDup.code()).isEqualTo("BUILD_ALREADY_STARTED");
+        long linkedConv2 = jdbc.sql("select count(*) from app_conversation where conversation_id = ?")
+                .param(conv2).query(Long.class).single();
+        assertThat(linkedConv2).isEqualTo(1L);
+        String activeTid2 = manualOk.path("activeTask").path("id").asText("");
+        if (!activeTid2.isBlank()) c.waitTask(activeTid2);
     }
 }

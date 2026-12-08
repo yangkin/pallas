@@ -255,6 +255,46 @@ public class AppController {
         List<String> assetIds = com.tcl.csot.zhiye.service.chat.AskService.assetIds(body);
         String content = body == null ? null : body.path("content").asText("").trim();
         if (content != null && content.length() > 2000) throw com.tcl.csot.zhiye.exception.ApiException.validation("补充内容最多 2000 字");
+        String triggerSource = body == null ? "" : body.path("triggerSource").asText("").trim();
+        if ("auto".equalsIgnoreCase(triggerSource)) {
+            apps.require(ws(), id);
+            String latestUser = (content != null && !content.isBlank()) ? content : null;
+            String prevAssistant = null;
+            if (jdbc != null) {
+                var rows = jdbc.sql("""
+                        select role, content from message
+                         where app_id = ? and status = 'ok' and role in ('user', 'assistant')
+                         order by created_at desc, id desc
+                         limit 10
+                        """).param(id)
+                        .query((rs, i) -> new String[]{ rs.getString("role"), rs.getString("content") })
+                        .list();
+                if (latestUser == null) {
+                    boolean foundUser = false;
+                    for (String[] row : rows) {
+                        if (!foundUser && "user".equals(row[0]) && row[1] != null && !row[1].isBlank()) {
+                            latestUser = row[1];
+                            foundUser = true;
+                        } else if (foundUser && "assistant".equals(row[0]) && row[1] != null && !row[1].isBlank()) {
+                            prevAssistant = row[1];
+                            break;
+                        }
+                    }
+                } else {
+                    for (String[] row : rows) {
+                        if ("assistant".equals(row[0]) && row[1] != null && !row[1].isBlank()) {
+                            prevAssistant = row[1];
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!com.tcl.csot.zhiye.service.chat.AskService.shouldAuthorizePlanExecution(latestUser, prevAssistant)) {
+                throw com.tcl.csot.zhiye.exception.ApiException.conflict(
+                        "GENERATE_NOT_AUTHORIZED",
+                        "当前对话尚未获得明确的开始生成授权，未启动生成任务。如需立即生成，请明确回复「按这个计划开始做」或点击「立即执行」按钮。");
+            }
+        }
         return apps.generate(ws(), id, key, assetIds, content);
     }
 

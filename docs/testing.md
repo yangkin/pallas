@@ -64,8 +64,10 @@ mvn -o -q spring-boot:run -pl zhiye-server -Dspring-boot.run.profiles=api,dev,mo
   - `Phase1SafeUpgradeTest`（`ctx_phase1`）：草稿/线上隔离、空云表快照、强制前置备份中止。
   - `GroupAHardeningTest`（`ctx_group_a`）：恢复并发写窗口、并发双恢复、同角色键扩容、同版本改名单、自动备份可见性与并发审批/二次漂移。
   - `GroupBRbacAndHandoverTest`（`ctx_group_b`）：三角色报修台账全链路 RBAC 与 6 大类交接预检/转移/体检/恢复闭环。
-  - `GroupCAssistantAccuracyTest`（纯 JUnit/Mockito）：5 行点检表时区与口径、单气泡唯一主数字与 `canonicalContent`、3/30 部分数据覆盖、全局加权 `avg`/`min`/`max`、日报查数/列解释意图、逐来源凭据身份与丢帧恢复。
-  - `GroupDAutonomyTest`（`ctx_group_d`）：独立开工授权、跨轮 `waiting_materials`、误判模型 `[[build]]` 剥离、计划态 `没问题` 上下文守卫、运行/暂停/待确认态短句与两阶段 `steer`。
+  - `GroupCAssistantAccuracyTest`（纯 JUnit/Mockito，11 项）：5 行点检表时区与口径、单气泡唯一主数字与 `canonicalContent`、中文数字/零值否定/同段双数纠偏、空值非数字分母 `avg`、二次聚合与导出截断透传（含飞书无 `total` + `has_more=true`）、模型空正文回退与截断保护、日报查数/完成率直答与逐来源身份。
+  - `GroupDAutonomyTest`（`ctx_group_d`，9 项）：服务端整轮开工授权与 `409 BUILD_NOT_AUTHORIZED` / `GENERATE_NOT_AUTHORIZED`、条件未来/缺材料/犹豫/选项追问/字段确认 `没问题` 零创建、并发授权严格只创建一次、运行/暂停/待确认态短句只读问答、三态诚实 `steer`（`received` / `applied_current_turn` / 带真实 `queuedId` 的 `queued_next_round`）。
+  - `Item2AssistantIdentityTest`（`ctx_item2_identity`）：发布站点（`site_assistant`）与工作台预览（`preview_assistant_anon` / `preview_assistant_member`）严格 fail-closed，匿名、员工 A、员工 B、应用凭据 4 场景取数身份核验。
+  - `Item3LiveStateConsistencyTest`（`ctx_item3_live_state`）：统一应用级锁顺序（发布/审批/回滚/管理员强制下线/删除/云服务开关/老应用首次访问对齐）、全栈切流后元数据提交失败补偿回退、`applyMode="current"` 与 `"submitted"` 物理列类型不兼容 `409 SCHEMA_TYPE_INCOMPATIBLE`。
   - `FinalClosureReleaseAndDataTest`（`ctx_final_closure` + 临时 `ctx_legacy_v74_mig`）：全栈统一回滚与拒绝预览构建、应用级发布/回退/下线并发锁、默认 `notes` 隔离、提审后云状态变更拦截、`timestamp`/`timestamptz`/`date` v2 + v1 往返精度、真实 `V74 → V79` Flyway 迁移与交接体检 `verificationScope`。
 - 2026-12 新增前端单测：`web/tests/appStatus.test.ts`、`web/tests/assistantAccuracy.test.ts`、`web/tests/groupDAutonomy.test.ts`。
 - 12 个黄金业务场景评测集：`evals/cases.json`（覆盖 React CRUD、Recharts 看板、多页哈希路由、云数据库权限、云函数流水账本、应用内 AI、Vue 3 + ECharts、Python CLI 脚本、Skill 技能包、沙箱存储降级安全、390px 移动端适配、多轮增量修改）。在线评测完成后自动在 `runtime/eval-report.json` 输出通过率、平均耗时与 Token 消耗。

@@ -25,8 +25,12 @@ import {
 import {
   applyProvenanceExtras,
   buildChatHistory,
+  buildVerifiedCoverageLines,
   canExportMessage,
+  extractMessageCoverageNote,
   finalizeAssistantMessage,
+  formatVerifiedMetricCoverageNote,
+  isVerifiedMetricPartial,
   prepareRetryInPlace,
   recordVerifiedMetric,
   type StoredMessage,
@@ -119,10 +123,32 @@ const EXTRA_ASSISTANT_CSS = `
 }
 .p-verified-warn { margin-top: 3px; font-size: 11px; color: #92400e; background: #fef3c7; padding: 2px 6px; border-radius: 5px; display: inline-block; }
 .p-prov-chip.auth-visitor { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+.p-prov-chip.auth-workspace_owner { border-color: #c7d2fe; background: #eef2ff; color: #3730a3; }
 .p-prov-chip.auth-connector { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
 .p-prov-chip.auth-app_credential { border-color: #fde68a; background: #fffbeb; color: #92400e; }
 .p-prov-chip.auth-repo_snapshot { border-color: #e2e8f0; background: #f8fafc; color: #334155; }
 .p-prov-chip.partial { border-color: #f59e0b; background: #fef3c7; color: #92400e; }
+.p-vm-details {
+  margin-top: 6px;
+  border-top: 1px dashed rgba(5, 150, 105, .22);
+  padding-top: 5px;
+}
+.p-verified-card.partial .p-vm-details { border-top-color: rgba(217, 119, 6, .25); }
+.p-vm-details > summary {
+  cursor: pointer;
+  list-style: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: #047857;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  user-select: none;
+}
+.p-verified-card.partial .p-vm-details > summary { color: #b45309; }
+.p-vm-details > summary::-webkit-details-marker { display: none; }
+.p-vm-details > summary::before { content: '▸'; font-size: 10px; transition: transform .15s; }
+.p-vm-details[open] > summary::before { transform: rotate(90deg); }
 .p-verified-groups { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .p-verified-chip {
   font-size: 11px; color: #065f46; background: #ffffff;
@@ -165,7 +191,7 @@ class PallasAppAssistant extends HTMLElement {
 
   // 运行期渲染索引（供点击图表导出/表排序/研报打开使用）
   private chartRegistry = new Map<string, { spec: ChartSpec; mode: 'chart' | 'table'; allowExport: boolean }>();
-  private tableRegistry = new Map<string, { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string; allowExport: boolean }>();
+  private tableRegistry = new Map<string, { spec: TableSpec; sortKey: string; sortAsc: boolean; filter: string; allowExport: boolean; coverageNote?: string }>();
   private reportRegistry = new Map<string, { spec: ReportSpec; allowExport: boolean }>();
   private expandedSteps = new Set<string>();
 
@@ -316,10 +342,12 @@ class PallasAppAssistant extends HTMLElement {
 
   private shortAuthTag(s: ProvenanceSource): string {
     if (s.authIdentity === 'visitor') {
+      if (s.authLabel?.includes('未登录')) return '需本人登录';
       if (s.authLabel?.includes('预览')) return '预览权限';
       if (s.authLabel?.includes('管理员')) return '管理员权限';
       return '本人权限';
     }
+    if (s.authIdentity === 'workspace_owner') return '作者工作空间凭据';
     if (s.authIdentity === 'connector') return '连接器身份';
     if (s.authIdentity === 'app_credential') return '应用凭据';
     if (s.authIdentity === 'repo_snapshot') return '应用文档快照';
@@ -445,7 +473,7 @@ class PallasAppAssistant extends HTMLElement {
         const tid = target.dataset.tid || '';
         const entry = this.tableRegistry.get(tid);
         if (entry && entry.allowExport) {
-          exportTableCsv(entry.spec.title || '数据明细', entry.spec.columns, this.filteredSortedRows(entry));
+          exportTableCsv(entry.spec.title || '数据明细', entry.spec.columns, this.filteredSortedRows(entry), entry.coverageNote);
           this.showToast('已导出 Excel/CSV 表格');
         }
       } else if (act === 'report-open') {
@@ -565,7 +593,7 @@ class PallasAppAssistant extends HTMLElement {
     const title = prevUser
       ? prevUser.replace(/\s+/g, ' ').slice(0, 32)
       : `${this.cfg.assistant?.name || 'Pallas 应用助手'} · 分析结论`;
-    return messageToReportSpec(parts, title);
+    return messageToReportSpec(parts, title, m.verifiedMetrics);
   }
 
   private async handleExportPdf(rep: ReportSpec, btn: HTMLButtonElement): Promise<void> {
@@ -930,6 +958,7 @@ class PallasAppAssistant extends HTMLElement {
     }
 
     const parts = parseAssistantContent(m.content, isLive);
+    const msgCoverageNote = extractMessageCoverageNote(m);
     let nextChips: string[] = [];
     let hasReportCard = false;
     let hasRichVisual = false;
@@ -977,8 +1006,8 @@ class PallasAppAssistant extends HTMLElement {
         hasRichVisual = true;
         const existing = this.tableRegistry.get(key);
         const entry = existing
-          ? { ...existing, spec: part.spec, allowExport }
-          : { spec: part.spec, sortKey: '', sortAsc: false, filter: '', allowExport };
+          ? { ...existing, spec: part.spec, allowExport, coverageNote: msgCoverageNote }
+          : { spec: part.spec, sortKey: '', sortAsc: false, filter: '', allowExport, coverageNote: msgCoverageNote };
         this.tableRegistry.set(key, entry);
         html.push(this.renderTableCard(key, entry, allowExport));
       } else if (part.kind === 'callout') {
@@ -990,8 +1019,16 @@ class PallasAppAssistant extends HTMLElement {
         `);
       } else if (part.kind === 'report') {
         hasReportCard = true;
-        this.reportRegistry.set(key, { spec: part.spec, allowExport });
-        html.push(this.renderReportCard(key, part.spec, allowExport));
+        let reportSpec = part.spec;
+        if (msgCoverageNote && !/数据覆盖范围说明|部分数据/.test(reportSpec.markdown)) {
+          const covLines = buildVerifiedCoverageLines(m.verifiedMetrics);
+          const covSection = covLines.length
+            ? `\n\n## 数据覆盖范围说明\n\n${covLines.join('\n')}`
+            : `\n\n## 数据覆盖范围说明\n\n> **⚠ 部分数据 / 截断提示**：${msgCoverageNote}`;
+          reportSpec = { ...reportSpec, markdown: `${reportSpec.markdown.trim()}${covSection}` };
+        }
+        this.reportRegistry.set(key, { spec: reportSpec, allowExport });
+        html.push(this.renderReportCard(key, reportSpec, allowExport));
       } else if (part.kind === 'incomplete_block') {
         html.push(this.renderIncompleteBlock(part));
       } else if (part.kind === 'next') {
@@ -1007,9 +1044,14 @@ class PallasAppAssistant extends HTMLElement {
       html.push(this.renderRecoveryCard(m));
     }
 
-    // 对非研报卡片但含图表/指标/长分析的完整回答，支持一键导出 Word / PDF（未完成/报错绝不提供导出）
+    // 对非研报卡片但含图表/指标/系统核验数值/长分析的完整回答，支持一键导出 Word / PDF（未完成/报错绝不提供导出）
     const ast = this.cfg.assistant;
-    if (allowExport && !hasReportCard && ast?.reportExport && (hasRichVisual || m.content.trim().length >= 140)) {
+    if (
+      allowExport &&
+      !hasReportCard &&
+      ast?.reportExport &&
+      (hasRichVisual || (m.verifiedMetrics && m.verifiedMetrics.length > 0) || m.content.trim().length >= 140)
+    ) {
       html.push(`
         <div class="p-msg-export-bar">
           <button type="button" class="p-mini-btn" data-act="msg-docx" data-mid="${esc(m.id)}">导出 Word</button>
@@ -1094,10 +1136,16 @@ class PallasAppAssistant extends HTMLElement {
                     ? '全局去重'
                     : '';
         const scopeParts: string[] = [];
+        if (vm.dateScope) scopeParts.push(`时间范围：${vm.dateScope}`);
         if (vm.table) scopeParts.push(`来源：${vm.table}`);
-        if (vm.dateScope) scopeParts.push(`日期：${vm.dateScope}`);
         const srcTotal = typeof vm.sourceTotalRows === 'number' ? vm.sourceTotalRows : vm.totalRows;
         const returned = typeof vm.returnedRows === 'number' ? vm.returnedRows : undefined;
+        const rawRows =
+          typeof vm.rawRowCount === 'number'
+            ? vm.rawRowCount
+            : typeof returned === 'number'
+              ? returned
+              : vm.matchedRows;
         const groupCount =
           typeof vm.groupCount === 'number' && vm.groupCount > 0
             ? vm.groupCount
@@ -1109,14 +1157,17 @@ class PallasAppAssistant extends HTMLElement {
         const isGroupTrunc =
           vm.groupTruncated === true ||
           (groupCount > 0 && typeof vm.returnedGroupCount === 'number' && vm.returnedGroupCount < groupCount);
-        const isPartial = vm.partial === true || isRowTrunc || isGroupTrunc;
+        const isPartial = isVerifiedMetricPartial(vm);
 
         const statPills: string[] = [];
-        if (typeof srcTotal === 'number' && srcTotal >= 0) {
+        statPills.push(`原始记录 ${rawRows} 行`);
+        if (vm.sourceTotalUnknown === true) {
+          statPills.push('源表总行数 未知（has_more=true）');
+        } else if (typeof srcTotal === 'number' && srcTotal >= 0) {
           statPills.push(`总行数 ${srcTotal}`);
         }
         statPills.push(`命中 ${vm.matchedRows} 行`);
-        if (typeof returned === 'number' && returned >= 0) {
+        if (typeof returned === 'number' && returned >= 0 && returned !== rawRows) {
           statPills.push(`实际返回 ${returned} 行`);
         }
         if (groupCount > 0) {
@@ -1132,7 +1183,9 @@ class PallasAppAssistant extends HTMLElement {
 
         let partialWarnText = '';
         if (isPartial) {
-          if (isRowTrunc && typeof returned === 'number' && typeof srcTotal === 'number') {
+          if (vm.sourceTotalUnknown === true || (vm.hasMore === true && typeof srcTotal !== 'number')) {
+            partialWarnText = formatVerifiedMetricCoverageNote(vm) || '仅统计部分数据（仍有后续分页且未提供总条数）';
+          } else if (isRowTrunc && typeof returned === 'number' && typeof srcTotal === 'number') {
             partialWarnText = `仅统计部分数据（已取 ${returned} / 共 ${srcTotal} 行）`;
             if (isGroupTrunc && typeof vm.returnedGroupCount === 'number' && groupCount > 0) {
               partialWarnText += `；分组仅返回 ${vm.returnedGroupCount}/${groupCount} 组`;
@@ -1143,7 +1196,7 @@ class PallasAppAssistant extends HTMLElement {
                 ? `仅统计部分数据（分组仅返回 ${vm.returnedGroupCount} / 共 ${groupCount} 组）`
                 : '仅统计部分数据（分组已达上限）';
           } else {
-            partialWarnText = vm.coverageNote || '仅统计部分数据';
+            partialWarnText = formatVerifiedMetricCoverageNote(vm) || '仅统计部分数据';
           }
         }
         const partialHtml = partialWarnText
@@ -1170,6 +1223,19 @@ class PallasAppAssistant extends HTMLElement {
                   : ''
               }</div>`
             : '';
+        const detailsSummary =
+          groupCount > 0
+            ? `查看口径与明细（原始 ${rawRows} 行 · 分 ${groupCount} 组）`
+            : `查看口径与明细（原始 ${rawRows} 行 · 命中 ${vm.matchedRows} 行）`;
+        const detailsHtml = `
+          <details class="p-vm-details">
+            <summary>${esc(detailsSummary)}</summary>
+            ${statsHtml}
+            ${metaParts.length ? `<div class="p-verified-meta">${esc(metaParts.join(' ｜ '))}</div>` : ''}
+            ${nonBlankWarn}
+            ${groupsHtml}
+          </details>
+        `;
         return `
           <div class="p-verified-card${isPartial ? ' partial' : ''}" data-verified-metric="true"${isPartial ? ' data-partial="true"' : ''}>
             <div class="p-verified-head">
@@ -1181,11 +1247,8 @@ class PallasAppAssistant extends HTMLElement {
               ${vm.value !== null && vm.unit ? `<span class="p-verified-unit">${esc(vm.unit)}</span>` : ''}
               <span class="p-verified-label">${esc(vm.label)}</span>
             </div>
-            ${statsHtml}
             ${partialHtml}
-            ${metaParts.length ? `<div class="p-verified-meta">${esc(metaParts.join(' ｜ '))}</div>` : ''}
-            ${nonBlankWarn}
-            ${groupsHtml}
+            ${detailsHtml}
           </div>
         `;
       })

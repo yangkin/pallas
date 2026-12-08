@@ -466,16 +466,23 @@ public class TaskController {
             throw ApiException.conflict("NOT_STEERABLE", "现在不能补充要求：AI 不在编写阶段（正在校验或保存）");
         }
         Map<String, Object> queuedItem = taskQueue.enqueue(ws, t.id(), text, false, rawOptions);
-        String deliveryStatus = TaskSignals.STEER_QUEUED_NEXT_ROUND;
+        Object qid = queuedItem == null ? null : queuedItem.get("id");
+        boolean persisted = qid != null && !String.valueOf(qid).isBlank();
+        String deliveryStatus = persisted ? TaskSignals.STEER_QUEUED_NEXT_ROUND : TaskSignals.STEER_NOT_APPLIED;
         String deliveryLabel = TaskSignals.steerDeliveryLabel(deliveryStatus);
         Map<String, Object> ev = new LinkedHashMap<>();
         ev.put("text", text);
-        if (queuedItem.get("id") != null) ev.put("queuedId", queuedItem.get("id"));
+        if (persisted) ev.put("queuedId", String.valueOf(qid));
+        ev.put("queued", persisted);
         ev.put("deliveryStatus", deliveryStatus);
         ev.put("deliveryLabel", deliveryLabel);
         events.emit(t.id(), "steer", ev);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("queued", queuedItem);
+        if (persisted) {
+            out.put("queued", queuedItem);
+            out.put("queuedId", String.valueOf(qid));
+        }
+        out.put("queuedPersisted", persisted);
         out.put("task", views.task(tasks.get(ws, t.id())));
         out.put("deliveryStatus", deliveryStatus);
         out.put("deliveryLabel", deliveryLabel);

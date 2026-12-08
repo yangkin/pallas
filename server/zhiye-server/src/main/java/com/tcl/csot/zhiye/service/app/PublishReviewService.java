@@ -56,6 +56,10 @@ public class PublishReviewService {
     private ReleaseSnapshotService releaseSnapshots;
     @Autowired(required = false)
     private org.springframework.transaction.PlatformTransactionManager txManager;
+    @Autowired(required = false)
+    private AppPublishLockService publishLocks;
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.CloudService cloudService;
 
     public PublishReviewService(JdbcClient jdbc,
                                 AppRepository apps,
@@ -381,6 +385,30 @@ public class PublishReviewService {
      * - 只要传入 expectedFingerprint（包括打开抽屉时无漂移的场景），一律核验是否与当前最新指纹一致，防止打开后二次漂移；
      * - 按审批人确认的配置（提审快照或已验指纹的最新草稿具体策略）精确发布上线，并将实际生效快照与自动备份结果写入审计记录。
      */
+    private <T> T withPublishLock(String appId, String opLabel, java.util.function.Supplier<T> action) {
+        if (publishLocks != null) {
+            return publishLocks.withLock(appId, opLabel, action);
+        }
+        return appService.withPublishLifecycleLock(appId, opLabel, action);
+    }
+
+    private record PreparedApproval(
+            Map<String, Object> existing,
+            String ws,
+            String appId,
+            String versionId,
+            AppRow app,
+            VersionRow ver,
+            boolean hasDrift,
+            boolean useSubmitted,
+            boolean explicitEmptySchema,
+            AccessService.Access effectiveAccess,
+            Map<String, JsonNode> effectivePolicies,
+            Map<String, Object> effectiveManifest,
+            String cleanComment,
+            String releaseNote
+    ) {}
+
     public Map<String, Object> adminApprove(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
         String[] pre = jdbc.sql("select app_id, status, reviewer_actor from publish_request where id = ?")
                 .param(reqId)
@@ -394,7 +422,11 @@ public class PublishReviewService {
                             + reviewStatusLabel(pre[1]) + "），请刷新查看最终结果。");
         }
         String preAppId = pre[0];
-        return appService.withPublishLifecycleLock(preAppId, "审批发布上线", () -> {
+        return withPublishLock(preAppId, "审批发布上线", () -> {
+            AppRow preApp = apps.findById(preAppId).orElseThrow(() -> ApiException.notFound("应用"));
+            if (preApp.isService()) {
+                return adminApproveServiceAppLocked(reqId, comment, actor, applyMode, expectedFingerprint);
+            }
             if (txManager != null) {
                 var tt = new org.springframework.transaction.support.TransactionTemplate(txManager);
                 return tt.execute(st -> adminApproveLocked(reqId, comment, actor, applyMode, expectedFingerprint));
@@ -403,7 +435,72 @@ public class PublishReviewService {
         });
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * 全栈单体应用审批上线：
+     * - 校验审核单与漂移后，在 DB 元数据事务之外执行运行态 deploy；
+     * - 随后在同一原子 DB 事务内完成 publishInternal、publish_request 状态更新与 admin_audit_log 落库；
+     * - 若 deploy 后元数据提交发生任意异常，事务完全回滚（审核单保持 pending、无伪造发布快照与审计记录），
+     *   且 AppService 自动将线上运行服务切回原版本（或首发布直接停服）。
+     */
+    private Map<String, Object> adminApproveServiceAppLocked(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
+        Map<String, Object> existing = jdbc.sql("select * from publish_request where id = ?").param(reqId)
+                .query((rs, i) -> mapRequest(rs)).optional()
+                .orElseThrow(() -> ApiException.notFound("发布审核申请"));
+        if (!"pending".equals(existing.get("status"))) {
+            String by = Objects.toString(existing.get("reviewerActor"), "").trim();
+            throw ApiException.conflict("ALREADY_REVIEWED",
+                    "该发布申请已" + (by.isEmpty() ? "" : "由「" + by + "」") + "处理完成（当前状态："
+                            + reviewStatusLabel(existing.get("status")) + "），请刷新查看最终结果。");
+        }
+        enrichAccessMembers(List.of(existing));
+        PreparedApproval prep = prepareApproval(existing, comment, applyMode, expectedFingerprint);
+
+        String accessPatchJson = Json.write(Map.of(
+                "accessLevel", prep.effectiveAccess().level(),
+                "accessMembers", prep.effectiveAccess().members(),
+                "accessAdmins", prep.effectiveAccess().admins()));
+        String effectiveSnapJson = prep.effectiveManifest() == null || prep.effectiveManifest().isEmpty()
+                ? null : Json.write(prep.effectiveManifest());
+        String siteUrl = views.siteUrl(prep.app().slug());
+
+        Map<String, Object> pubRes = appService.publishApprovedWithMetadataCallback(
+                prep.ws(), prep.appId(), prep.versionId(),
+                prep.effectiveAccess(), prep.effectivePolicies(),
+                "approve", actor, prep.releaseNote(), prep.explicitEmptySchema(),
+                outcome -> {
+                    Map<String, Object> locked = jdbc.sql("select status, reviewer_actor from publish_request where id = ? for update")
+                            .param(reqId)
+                            .query((rs, i) -> Map.<String, Object>of(
+                                    "status", Objects.toString(rs.getString("status"), ""),
+                                    "reviewerActor", Objects.toString(rs.getString("reviewer_actor"), "")))
+                            .optional()
+                            .orElseThrow(() -> ApiException.notFound("发布审核申请"));
+                    if (!"pending".equals(locked.get("status"))) {
+                        String by = Objects.toString(locked.get("reviewerActor"), "").trim();
+                        throw ApiException.conflict("ALREADY_REVIEWED",
+                                "该发布申请已" + (by.isEmpty() ? "" : "由「" + by + "」") + "处理完成（当前状态："
+                                        + reviewStatusLabel(locked.get("status")) + "），请刷新查看最终结果。");
+                    }
+                    int updated = jdbc.sql("""
+                            update publish_request
+                            set status = 'approved', reviewer_actor = ?, review_comment = ?, reviewed_at = now(),
+                                published_site_url = ?, access_level = ?,
+                                form_json = coalesce(form_json, '{}'::jsonb) || ?::jsonb,
+                                effective_snapshot = coalesce(?::jsonb, submitted_snapshot),
+                                updated_at = now()
+                            where id = ? and status = 'pending'
+                            """).params(actor, prep.cleanComment(), siteUrl, prep.effectiveAccess().level(),
+                            accessPatchJson, effectiveSnapJson, reqId).update();
+                    if (updated != 1) {
+                        throw ApiException.conflict("ALREADY_REVIEWED", "该发布申请已被其他管理员处理，请刷新列表查看最终结果。");
+                    }
+                    Object autoBackupMap = outcome.autoBackup() == null ? null : outcome.autoBackup().toMap();
+                    writeApproveAudit(actor, reqId, prep, siteUrl, outcome.releaseSnapshotId(), autoBackupMap);
+                });
+
+        return finalizeApproveResponse(reqId, actor, prep, pubRes);
+    }
+
     private Map<String, Object> adminApproveLocked(String reqId, String comment, String actor, String applyMode, String expectedFingerprint) {
         // 1. 行级锁锁定该发布单，防止两位管理员并发重复审批或审批与驳回交叉覆盖
         Map<String, Object> locked = jdbc.sql("select * from publish_request where id = ? for update").param(reqId)
@@ -416,8 +513,44 @@ public class PublishReviewService {
                             + reviewStatusLabel(locked.get("status")) + "），请刷新查看最终结果。");
         }
         enrichAccessMembers(List.of(locked));
-        Map<String, Object> existing = locked;
+        PreparedApproval prep = prepareApproval(locked, comment, applyMode, expectedFingerprint);
 
+        // 真正执行发布上线（严格按确认后的访问与策略快照生效）
+        Map<String, Object> pubRes = appService.publishApproved(
+                prep.ws(), prep.appId(), prep.versionId(),
+                prep.effectiveAccess(), prep.effectivePolicies(),
+                "approve", actor, prep.releaseNote(), prep.explicitEmptySchema());
+        String siteUrl = Objects.toString(pubRes.get("siteUrl"), "");
+        Object autoBackup = pubRes.get("autoBackup");
+        Object releaseSnapshotId = pubRes.get("releaseSnapshotId");
+
+        String accessPatchJson = Json.write(Map.of(
+                "accessLevel", prep.effectiveAccess().level(),
+                "accessMembers", prep.effectiveAccess().members(),
+                "accessAdmins", prep.effectiveAccess().admins()));
+        String effectiveSnapJson = prep.effectiveManifest() == null || prep.effectiveManifest().isEmpty()
+                ? null : Json.write(prep.effectiveManifest());
+
+        int updated = jdbc.sql("""
+                update publish_request
+                set status = 'approved', reviewer_actor = ?, review_comment = ?, reviewed_at = now(),
+                    published_site_url = ?, access_level = ?,
+                    form_json = coalesce(form_json, '{}'::jsonb) || ?::jsonb,
+                    effective_snapshot = coalesce(?::jsonb, submitted_snapshot),
+                    updated_at = now()
+                where id = ? and status = 'pending'
+                """).params(actor, prep.cleanComment(), siteUrl, prep.effectiveAccess().level(),
+                accessPatchJson, effectiveSnapJson, reqId).update();
+        if (updated != 1) {
+            throw ApiException.conflict("ALREADY_REVIEWED", "该发布申请已被其他管理员处理，请刷新列表查看最终结果。");
+        }
+
+        writeApproveAudit(actor, reqId, prep, siteUrl, releaseSnapshotId, autoBackup);
+        return finalizeApproveResponse(reqId, actor, prep, pubRes);
+    }
+
+    @SuppressWarnings("unchecked")
+    private PreparedApproval prepareApproval(Map<String, Object> existing, String comment, String applyMode, String expectedFingerprint) {
         String ws = String.valueOf(existing.get("workspaceId"));
         String appId = String.valueOf(existing.get("appId"));
         String versionId = String.valueOf(existing.get("versionId"));
@@ -428,6 +561,9 @@ public class PublishReviewService {
         String mode = applyMode == null ? "" : applyMode.trim().toLowerCase(Locale.ROOT);
         String expFp = expectedFingerprint == null ? "" : expectedFingerprint.trim();
 
+        AppRow app = apps.findById(appId).orElseThrow(() -> ApiException.notFound("应用"));
+        VersionRow ver = versions.find(versionId).orElseThrow(() -> ApiException.notFound("版本"));
+
         // 若前端携带了打开抽屉时的指纹，而配置在审批点击前发生了二次变化（哪怕非 submitted 模式），立即拦截要求刷新差异后重新确认
         if (!"submitted".equals(mode) && !expFp.isEmpty() && currentFp != null && !currentFp.isBlank()
                 && !currentFp.equals(expFp)) {
@@ -435,8 +571,23 @@ public class PublishReviewService {
                     "配置在你打开审核抽屉后再次发生了变化，请刷新差异列表重新核对后再确认发布。");
         }
 
+        // 选择「按最新配置发布」时必须先重新校验目标版本 cloud/schema.sql 与现有物理 PG 列类型兼容性
+        if ("current".equals(mode) && !app.isService() && cloudService != null && cloudService.isOn(appId)) {
+            List<Map<String, Object>> incompat = cloudService.checkSchemaTypeCompatibility(appId, versionId);
+            if (!incompat.isEmpty()) {
+                throw com.tcl.csot.zhiye.service.cloud.CloudService.schemaTypeIncompatibleException(ver.number(), incompat);
+            }
+        }
+
         if (hasDrift) {
             if (!"submitted".equals(mode) && !"current".equals(mode)) {
+                if (!app.isService() && cloudService != null && cloudService.isOn(appId)) {
+                    boolean canApplySub = drift != null && Boolean.TRUE.equals(drift.get("canApplySubmitted"));
+                    List<Map<String, Object>> incompat = cloudService.checkSchemaTypeCompatibility(appId, versionId);
+                    if (!incompat.isEmpty() && !canApplySub) {
+                        throw com.tcl.csot.zhiye.service.cloud.CloudService.schemaTypeIncompatibleException(ver.number(), incompat);
+                    }
+                }
                 List<String> changeLabels = new ArrayList<>();
                 if (drift.get("changes") instanceof List<?> cl) {
                     for (Object o : cl) {
@@ -456,29 +607,50 @@ public class PublishReviewService {
         }
 
         JsonNode submittedSnapNode = existing.get("submittedSnapshot") instanceof JsonNode sn ? sn : null;
-        boolean useSubmitted = "submitted".equals(mode) || (!hasDrift && submittedSnapNode != null);
+        boolean useSubmitted = "submitted".equals(mode) || (!"current".equals(mode) && !hasDrift && submittedSnapNode != null);
 
         AccessService.Access effectiveAccess;
         Map<String, JsonNode> effectivePolicies = null;
         Map<String, Object> effectiveManifest;
         boolean explicitEmptySchema = false;
-        AppRow app = apps.findById(appId).orElseThrow(() -> ApiException.notFound("应用"));
-        VersionRow ver = versions.find(versionId).orElseThrow(() -> ApiException.notFound("版本"));
 
         if (useSubmitted && releaseSnapshots != null && submittedSnapNode != null) {
             Map<String, Object> cloudAvail = releaseSnapshots.evaluateSubmittedCloudAvailability(app, versionId, submittedSnapNode);
             if (!Boolean.TRUE.equals(cloudAvail.get("available"))) {
+                if (Boolean.TRUE.equals(cloudAvail.get("hasMissingTableOrDisabled"))) {
+                    String reason = Objects.toString(cloudAvail.get("cloudDriftReason"),
+                            "提审时的云数据库配置在审批前已不可用，无法按提审快照原样发布，请刷新差异后重新确认。");
+                    throw new ApiException(HttpStatus.CONFLICT, "SUBMITTED_CLOUD_CONFIG_UNAVAILABLE", reason);
+                }
+                List<Map<String, Object>> incompat = (!app.isService() && cloudService != null && cloudService.isOn(appId))
+                        ? cloudService.checkSchemaTypeCompatibility(appId, versionId) : List.of();
+                if (!incompat.isEmpty()) {
+                    throw com.tcl.csot.zhiye.service.cloud.CloudService.schemaTypeIncompatibleException(ver.number(), incompat);
+                }
                 String reason = Objects.toString(cloudAvail.get("cloudDriftReason"),
-                        "提审时的云数据库配置在审批前已不可用，无法按提审快照原样发布，请刷新差异后重新确认。");
-                throw new ApiException(HttpStatus.CONFLICT, "SUBMITTED_CLOUD_CONFIG_UNAVAILABLE", reason);
+                        "提审时的云表字段类型与现有物理表不兼容，请先修正 cloud/schema.sql 或迁移物理表后再重新审批。");
+                throw new ApiException(HttpStatus.CONFLICT, "SCHEMA_TYPE_INCOMPATIBLE", reason);
             }
-            explicitEmptySchema = !app.isService() && !releaseSnapshots.parseCloudEnabledFromSnapshot(submittedSnapNode);
+            boolean submittedCloudEnabled = releaseSnapshots.parseCloudEnabledFromSnapshot(submittedSnapNode);
+            if (!app.isService() && submittedCloudEnabled && cloudService != null && cloudService.isOn(appId)) {
+                List<Map<String, Object>> incompat = cloudService.checkSchemaTypeCompatibility(appId, versionId);
+                if (!incompat.isEmpty()) {
+                    throw com.tcl.csot.zhiye.service.cloud.CloudService.schemaTypeIncompatibleException(ver.number(), incompat);
+                }
+            }
+            explicitEmptySchema = !app.isService() && !submittedCloudEnabled;
             AccessService.Access parsed = releaseSnapshots.parseAccessFromSnapshot(submittedSnapNode);
             effectiveAccess = parsed != null ? parsed : accessService.get(appId);
             Map<String, JsonNode> parsedPols = releaseSnapshots.parseTablePoliciesFromSnapshot(submittedSnapNode);
             if (!parsedPols.isEmpty()) effectivePolicies = parsedPols;
             effectiveManifest = Json.M.convertValue(submittedSnapNode, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
         } else {
+            if (!app.isService() && cloudService != null && cloudService.isOn(appId)) {
+                List<Map<String, Object>> incompat = cloudService.checkSchemaTypeCompatibility(appId, versionId);
+                if (!incompat.isEmpty()) {
+                    throw com.tcl.csot.zhiye.service.cloud.CloudService.schemaTypeIncompatibleException(ver.number(), incompat);
+                }
+            }
             effectiveAccess = accessService.get(appId);
             effectiveManifest = releaseSnapshots != null ? releaseSnapshots.buildReleaseManifest(app, ver, effectiveAccess) : Map.of();
             // 显式锁定与已校验指纹一致的具体表策略，避免 publishApproved 再次回读变化中的草稿表策略
@@ -497,59 +669,43 @@ public class PublishReviewService {
         String cleanComment = comment == null ? "" : comment.trim();
         if (cleanComment.length() > 1000) cleanComment = cleanComment.substring(0, 1000);
         String releaseNote = "审批通过上线" + (hasDrift ? ("submitted".equals(mode) ? "（按提审快照生效）" : "（已确认按最新配置生效）") : "");
+        return new PreparedApproval(existing, ws, appId, versionId, app, ver, hasDrift, useSubmitted,
+                explicitEmptySchema, effectiveAccess, effectivePolicies, effectiveManifest, cleanComment, releaseNote);
+    }
 
-        // 真正执行发布上线（支持静态/云应用与单体全栈服务，严格按确认后的访问与策略快照生效）
-        Map<String, Object> pubRes = appService.publishApproved(
-                ws, appId, versionId, effectiveAccess, effectivePolicies, "approve", actor, releaseNote, explicitEmptySchema);
+    private void writeApproveAudit(String actor, String reqId, PreparedApproval prep, String siteUrl,
+                                   Object releaseSnapshotId, Object autoBackup) {
+        Map<String, Object> auditDetail = new LinkedHashMap<>();
+        auditDetail.put("appId", prep.appId());
+        auditDetail.put("appName", Objects.toString(prep.existing().get("appName"), ""));
+        auditDetail.put("department", Objects.toString(prep.existing().get("department"), ""));
+        auditDetail.put("versionId", prep.versionId());
+        auditDetail.put("siteUrl", siteUrl);
+        auditDetail.put("accessLevel", prep.effectiveAccess().level());
+        auditDetail.put("accessMembers", prep.effectiveAccess().members());
+        auditDetail.put("driftDetected", prep.hasDrift());
+        auditDetail.put("applyMode", prep.useSubmitted() ? "submitted" : "current");
+        if (releaseSnapshotId != null) auditDetail.put("releaseSnapshotId", releaseSnapshotId);
+        if (autoBackup != null) auditDetail.put("autoBackup", autoBackup);
+        auditDetail.put("comment", prep.cleanComment());
+        audit(actor, "PUBLISH_APPROVE", "publish_request", reqId, auditDetail);
+    }
+
+    private Map<String, Object> finalizeApproveResponse(String reqId, String actor, PreparedApproval prep, Map<String, Object> pubRes) {
         String siteUrl = Objects.toString(pubRes.get("siteUrl"), "");
         Object autoBackup = pubRes.get("autoBackup");
         Object releaseSnapshotId = pubRes.get("releaseSnapshotId");
-
-        String accessPatchJson = Json.write(Map.of(
-                "accessLevel", effectiveAccess.level(),
-                "accessMembers", effectiveAccess.members(),
-                "accessAdmins", effectiveAccess.admins()));
-        String effectiveSnapJson = effectiveManifest == null || effectiveManifest.isEmpty() ? null : Json.write(effectiveManifest);
-
-        int updated = jdbc.sql("""
-                update publish_request
-                set status = 'approved', reviewer_actor = ?, review_comment = ?, reviewed_at = now(),
-                    published_site_url = ?, access_level = ?,
-                    form_json = coalesce(form_json, '{}'::jsonb) || ?::jsonb,
-                    effective_snapshot = coalesce(?::jsonb, submitted_snapshot),
-                    updated_at = now()
-                where id = ? and status = 'pending'
-                """).params(actor, cleanComment, siteUrl, effectiveAccess.level(), accessPatchJson, effectiveSnapJson, reqId).update();
-        if (updated != 1) {
-            throw ApiException.conflict("ALREADY_REVIEWED", "该发布申请已被其他管理员处理，请刷新列表查看最终结果。");
-        }
-
-        Map<String, Object> auditDetail = new LinkedHashMap<>();
-        auditDetail.put("appId", appId);
-        auditDetail.put("appName", Objects.toString(existing.get("appName"), ""));
-        auditDetail.put("department", Objects.toString(existing.get("department"), ""));
-        auditDetail.put("versionId", versionId);
-        auditDetail.put("siteUrl", siteUrl);
-        auditDetail.put("accessLevel", effectiveAccess.level());
-        auditDetail.put("accessMembers", effectiveAccess.members());
-        auditDetail.put("driftDetected", hasDrift);
-        auditDetail.put("applyMode", useSubmitted ? "submitted" : "current");
-        if (releaseSnapshotId != null) auditDetail.put("releaseSnapshotId", releaseSnapshotId);
-        if (autoBackup != null) auditDetail.put("autoBackup", autoBackup);
-        auditDetail.put("comment", cleanComment);
-        audit(actor, "PUBLISH_APPROVE", "publish_request", reqId, auditDetail);
-
         if (platformLogs != null) {
             Map<String, Object> logMeta = new LinkedHashMap<>();
             logMeta.put("requestId", reqId);
             logMeta.put("actor", actor);
             logMeta.put("siteUrl", siteUrl);
-            logMeta.put("versionId", versionId);
-            logMeta.put("driftDetected", hasDrift);
-            logMeta.put("applyMode", useSubmitted ? "submitted" : "current");
+            logMeta.put("versionId", prep.versionId());
+            logMeta.put("driftDetected", prep.hasDrift());
+            logMeta.put("applyMode", prep.useSubmitted() ? "submitted" : "current");
             if (autoBackup != null) logMeta.put("autoBackup", autoBackup);
-            platformLogs.info("lifecycle", "APP_PUBLISH", ws, null, appId, null,
-                    "管理员审核通过并正式发布（" + existing.get("appName") + " V" + existing.get("versionNumber") + " → " + siteUrl + "）",
+            platformLogs.info("lifecycle", "APP_PUBLISH", prep.ws(), null, prep.appId(), null,
+                    "管理员审核通过并正式发布（" + prep.existing().get("appName") + " V" + prep.existing().get("versionNumber") + " → " + siteUrl + "）",
                     null, logMeta);
         }
 
@@ -557,10 +713,10 @@ public class PublishReviewService {
         out.put("ok", true);
         out.put("request", getById(reqId));
         out.put("siteUrl", siteUrl);
-        out.put("versionId", versionId);
+        out.put("versionId", prep.versionId());
         out.put("releaseSnapshotId", releaseSnapshotId);
         out.put("autoBackup", autoBackup);
-        out.put("applyMode", useSubmitted ? "submitted" : "current");
+        out.put("applyMode", prep.useSubmitted() ? "submitted" : "current");
         return out;
     }
 

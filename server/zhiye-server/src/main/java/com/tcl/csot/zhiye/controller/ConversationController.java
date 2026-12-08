@@ -109,7 +109,9 @@ public class ConversationController {
                 ? "waiting_materials"
                 : (AskService.isDeferredBuildRequest(p.content())
                         ? "deferred_build"
-                        : (AskService.isAdvisoryQuestion(p.content()) ? "advisory_question" : "unauthorized_build"));
+                        : (AskService.isHesitationOrOptionQuestion(p.content())
+                                ? "hesitation_or_option_question"
+                                : (AskService.isAdvisoryQuestion(p.content()) ? "advisory_question" : "unauthorized_build")));
         final java.util.concurrent.atomic.AtomicBoolean rogueBuildStripped = new java.util.concurrent.atomic.AtomicBoolean(false);
         final StringBuilder markerHold = new StringBuilder();
         Threads.start("conv-ask", () -> {
@@ -262,7 +264,7 @@ public class ConversationController {
                 text(b, "type"), text(b, "mode"), text(b, "model"),
                 list(b, "assetIds"), list(b, "skillAppIds"), list(b, "sourceIds"), text(b, "billingType"),
                 b.has("assistantEnabled") ? b.path("assistantEnabled").asBoolean(false) : null,
-                text(b, "assistantPresetId"));
+                text(b, "assistantPresetId"), text(b, "triggerSource"));
         return conversations.build(principal.workspaceId(), id, req, key);
     }
 

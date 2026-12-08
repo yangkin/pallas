@@ -4,7 +4,7 @@
  * - 原地重试：保留原始提问，原地重置对应 assistant 气泡，绝不产生重复提问或重复回答；
  * - 终态判定：统一处理手动停止、流式报错、服务端 incomplete 标记、未闭合/畸形块与空正文兜底。
  */
-import type { AssistantPart } from './protocol';
+import type { AssistantPart, ChartSpec, KpiItem, ReportSpec } from './protocol';
 import type { DoneMeta, ProvenancePayload } from './sseClient';
 
 export interface StoredStep {
@@ -28,9 +28,12 @@ export interface VerifiedMetric {
   aggregationNote?: string;
   matchedRows: number;
   grandTotal?: number;
+  rawRowCount?: number;
   totalRows?: number;
   sourceTotalRows?: number;
   returnedRows?: number;
+  hasMore?: boolean;
+  sourceTotalUnknown?: boolean;
   groupCount?: number;
   returnedGroupCount?: number;
   truncated?: boolean;
@@ -95,9 +98,12 @@ function parseVerifiedMetric(raw: unknown): VerifiedMetric | null {
     ...(typeof o.aggregationNote === 'string' && o.aggregationNote ? { aggregationNote: o.aggregationNote } : {}),
     matchedRows,
     ...(typeof o.grandTotal === 'number' ? { grandTotal: o.grandTotal } : {}),
+    ...(typeof o.rawRowCount === 'number' ? { rawRowCount: o.rawRowCount } : {}),
     ...(typeof o.totalRows === 'number' ? { totalRows: o.totalRows } : {}),
     ...(typeof o.sourceTotalRows === 'number' ? { sourceTotalRows: o.sourceTotalRows } : {}),
     ...(typeof o.returnedRows === 'number' ? { returnedRows: o.returnedRows } : {}),
+    ...(typeof o.hasMore === 'boolean' ? { hasMore: o.hasMore } : {}),
+    ...(typeof o.sourceTotalUnknown === 'boolean' ? { sourceTotalUnknown: o.sourceTotalUnknown } : {}),
     ...(typeof o.groupCount === 'number' ? { groupCount: o.groupCount } : {}),
     ...(typeof o.returnedGroupCount === 'number' ? { returnedGroupCount: o.returnedGroupCount } : {}),
     ...(typeof o.truncated === 'boolean' ? { truncated: o.truncated } : {}),
@@ -141,8 +147,11 @@ export function recordVerifiedMetric(m: StoredMessage, rawMetric: unknown): void
       x.label,
       x.value,
       x.matchedRows,
+      x.rawRowCount,
       x.sourceTotalRows,
       x.returnedRows,
+      x.hasMore,
+      x.sourceTotalUnknown,
       x.partial,
       x.filterSummary,
       x.groups,
@@ -354,4 +363,202 @@ export function finalizeAssistantMessage(m: StoredMessage, input: FinalizeInput)
     if (hasOkSteps) m.completedSteps = okStepDisplays;
     m.uncompletedStep = '接收系统核验指标';
   }
+}
+
+export function isVerifiedMetricPartial(vm: VerifiedMetric): boolean {
+  const srcTotal = typeof vm.sourceTotalRows === 'number' ? vm.sourceTotalRows : vm.totalRows;
+  const returned = typeof vm.returnedRows === 'number' ? vm.returnedRows : undefined;
+  const groupCount =
+    typeof vm.groupCount === 'number' && vm.groupCount > 0 ? vm.groupCount : vm.groups?.length ?? 0;
+  const isRowTrunc =
+    vm.truncated === true || (typeof srcTotal === 'number' && typeof returned === 'number' && returned < srcTotal);
+  const isGroupTrunc =
+    vm.groupTruncated === true ||
+    (groupCount > 0 && typeof vm.returnedGroupCount === 'number' && vm.returnedGroupCount < groupCount);
+  return Boolean(vm.partial === true || isRowTrunc || isGroupTrunc || vm.hasMore === true || vm.sourceTotalUnknown === true);
+}
+
+export function formatVerifiedMetricCoverageNote(vm: VerifiedMetric): string | undefined {
+  if (!isVerifiedMetricPartial(vm)) return undefined;
+  if (vm.coverageNote?.trim()) return vm.coverageNote.trim();
+  const srcTotal = typeof vm.sourceTotalRows === 'number' ? vm.sourceTotalRows : vm.totalRows;
+  const returned = typeof vm.returnedRows === 'number' ? vm.returnedRows : vm.rawRowCount;
+  const groupCount =
+    typeof vm.groupCount === 'number' && vm.groupCount > 0 ? vm.groupCount : vm.groups?.length ?? 0;
+  const isGroupTrunc =
+    vm.groupTruncated === true ||
+    (groupCount > 0 && typeof vm.returnedGroupCount === 'number' && vm.returnedGroupCount < groupCount);
+  if (vm.sourceTotalUnknown === true || (vm.hasMore === true && typeof srcTotal !== 'number')) {
+    const base =
+      typeof returned === 'number'
+        ? `仅获取当前分页 ${returned} 行（上游返回 has_more=true 且未提供总条数）`
+        : '仅获取当前分页数据（上游返回 has_more=true 且未提供总条数）';
+    return isGroupTrunc && typeof vm.returnedGroupCount === 'number' && groupCount > 0
+      ? `${base}，且分组仅返回前 ${vm.returnedGroupCount} / 共 ${groupCount} 组，以下统计仅为部分数据，不可当成全量结论`
+      : `${base}，以下统计仅为部分数据，不可当成全量结论`;
+  }
+  if (typeof returned === 'number' && typeof srcTotal === 'number' && returned < srcTotal) {
+    const base = `仅获取 ${returned} / 共 ${srcTotal} 行`;
+    return isGroupTrunc && typeof vm.returnedGroupCount === 'number' && groupCount > 0
+      ? `${base}，且分组仅返回前 ${vm.returnedGroupCount} / 共 ${groupCount} 组，以下统计仅覆盖已返回的部分数据，不可当成全量结论`
+      : `${base}，以下统计仅覆盖已返回的部分数据，不可当成全量结论`;
+  }
+  if (isGroupTrunc && typeof vm.returnedGroupCount === 'number' && groupCount > 0) {
+    return `分组仅返回前 ${vm.returnedGroupCount} / 共 ${groupCount} 组，以下统计仅为部分分组数据`;
+  }
+  return '以下统计仅覆盖部分数据，不可当成全量结论';
+}
+
+export function extractMessageCoverageNote(
+  m: Pick<StoredMessage, 'verifiedMetrics' | 'provenance'>,
+): string | undefined {
+  const notes: string[] = [];
+  for (const vm of m.verifiedMetrics ?? []) {
+    const n = formatVerifiedMetricCoverageNote(vm);
+    if (n && !notes.includes(n)) notes.push(n);
+  }
+  if (notes.length > 0) return notes.join('；');
+  for (const s of m.provenance?.sources ?? []) {
+    const isPartial =
+      s.partial === true ||
+      (typeof s.returnedRows === 'number' && typeof s.totalRows === 'number' && s.returnedRows < s.totalRows);
+    if (isPartial) {
+      if (typeof s.returnedRows === 'number' && typeof s.totalRows === 'number') {
+        notes.push(`${s.name} 仅获取 ${s.returnedRows} / 共 ${s.totalRows} 行（部分数据）`);
+      } else {
+        notes.push(`${s.name} 仅覆盖部分数据`);
+      }
+    }
+  }
+  return notes.length > 0 ? notes.join('；') : undefined;
+}
+
+export function buildVerifiedKpiItems(verifiedMetrics?: VerifiedMetric[]): KpiItem[] {
+  if (!verifiedMetrics?.length) return [];
+  const items: KpiItem[] = [];
+  for (const vm of verifiedMetrics) {
+    if (vm.value === null || vm.value === undefined) continue;
+    const valStr = Number.isInteger(vm.value) ? vm.value.toLocaleString('en-US') : String(vm.value);
+    const partial = isVerifiedMetricPartial(vm);
+    const noteParts = [
+      vm.dateScope ? `时间：${vm.dateScope}` : '',
+      vm.table ? `来源：${vm.table}` : '',
+      partial ? '⚠ 部分数据' : '系统核验',
+    ].filter(Boolean);
+    items.push({
+      label: vm.label,
+      value: valStr,
+      ...(vm.unit ? { unit: vm.unit } : {}),
+      note: noteParts.join(' · '),
+    });
+  }
+  return items;
+}
+
+export function buildVerifiedCoverageLines(verifiedMetrics?: VerifiedMetric[]): string[] {
+  if (!verifiedMetrics?.length) return [];
+  const lines: string[] = [];
+  for (const vm of verifiedMetrics) {
+    const rawRows =
+      typeof vm.rawRowCount === 'number'
+        ? vm.rawRowCount
+        : typeof vm.returnedRows === 'number'
+          ? vm.returnedRows
+          : vm.matchedRows;
+    const srcTotal = typeof vm.sourceTotalRows === 'number' ? vm.sourceTotalRows : vm.totalRows;
+    const groupCount =
+      typeof vm.groupCount === 'number' && vm.groupCount > 0 ? vm.groupCount : vm.groups?.length ?? 0;
+    const isGroupTrunc =
+      vm.groupTruncated === true ||
+      (groupCount > 0 && typeof vm.returnedGroupCount === 'number' && vm.returnedGroupCount < groupCount);
+    const partial = isVerifiedMetricPartial(vm);
+    const totalPart =
+      vm.sourceTotalUnknown === true
+        ? '源表总条数未知（has_more=true）'
+        : typeof srcTotal === 'number'
+          ? `源表共 ${srcTotal} 行`
+          : '';
+    const bits: string[] = [];
+    if (vm.table) bits.push(`数据来源：${vm.table}`);
+    if (vm.dateScope) bits.push(`时间范围：${vm.dateScope}`);
+    if (vm.filterSummary) bits.push(`筛选口径：${vm.filterSummary}`);
+    bits.push(`原始记录行数：${rawRows} 行（命中 ${vm.matchedRows} 行${totalPart ? ` / ${totalPart}` : ''}）`);
+    if (groupCount > 0) {
+      bits.push(
+        isGroupTrunc && typeof vm.returnedGroupCount === 'number'
+          ? `分组数：返回前 ${vm.returnedGroupCount} / 共 ${groupCount} 组`
+          : `分组数：${groupCount} 组`,
+      );
+    }
+    lines.push(`- **${vm.label}**：${bits.join('；')}`);
+    if (partial) {
+      const warn = formatVerifiedMetricCoverageNote(vm) ?? '以下统计仅覆盖部分数据，不可当成全量结论';
+      lines.push(`> **⚠ 部分数据 / 截断提示**：${warn}`);
+    }
+  }
+  return lines;
+}
+
+/** 纯函数：将单条消息与系统核验指标组装成统一 ReportSpec（供 reportExport.ts 与 Node 单测共享）。 */
+export function composeMessageReportSpec(
+  parts: AssistantPart[],
+  fallbackTitle: string,
+  verifiedMetrics?: VerifiedMetric[],
+): ReportSpec {
+  const verifiedKpis = buildVerifiedKpiItems(verifiedMetrics);
+  const kpis: KpiItem[] = [...verifiedKpis];
+  const seenKpiKey = new Set(verifiedKpis.map((k) => `${k.label}:${k.value}`));
+  const charts: ChartSpec[] = [];
+  const mdChunks: string[] = [];
+  for (const p of parts) {
+    if (p.kind === 'markdown' && p.text.trim()) {
+      mdChunks.push(p.text.trim());
+    } else if (p.kind === 'kpi') {
+      for (const item of p.items) {
+        const sig = `${item.label}:${item.value}`;
+        if (!seenKpiKey.has(sig)) {
+          seenKpiKey.add(sig);
+          kpis.push(item);
+        }
+      }
+    } else if (p.kind === 'chart') {
+      charts.push(p.spec);
+    } else if (p.kind === 'callout') {
+      const heading = p.spec.title ? `**${p.spec.title}**：` : '';
+      mdChunks.push(`> ${heading}${p.spec.body}`);
+    } else if (p.kind === 'table') {
+      const head = p.spec.columns.map((c) => c.label).join(' | ');
+      const sep = p.spec.columns.map(() => '---').join(' | ');
+      const body = p.spec.rows
+        .map((r) => p.spec.columns.map((c) => String(r[c.key] ?? '').replace(/\|/g, '\\|')).join(' | '))
+        .join('\n');
+      mdChunks.push(
+        `${p.spec.title ? `### ${p.spec.title}\n\n` : ''}| ${head} |\n| ${sep} |\n${body ? body.split('\n').map((l) => `| ${l} |`).join('\n') : ''}`,
+      );
+    }
+  }
+  const coverageLines = buildVerifiedCoverageLines(verifiedMetrics);
+  if (coverageLines.length > 0) {
+    mdChunks.push(`## 数据覆盖范围说明\n\n${coverageLines.join('\n')}`);
+  }
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return {
+    title: fallbackTitle || 'Pallas AI 分析摘要',
+    subtitle: `由 Pallas 应用 AI 助手生成 · ${dateStr}`,
+    kpis,
+    charts,
+    markdown: mdChunks.join('\n\n'),
+  };
+}
+
+/** 纯函数：在带 BOM 的安全 CSV 顶部附加数据覆盖范围/部分数据说明行（中和公式注入）。 */
+export function appendCsvCoverageHeader(baseCsv: string, coverageNote?: string): string {
+  const note = coverageNote?.trim();
+  if (!note) return baseCsv;
+  let cell = `数据覆盖说明（部分数据提示）：${note}`.replace(/\r?\n/g, ' ');
+  if ('=+-@'.includes(cell[0])) cell = `'${cell}`;
+  const escaped = /[",]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+  const body = baseCsv.startsWith('\uFEFF') ? baseCsv.slice(1) : baseCsv;
+  return '\uFEFF' + escaped + '\r\n' + body;
 }

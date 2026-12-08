@@ -199,7 +199,7 @@ runner 保留最近的消息用于回放（最多 4096 条 / 8 MB）。Java 记�
 | `thinking_end` | `durationMs` | 一段思考结束（超过 20 KB 上限后也照常发送） |
 | `turn` | `n` | 第几轮 |
 | `log` | `line` | 构建、安装等过程输出（节流，每秒最多 5 条） |
-| `steer_applied` | `steerId, text` | runner 在 `await session.steer(cmd.text)` 实际采纳纠偏指令后发出；Java 转发为 `deliveryStatus: "applied_current_turn"`（`已用于本轮`）。在此之前服务端接收请求仅返回 `received`（`已收到`）；若任务进入 `VERIFYING`/`COMMITTING` 或结束仍未消费，Java 发出 `steer_deferred`（`queued_next_round` / `已安排到下一轮`） |
+| `steer_applied` | `steerId, text` | runner 在 Pi `agent-loop` 发出对应纠偏用户消息的 `message_start`（模型真实消费回执）后发出；Java 转发为 `deliveryStatus: "applied_current_turn"`（`本轮已采用`）。此前服务端接收请求仅返 `received`（`已收到`）；未消费进入 `VERIFYING`/`COMMITTING` 或终态前由 Java 实际写入 `task_message_queue`，仅入队成功带 `queuedId` 时发 `steer_deferred`（`queued_next_round` / `已加入下一轮`），否则发 `not_applied`（`本轮未采用`） |
 
 **`tool` 结束事件的 `detail`**（路径都相对工作区；工作区绝对路径替换为 `.`，其他用户目录替换为 `~`，工作区外的文件只显示「（工作区外）/文件名」）：
 

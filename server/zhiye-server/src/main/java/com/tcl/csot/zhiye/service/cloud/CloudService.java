@@ -48,7 +48,9 @@ public class CloudService {
     private com.tcl.csot.zhiye.service.connector.AutomationTriggerService automationTriggers;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DatabaseQuotaService dbQuota;
-    /** 按应用粒度的 Schema 操作锁，避免不同应用的启用/建表互相阻塞 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tcl.csot.zhiye.service.app.AppPublishLockService publishLocks;
+    /** 按应用粒度的 Schema 操作锁，避免不同应用的启用/建表互相阻塞（严格位于 AppPublishLock 之下：AppPublishLock → schemaLock → DB 事务） */
     private final java.util.concurrent.ConcurrentHashMap<String, Object> schemaLocks = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long META_CACHE_TTL_MS = 10_000L;
     private static final int MAX_META_CACHE_ENTRIES = 1024;
@@ -66,6 +68,19 @@ public class CloudService {
 
     private Object schemaLock(String appId) {
         return schemaLocks.computeIfAbsent(appId, k -> new Object());
+    }
+
+    private <T> T withPublishLock(String appId, String opLabel, java.util.function.Supplier<T> action) {
+        if (publishLocks != null) {
+            return publishLocks.withLock(appId, opLabel, action);
+        }
+        return action.get();
+    }
+
+    private void firePublishLifecycleHook(String phase) {
+        if (publishLocks != null) {
+            publishLocks.fireLifecycleHook(phase);
+        }
     }
 
     public void invalidateMetaCache(String appId) {
@@ -194,8 +209,10 @@ public class CloudService {
                     }).list();
         }
         List<Map<String, Object>> result = Collections.unmodifiableList(list);
-        if (tablesListCache.size() > MAX_META_CACHE_ENTRIES) tablesListCache.clear();
-        tablesListCache.put(cacheKey, new MetaCacheEntry<>(result, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        if (!published || isPublishedSchemaInitialized(appId)) {
+            if (tablesListCache.size() > MAX_META_CACHE_ENTRIES) tablesListCache.clear();
+            tablesListCache.put(cacheKey, new MetaCacheEntry<>(result, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        }
         return result;
     }
 
@@ -260,11 +277,15 @@ public class CloudService {
         return parsed;
     }
 
-    /** 启用：建 schema、按 cloud/schema.sql 建表，返回一次性的应用令牌 */
+    /** 启用：建 schema、按 cloud/schema.sql 建表，返回一次性的应用令牌（统一先获取 AppPublishLock 再获取 schemaLock，防止与发布/审批/回退竞态） */
     public Map<String, Object> enable(String ws, String appId) {
-        synchronized (schemaLock(appId)) {
-            return enableLocked(ws, appId);
-        }
+        require(ws, appId);
+        return withPublishLock(appId, "启用云服务", () -> {
+            firePublishLifecycleHook("cloud_enable:after_lock");
+            synchronized (schemaLock(appId)) {
+                return enableLocked(ws, appId);
+            }
+        });
     }
 
     private Map<String, Object> enableLocked(String ws, String appId) {
@@ -476,17 +497,106 @@ public class CloudService {
     private static String normalizePgColumnType(String dataType, String udtName) {
         String dt = dataType == null ? "" : dataType.toLowerCase(Locale.ROOT);
         String udt = udtName == null ? "" : udtName.toLowerCase(Locale.ROOT);
-        if ("jsonb".equals(dt) || "jsonb".equals(udt)) return "jsonb";
+        if ("jsonb".equals(dt) || "jsonb".equals(udt) || "json".equals(dt) || "json".equals(udt)) return "jsonb";
         if ("bigint".equals(dt) || "int8".equals(udt)) return "bigint";
-        if ("integer".equals(dt) || "int4".equals(udt)) return "int";
+        if ("integer".equals(dt) || "int4".equals(udt) || "smallint".equals(dt) || "int2".equals(udt)) return "int";
         if ("boolean".equals(dt) || "bool".equals(udt)) return "boolean";
-        if ("numeric".equals(dt)) return "numeric";
+        if ("numeric".equals(dt) || "decimal".equals(dt)) return "numeric";
         if ("real".equals(dt) || "float4".equals(udt)) return "real";
         if ("double precision".equals(dt) || "float8".equals(udt)) return "double precision";
         if ("date".equals(dt)) return "date";
         if (dt.contains("with time zone") || "timestamptz".equals(udt)) return "timestamptz";
         if (dt.contains("timestamp")) return "timestamp";
         return "text";
+    }
+
+    /**
+     * 将物理 PostgreSQL 列类型或 cloud/schema.sql 声明类型归一化为标准兼容类型：
+     * - character varying / varchar / char / uuid / text → text
+     * - integer / int4 / int / smallint / int2 / serial → int
+     * - bigint / int8 / bigserial → bigint
+     * - double precision / real / float / float4 / float8 → real
+     * - numeric / decimal → numeric
+     * - boolean / bool → boolean
+     * - date → date
+     * - timestamp without time zone / timestamp → timestamp
+     * - timestamp with time zone / timestamptz → timestamptz
+     * - jsonb / json → jsonb
+     */
+    public static String canonicalColumnType(String raw) {
+        if (raw == null || raw.isBlank()) return "text";
+        String s = raw.trim().toLowerCase(Locale.ROOT).replaceAll("\\([^)]*\\)", "").replaceAll("\\s+", " ");
+        if (s.startsWith("timestamp with time zone") || "timestamptz".equals(s)) return "timestamptz";
+        if (s.startsWith("timestamp without time zone") || "timestamp".equals(s)) return "timestamp";
+        if (s.startsWith("character varying") || s.startsWith("varchar")
+                || s.startsWith("character") || s.startsWith("char")
+                || "text".equals(s) || "uuid".equals(s)) return "text";
+        if (s.startsWith("double precision") || "real".equals(s) || "float".equals(s)
+                || "float4".equals(s) || "float8".equals(s)) return "real";
+        if ("integer".equals(s) || "int4".equals(s) || "int".equals(s)
+                || "smallint".equals(s) || "int2".equals(s) || "serial".equals(s)) return "int";
+        if ("bigint".equals(s) || "int8".equals(s) || "bigserial".equals(s)) return "bigint";
+        if ("numeric".equals(s) || "decimal".equals(s)) return "numeric";
+        if ("boolean".equals(s) || "bool".equals(s)) return "boolean";
+        if ("date".equals(s)) return "date";
+        if ("jsonb".equals(s) || "json".equals(s)) return "jsonb";
+        return s;
+    }
+
+    /**
+     * 校验目标版本（versionId 为空时取当前版本）的 cloud/schema.sql 声明列类型与现有物理 PostgreSQL 表列类型是否兼容。
+     * 对每张已物理存在的表，逐列比对归一化后的物理类型与声明类型；不兼容项返回 { table, column, physicalType, declaredType, reason }。
+     */
+    public List<Map<String, Object>> checkSchemaTypeCompatibility(String appId, String versionId) {
+        if (appId == null || appId.isBlank() || !isOn(appId)) return List.of();
+        Schema sc = (versionId == null || versionId.isBlank())
+                ? readSchema(appId)
+                : readSchemaForVersion(appId, versionId);
+        if (sc == null || sc.tables().isEmpty()) return List.of();
+        Map<String, Map<String, String>> physicalTables = inspectPhysicalTables(appId);
+        if (physicalTables.isEmpty()) return List.of();
+        List<Map<String, Object>> incompatibilities = new ArrayList<>();
+        for (TableDef t : sc.tables()) {
+            Map<String, String> physCols = physicalTables.get(t.name());
+            if (physCols == null || physCols.isEmpty()) continue;
+            for (var colEntry : t.columns().entrySet()) {
+                String colName = colEntry.getKey();
+                String rawPhys = physCols.get(colName);
+                if (rawPhys == null) continue;
+                String physType = canonicalColumnType(rawPhys);
+                String declType = canonicalColumnType(colEntry.getValue());
+                if (!Objects.equals(physType, declType)) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("table", t.name());
+                    item.put("column", colName);
+                    item.put("physicalType", physType);
+                    item.put("declaredType", declType);
+                    item.put("reason", t.name() + "." + colName + " (物理类型 " + physType + " ≠ 声明类型 " + declType + ")");
+                    incompatibilities.add(item);
+                }
+            }
+        }
+        return incompatibilities;
+    }
+
+    public static ApiException schemaTypeIncompatibleException(Integer versionNumber, List<Map<String, Object>> incompatibilities) {
+        List<String> parts = new ArrayList<>();
+        if (incompatibilities != null) {
+            for (Map<String, Object> it : incompatibilities) {
+                Object r = it.get("reason");
+                if (r != null && !String.valueOf(r).isBlank()) {
+                    parts.add(String.valueOf(r));
+                } else {
+                    parts.add(it.get("table") + "." + it.get("column")
+                            + " (物理类型 " + it.get("physicalType") + " ≠ 声明类型 " + it.get("declaredType") + ")");
+                }
+            }
+        }
+        String verTag = versionNumber == null ? "目标版本" : ("目标版本 V" + versionNumber);
+        String detail = parts.isEmpty() ? "存在物理表列类型与声明类型不一致" : String.join("、", parts);
+        return new ApiException(HttpStatus.CONFLICT, "SCHEMA_TYPE_INCOMPATIBLE",
+                verTag + " 的 cloud/schema.sql 与现有物理数据表存在不兼容的字段类型：" + detail
+                        + "。请先修正 cloud/schema.sql 中的字段类型，或迁移物理表列类型使其兼容后再重新审批发布。");
     }
 
     /** 控制台导出：UTF-8 带 BOM 的 CSV（Excel 直接打开不乱码），最多 10 万行 */
@@ -517,6 +627,17 @@ public class CloudService {
     }
 
     public void disable(String ws, String appId) {
+        require(ws, appId);
+        withPublishLock(appId, "关闭云服务", () -> {
+            firePublishLifecycleHook("cloud_disable:after_lock");
+            synchronized (schemaLock(appId)) {
+                disableLocked(ws, appId);
+                return null;
+            }
+        });
+    }
+
+    private void disableLocked(String ws, String appId) {
         require(ws, appId);
         jdbc.sql("update app_cloud set status = 'off', updated_at = now() where app_id = ?").params(appId).update();
         invalidateMetaCache(appId);
@@ -789,7 +910,38 @@ public class CloudService {
      *   并把历史无法可靠还原的项（如无历史版本的 app_site_access、可能存在的控制台手动预设覆盖等）明确记入 published_reconcile_audit。
      */
     public Map<String, Object> reconcileLegacyPublishedApp(String appId) {
+        if (publishLocks != null) {
+            return publishLocks.withLockOrSkip(appId, "老应用线上快照对齐", () -> {
+                AppRow preApp = apps.findById(appId).orElse(null);
+                if (preApp == null || preApp.publishedVersionId() == null || preApp.publishedVersionId().isBlank()) return null;
+                String preState = jdbc.sql("select published_cloud_state from app where id = ?")
+                        .param(appId).query(String.class).optional().orElse("uninitialized");
+                if ("uninitialized".equals(preState)) {
+                    firePublishLifecycleHook("legacy_reconcile:after_lock");
+                }
+                synchronized (schemaLock(appId)) {
+                    return reconcileLegacyPublishedAppLocked(appId);
+                }
+            }, () -> {
+                log.debug("跳过老应用线上快照对齐（应用正在执行发布生命周期操作，待当前操作结束后按需重试）app={}", appId);
+                return null;
+            });
+        }
         synchronized (schemaLock(appId)) {
+            return reconcileLegacyPublishedAppLocked(appId);
+        }
+    }
+
+    private Map<String, Object> reconcileLegacyPublishedAppLocked(String appId) {
+        Map<String, Object> res = txTemplate != null
+                ? txTemplate.execute(status -> reconcileLegacyPublishedAppInTx(appId))
+                : reconcileLegacyPublishedAppInTx(appId);
+        invalidateMetaCache(appId);
+        return res;
+    }
+
+    private Map<String, Object> reconcileLegacyPublishedAppInTx(String appId) {
+        {
             AppRow app = apps.findById(appId).orElse(null);
             if (app == null || app.publishedVersionId() == null || app.publishedVersionId().isBlank()) return null;
             String curState = jdbc.sql("select published_cloud_state from app where id = ?")
@@ -1704,8 +1856,11 @@ public class CloudService {
                     .query((rs, i) -> Map.<String, Object>of("columns", Json.read(rs.getString(1)), "policy", Json.read(rs.getString(2))))
                     .optional().orElseThrow(() -> ApiException.notFound("数据表 " + name));
         }
-        if (tableMetaCache.size() > MAX_META_CACHE_ENTRIES) tableMetaCache.clear();
-        tableMetaCache.put(cacheKey, new MetaCacheEntry<>(meta, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        boolean cacheable = !published || isPublishedSchemaInitialized(appId);
+        if (cacheable) {
+            if (tableMetaCache.size() > MAX_META_CACHE_ENTRIES) tableMetaCache.clear();
+            tableMetaCache.put(cacheKey, new MetaCacheEntry<>(meta, System.currentTimeMillis() + META_CACHE_TTL_MS));
+        }
         return meta;
     }
 

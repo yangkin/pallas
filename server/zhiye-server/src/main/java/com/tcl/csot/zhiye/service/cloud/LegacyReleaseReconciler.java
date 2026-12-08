@@ -42,8 +42,13 @@ public class LegacyReleaseReconciler implements ApplicationRunner {
         }
     }
 
-    /** 执行全量未初始化老应用的线上快照对齐（覆盖版本分叉与同版本发布后改访问配置两类场景）。 */
+    /** 执行全量未初始化老应用的线上快照对齐（覆盖版本分叉与同版本发布后改访问配置两类场景；与发布生命周期锁协同，跳过正在发布/回退的应用）。 */
     public List<Map<String, Object>> reconcileNow() {
         return cloud.reconcileAllLegacyPublishedApps();
+    }
+
+    /** 针对单个老应用执行惰性对齐（严格按 AppPublishLock → schemaLock 锁层级协同，活跃发布期间安全跳过）。 */
+    public Map<String, Object> reconcileApp(String appId) {
+        return cloud.reconcileLegacyPublishedApp(appId);
     }
 }

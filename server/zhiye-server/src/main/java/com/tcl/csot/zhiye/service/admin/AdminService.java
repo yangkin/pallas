@@ -85,6 +85,12 @@ public class AdminService {
     @Autowired(required = false)
     private org.springframework.transaction.support.TransactionTemplate txTemplate;
 
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.app.AppPublishLockService publishLocks;
+
+    @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.cloud.CloudService cloudService;
+
     @Autowired
     public AdminService(JdbcClient jdbc,
                         QuotaService quota,
@@ -775,17 +781,65 @@ public class AdminService {
         return out;
     }
 
-    /** 强行下线已发布站点（不删除应用本体；若为单体服务则同时停止运行实例） */
-    public Map<String, Object> unpublishApp(String id, String actor) {
-        AppRow app = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
-        if (app.deletedAt() != null) throw ApiException.conflict("APP_DELETED", "应用已被删除，无需下线");
-        jdbc.sql("update app set published_version_id = null, updated_at = now() where id = ?").param(id).update();
-        jdbc.sql("update deployment set status = 'inactive' where app_id = ? and status = 'active'").param(id).update();
-        if (app.isService() && monolithService != null) {
-            try { monolithService.adminStop(id); } catch (Exception ignored) {}
+    private <T> T withPublishLifecycleLock(String appId, String opLabel, java.util.function.Supplier<T> action) {
+        if (publishLocks != null) {
+            return publishLocks.withLock(appId, opLabel, action);
         }
-        audit(actor, "APP_UNPUBLISH", "app", id, Map.of("name", app.name(), "workspaceId", app.workspaceId()));
-        return Map.of("id", id, "name", app.name(), "published", false);
+        if (appService != null) {
+            return appService.withPublishLifecycleLock(appId, opLabel, action);
+        }
+        return action.get();
+    }
+
+    private void firePublishLifecycleHook(String phase) {
+        if (publishLocks != null) {
+            publishLocks.fireLifecycleHook(phase);
+        }
+    }
+
+    private <T> T executeInTx(java.util.function.Supplier<T> work) {
+        if (txTemplate == null) return work.get();
+        return txTemplate.execute(st -> work.get());
+    }
+
+    /** 强行下线已发布站点（统一受应用级发布生命周期锁保护；先停单体服务再原子提交 DB 与审计，防止与发布/回退并发错位） */
+    public Map<String, Object> unpublishApp(String id, String actor) {
+        AppRow pre = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
+        if (pre.deletedAt() != null) throw ApiException.conflict("APP_DELETED", "应用已被删除，无需下线");
+        return withPublishLifecycleLock(pre.id(), "管理员强制下线", () -> {
+            AppRow app = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
+            if (app.deletedAt() != null) throw ApiException.conflict("APP_DELETED", "应用已被删除，无需下线");
+            String prevPubVid = app.publishedVersionId();
+            firePublishLifecycleHook("admin_unpublish:after_lock");
+            boolean stoppedService = false;
+            if (app.isService() && monolithService != null) {
+                try {
+                    monolithService.adminStop(id);
+                    stoppedService = true;
+                } catch (Exception ignored) {}
+            }
+            try {
+                firePublishLifecycleHook("admin_unpublish:after_stop_before_db");
+                executeInTx(() -> {
+                    apps.lock(id);
+                    jdbc.sql("update app set published_version_id = null, updated_at = now() where id = ?").param(id).update();
+                    jdbc.sql("update deployment set status = 'inactive' where app_id = ? and status = 'active'").param(id).update();
+                    audit(actor, "APP_UNPUBLISH", "app", id, Map.of("name", app.name(), "workspaceId", app.workspaceId()));
+                    return null;
+                });
+            } catch (RuntimeException | Error ex) {
+                if (stoppedService && app.isService() && monolithService != null
+                        && prevPubVid != null && !prevPubVid.isBlank()) {
+                    monolithService.bestEffortRevertLiveDeploy(app, prevPubVid);
+                }
+                throw ex;
+            }
+            if (cloudService != null) {
+                cloudService.invalidateMetaCache(id);
+            }
+            firePublishLifecycleHook("admin_unpublish:after_db");
+            return Map.of("id", id, "name", app.name(), "published", false);
+        });
     }
 
     /** 管理员治理操作：强行休眠 / 停止 / 唤醒指定单体服务 */
@@ -876,13 +930,17 @@ public class AdminService {
         return Map.of("id", id, "name", app.name(), "restored", true);
     }
 
-    /** 管理员软删除应用（含下线站点与清草稿；存在进行中任务时拒绝） */
+    /** 管理员软删除应用（含下线站点与清草稿；统一受应用级发布生命周期锁保护，存在进行中任务时拒绝） */
     public Map<String, Object> deleteApp(String id, String actor) {
-        AppRow app = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
-        if (app.deletedAt() != null) return Map.of("id", id, "name", app.name(), "deleted", true);
-        appService.delete(app.workspaceId(), id);
-        audit(actor, "APP_DELETE", "app", id, Map.of("name", app.name(), "workspaceId", app.workspaceId()));
-        return Map.of("id", id, "name", app.name(), "deleted", true);
+        AppRow pre = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
+        if (pre.deletedAt() != null) return Map.of("id", id, "name", pre.name(), "deleted", true);
+        return withPublishLifecycleLock(pre.id(), "删除应用", () -> {
+            AppRow app = apps.findById(id).orElseThrow(() -> ApiException.notFound("应用"));
+            if (app.deletedAt() != null) return Map.of("id", id, "name", app.name(), "deleted", true);
+            appService.delete(app.workspaceId(), id);
+            audit(actor, "APP_DELETE", "app", id, Map.of("name", app.name(), "workspaceId", app.workspaceId()));
+            return Map.of("id", id, "name", app.name(), "deleted", true);
+        });
     }
 
     /** 管理员强行停止进行中或排队中的任务 */

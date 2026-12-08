@@ -60,6 +60,7 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 - **统一指标口径（`cloud/metrics.json`，可选）**：集中声明业务指标的名称、目标表、过滤口径与时间范围，供应用内 AI 助手按版本隔离读取（发布态严格读 `publishedVersionId`）。
 - **线上/草稿结构与策略隔离（V75–V79）**：
   - `app_cloud_table` 同时维护草稿列/策略（`columns`/`policy`）与线上快照列/策略（`published_columns`/`published_policy`），`app.published_cloud_state` 明确区分 `initialized`（含空云表上线）、`reconciled_from_git` 与 `uninitialized`；跨 JVM（`api:8080` 与 `site:8083`）元数据缓存以 `publishedCacheScope`（`published_version_id:published_cloud_state:updated_at`）为键，回退或上线即时失效。
+  - **统一线上态并发锁与物理列兼容检查**：`AppPublishLockService` 以固定锁顺序（`AppPublishLock → schemaLock → DB tx`）统一协调普通发布、审批上线、回滚、普通下线、管理员强制下线、删除、云服务启停及老应用首次访问对齐（并发冲突返回 `409 PUBLISH_IN_PROGRESS`）；全栈切流后若元数据事务提交失败，自动补偿回退/停机已切流运行时。当已有物理表列类型与目标版本声明不兼容时，无论 `applyMode="submitted"` 还是 `applyMode="current"`（按最新配置发布），预检与发布/审批均拦截并返回 `409 SCHEMA_TYPE_INCOMPATIBLE`。
   - 若线上旧版仍在使用默认占位 `notes` 表，草稿新增正式 `cloud/schema.sql` 表时不会物理删除 `notes`，而是标记 `draft_hidden = true` 仅从草稿隐藏，确保线上旧版 `notes` 读写不断。
   - 老应用升级由 `LegacyReleaseReconciler` 结合 Git 历史与最近已批准的 `publish_request` 自动对齐线上快照；`V79` 自动纳入「同代码版本但在控制台改过访问名单」的存量应用，生成 `effectivePublished`、`verifiedBasis`、`pendingDiffs`、`manualReviewItems`。
 - **业务数据快照与恢复（`CloudDataSnapshotService`）**：
@@ -96,7 +97,8 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 | `server/.../cloud/AppAiService.java` | 应用内 AI 代理 |
 | `server/.../cloud/CloudDataSnapshotService.java` | 业务数据快照（v2 时间往返与 v1 兼容）、强制前置备份、并发恢复锁与 `REQUIRES_NEW` 自动备份 |
 | `server/.../cloud/LegacyReleaseReconciler.java` | 存量老应用线上快照对齐与同版本控制台改名单审计 |
-| `server/.../app/ReleaseSnapshotService.java` | 发布预检、配置指纹与云状态漂移评估、持久化发布/回退历史 |
+| `server/.../app/ReleaseSnapshotService.java` | 发布预检、配置指纹与云状态漂移评估、物理表列类型兼容性校验、持久化发布/回退历史 |
+| `server/.../app/AppPublishLockService.java` | 应用级统一线上态并发锁（发布/审批/回滚/管理员下线/删除/云服务启停/老应用对齐） |
 | `web/src/workbench/CloudConsole.tsx` | 数据控制台、业务数据快照恢复与访问/RBAC 设置 |
 
-测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`、`AppMenuAndDataPermissionTest`、`Phase1SafeUpgradeTest`、`GroupAHardeningTest`、`GroupBRbacAndHandoverTest`、`FinalClosureReleaseAndDataTest`。
+测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`、`AppMenuAndDataPermissionTest`、`Phase1SafeUpgradeTest`、`GroupAHardeningTest`、`GroupBRbacAndHandoverTest`、`FinalClosureReleaseAndDataTest`、`Item3LiveStateConsistencyTest`。

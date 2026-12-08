@@ -59,7 +59,13 @@ cd runner && npm ci                        # runner 依赖
   - 权限与交接：预览路由 `/p/{buildId}/` 强制签名授权（`PreviewGrantService`）；声明式菜单权限与行级 RBAC（`assigneeField` / `readRoles` / `writeRoles` / `readAllRoles` / `readAllMenus`）；`?__as=member:<login>` 映射真实 `app_user.id`；6 大类应用交接预检、转移报告与工作台「交接体检」弹窗（含原子回滚写探针与 `verificationScope` 标注）。
   - 应用内 AI 助手：`cloud/metrics.json` 统一口径；单气泡唯一核验主数字（`reset_delta` + `canonicalContent` 原位纠偏并净化下轮历史）；明确展示表总行数/命中行数/实际返回数/分组数与 `partial` 告警；全局加权 `avg`/`min`/`max`；逐来源真实凭据身份溯源；`verified_metric` 丢帧恢复；图表 PNG / 表格 CSV 统一导出保护与公式注入转义。
   - 创造与修改自主性：独立开工授权守卫（拦截纯咨询、引号提及、疑问句、`开始做之前…` 与模型误吐 `[[build]]`）；`conversation.build_wait_state`（V78）跨轮持久化；计划阶段结合上文判断 `没问题`；运行/暂停/待确认态短句只读问答；两阶段真实纠偏状态（`已收到` → 执行端 `steer_applied` 后 `已用于本轮`）；`CompletionCard` 真实 diff、验证明细与 `版本回退` 入口；管理侧单应用累计 Token 统计。
-- **最新构建与测试**：Web **97/97** + `web/dist`（含 `dist/cloud/assistant.js`）、Runner **196/196**、Server **494 项回归绿灯**（其中 6 组新增套件 **33/33** 通过，详阅 `docs/test-report.md`）；Jar：`server/zhiye-server/target/zhiye-server.jar`（`61M`）。
+- **2026-12-08 桌面试用验收 5 项收口加固（第 1～5 项）**：
+  - 服务端整轮开工授权：`AskService` 整轮一票否决（条件未来、缺材料、犹豫、选项追问、字段确认 `没问题`）；`POST /conversations/{id}/build` 与 `POST /apps/{id}/generate` 按 `triggerSource`（`auto` vs `manual_button`）区分服务端校验并防重（并发连点严格建 1 个应用），未授权一律返回 `409 BUILD_NOT_AUTHORIZED` / `GENERATE_NOT_AUTHORIZED`。
+  - 助手取数身份 fail-closed：`AppAssistantController` 与 `DataSourceService` 改用白名单 `WORKSPACE_OWNER_ORIGINS`，`site_assistant` / `preview_assistant_anon` / `preview_assistant_member` 严禁回落工作空间所有者，匿名访问个人数据源返回 `401 LOGIN_REQUIRED`，来源卡如实展示取数身份。
+  - 统一线上态锁顺序与物理列校验：`AppPublishLockService` 统一协调发布、审批、回滚、管理员强制下线、删除、云服务开关与老应用首次访问对齐；全栈切流后元数据提交失败自动补偿回退；字段类型不兼容时 `applyMode="current"` 与 `"submitted"` 均返回 `409 SCHEMA_TYPE_INCOMPATIBLE`。
+  - 核验指标驱动助手回答：单数查询首屏直出数值+时间范围+来源并折叠明细（`昨天日报完成率是多少` 走 `DIRECT_LOOKUP`）；纠偏覆盖中文数字、零值否定、同段双数；均值分母仅计非空数字；截断与无 `total`（飞书 `has_more=true`）透传至二次聚合与导出；模型空正文时有核验值直出结果、无核验值保留已完成内容并可重试。
+  - 桌面状态栏与三态 `steer`：`等你确认` 不再出现误导性 `创建应用未完成 · 点击重试`；输入框旁展示真实系统状态胶囊；`runner/src/agent.mjs` 仅在 Pi `message_start` 真实消费时回报 `steer_applied`（`本轮已采用`），未消费仅在真实写入 `task_message_queue` 并带 `queuedId` 后才标 `已加入下一轮`；合成设备台账桌面端完整走通「讨论 → 开工 → 预览 → 仅删 1 个筛选项并保留权限 → 刷新验收」。
+- **最新构建与测试**：Web **101/101** + `web/dist`（含 `dist/cloud/assistant.js` `183K`）、Runner **196/196**、Server 16 类门禁与回归套件 **79/79**（前序全仓 494 项已绿，详阅 `docs/test-report.md`）；Jar：`server/zhiye-server/target/zhiye-server.jar`（`61M`）。
 - **上线前企业环境必验项**：替换默认开发密钥 `ZHIYE_CLOUD_SECRET`；在真实企业 SSO IdP、真实飞书 OAuth/机器人、真实外部 AGW 数据源与多副本 K8s 环境中验收管理员 `/admin` 交接/并发审批抽屉、私有连接器换绑与真实定时任务触发。
 
 ## 历史状态（2026-11-24 深夜）

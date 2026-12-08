@@ -40,6 +40,8 @@ public class TaskWorker {
     private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.service.common.RuntimeMetricsService metrics;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskQueueService taskQueue;
     private final Set<String> running = ConcurrentHashMap.newKeySet();
     private final Semaphore permits;
     private volatile boolean stopped;
@@ -165,13 +167,37 @@ public class TaskWorker {
             }
             if (!ok) {
                 log.info("任务 {} 的 steer 信号已过时，未能在当前轮注入", sig.taskId());
+                String queuedId = null;
+                if (taskQueue != null && !text.isBlank()) {
+                    TaskRow taskRow = tasks.findById(sig.taskId()).orElse(null);
+                    if (taskRow != null && taskRow.active() && !"CANCELLING".equals(taskRow.status())) {
+                        try {
+                            Map<String, Object> row = taskQueue.enqueue(taskRow.workspaceId(), taskRow.id(), text, false, null);
+                            if (row != null && row.get("id") != null && !String.valueOf(row.get("id")).isBlank()) {
+                                queuedId = String.valueOf(row.get("id"));
+                            }
+                        } catch (Exception ex) {
+                            log.info("任务 {} 的过期 steer 写入下一轮队列失败：{}", sig.taskId(), ex.getMessage());
+                        }
+                    }
+                }
                 Map<String, Object> ev = new java.util.LinkedHashMap<>();
                 if (!steerId.isBlank()) ev.put("steerId", steerId);
                 ev.put("text", text);
-                ev.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
-                ev.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
-                ev.put("expired", true);
-                ev.put("note", "任务已离开编写阶段，该补充要求未能在当前轮生效，已安排到下一轮。");
+                if (queuedId != null) {
+                    ev.put("queuedId", queuedId);
+                    ev.put("queued", true);
+                    ev.put("deliveryStatus", TaskSignals.STEER_QUEUED_NEXT_ROUND);
+                    ev.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_QUEUED_NEXT_ROUND));
+                    ev.put("expired", true);
+                    ev.put("note", "任务已离开编写阶段，该补充要求未能在当前轮生效，已加入下一轮队列。");
+                } else {
+                    ev.put("queued", false);
+                    ev.put("deliveryStatus", TaskSignals.STEER_NOT_APPLIED);
+                    ev.put("deliveryLabel", TaskSignals.steerDeliveryLabel(TaskSignals.STEER_NOT_APPLIED));
+                    ev.put("expired", true);
+                    ev.put("note", "任务已离开编写阶段且未能加入下一轮队列，该补充要求本轮未采用。");
+                }
                 events.emit(sig.taskId(), "steer_deferred", ev);
             }
             return;

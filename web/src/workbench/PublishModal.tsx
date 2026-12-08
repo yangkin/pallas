@@ -10,12 +10,45 @@ import {
   type AppDetail,
   type LegacyReconcileAudit,
   type PublishAccessMember,
+  type PublishConfigDrift,
   type PublishRegistrationForm,
   type PublishRequestItem,
   type ReleaseDiff,
+  type ReleaseManifest,
   type ReleaseVerifySummary,
   type Task,
 } from '../api/types';
+
+interface SchemaTypeIncompatibility {
+  table: string;
+  column: string;
+  physicalType: string;
+  declaredType: string;
+  reason?: string;
+}
+
+type DriftWithSchemaCheck = PublishConfigDrift & {
+  currentSchemaIncompatible?: boolean;
+  currentSchemaIncompatibilities?: SchemaTypeIncompatibility[];
+};
+
+type ManifestWithSchemaCheck = ReleaseManifest & {
+  currentSchemaIncompatible?: boolean;
+  currentSchemaIncompatibilities?: SchemaTypeIncompatibility[];
+  canApplyCurrent?: boolean;
+};
+
+function readSchemaIncompatibilities(
+  obj?: PublishConfigDrift | ReleaseManifest | null,
+): { incompatible: boolean; items: SchemaTypeIncompatibility[] } {
+  const ext = obj as (DriftWithSchemaCheck & ManifestWithSchemaCheck) | null | undefined;
+  if (!ext) return { incompatible: false, items: [] };
+  const items = ext.currentSchemaIncompatibilities ?? [];
+  const incompatible = Boolean(ext.currentSchemaIncompatible)
+    || ext.canApplyCurrent === false
+    || items.length > 0;
+  return { incompatible, items };
+}
 import { Icon } from '../lib/icons';
 import { copyText, fmtTime } from '../lib/format';
 import { toast } from '../lib/store';
@@ -586,7 +619,12 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
       }
     } catch (err) {
       invalidate(app.id);
-      if (err instanceof ApiError && (err.code === 'PUBLISH_IN_PROGRESS' || err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE')) {
+      if (
+        err instanceof ApiError
+        && (err.code === 'PUBLISH_IN_PROGRESS'
+          || err.code === 'SUBMITTED_CLOUD_CONFIG_UNAVAILABLE'
+          || err.code === 'SCHEMA_TYPE_INCOMPATIBLE')
+      ) {
         setError(err.message);
         void reviewQ.refetch();
       } else {
@@ -782,61 +820,115 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           verify={activePending.verifySummary ?? activePending.submittedSnapshot?.verifySummary}
           legacyAudit={activePending.submittedSnapshot?.legacyReconcileAudit}
         />
-        {activePending.configDrift?.submittedCloudUnavailable ? (
-          <div
-            role="alert"
-            style={{
-              border: '1.5px solid #ef4444',
-              background: '#fef2f2',
-              borderRadius: 10,
-              padding: 10,
-              fontSize: 12,
-              color: '#991b1b',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-            }}
-          >
-            <b>⚠ 提审时的云数据库配置已不可用（SUBMITTED_CLOUD_CONFIG_UNAVAILABLE）</b>
-            <p style={{ margin: 0, lineHeight: 1.5 }}>
-              {activePending.configDrift.cloudDriftReason ||
-                '提审后云数据库被关闭或物理表结构发生变更，管理员无法按原提审快照直接发布。'}
-            </p>
-            {(activePending.configDrift.missingTables?.length ?? 0) > 0 ? (
-              <div style={{ fontSize: 11.5 }}>
-                缺失数据表：<code>{activePending.configDrift.missingTables!.join('、')}</code>
-              </div>
-            ) : null}
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
-              <span style={{ fontSize: 11.5 }}>请重新启用云数据库/恢复表结构，或撤回申请修改后重提。</span>
-              <button
-                type="button"
-                className="subtle-button"
-                style={{ fontSize: 11, padding: '2px 8px', marginLeft: 'auto' }}
-                onClick={() => void reviewQ.refetch()}
+        {(() => {
+          const pendingSchemaCheck = readSchemaIncompatibilities(activePending.configDrift);
+          if (pendingSchemaCheck.incompatible) {
+            return (
+              <div
+                role="alert"
+                aria-label="物理表字段类型不兼容警告"
+                style={{
+                  border: '1.5px solid #ef4444',
+                  background: '#fef2f2',
+                  borderRadius: 10,
+                  padding: 10,
+                  fontSize: 12,
+                  color: '#991b1b',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
               >
-                <Icon name="refresh" /> 刷新差异
-              </button>
-            </div>
-          </div>
-        ) : activePending.configDrift?.hasDrift ? (
-          <div
-            role="alert"
-            style={{
-              border: '1px solid #f59e0b',
-              background: '#fffbeb',
-              borderRadius: 10,
-              padding: 10,
-              fontSize: 12,
-              color: '#92400e',
-            }}
-          >
-            <b>提示：提审后草稿访问/权限配置发生了变化</b>
-            <p style={{ margin: '4px 0 0' }}>
-              审批人审核时将看到提审快照与当前最新草稿的差异，并需要明确选择以哪一份配置生效。
-            </p>
-          </div>
-        ) : null}
+                <b>⚠ 云表字段类型与物理表不兼容（SCHEMA_TYPE_INCOMPATIBLE）</b>
+                <p style={{ margin: 0, lineHeight: 1.5 }}>
+                  目标版本 V{activePending.versionNumber} 的 <code>cloud/schema.sql</code> 存在与现有物理数据表列类型不一致的字段，审批时「按最新配置发布」与「按提审快照发布」均会被拦截：
+                </p>
+                {pendingSchemaCheck.items.length > 0 ? (
+                  <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {pendingSchemaCheck.items.map((inc, idx) => (
+                      <li key={idx}>
+                        <code>{inc.table}.{inc.column}</code>：物理类型 <b>{inc.physicalType}</b> ≠ 声明类型{' '}
+                        <b>{inc.declaredType}</b>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
+                  <span style={{ fontSize: 11.5 }}>请撤回申请并修正 cloud/schema.sql 字段类型，或完成物理表列类型迁移后刷新。</span>
+                  <button
+                    type="button"
+                    className="subtle-button"
+                    style={{ fontSize: 11, padding: '2px 8px', marginLeft: 'auto' }}
+                    onClick={() => void reviewQ.refetch()}
+                  >
+                    <Icon name="refresh" /> 刷新差异
+                  </button>
+                </div>
+              </div>
+            );
+          }
+          if (activePending.configDrift?.submittedCloudUnavailable) {
+            return (
+              <div
+                role="alert"
+                style={{
+                  border: '1.5px solid #ef4444',
+                  background: '#fef2f2',
+                  borderRadius: 10,
+                  padding: 10,
+                  fontSize: 12,
+                  color: '#991b1b',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <b>⚠ 提审时的云数据库配置已不可用（SUBMITTED_CLOUD_CONFIG_UNAVAILABLE）</b>
+                <p style={{ margin: 0, lineHeight: 1.5 }}>
+                  {activePending.configDrift.cloudDriftReason ||
+                    '提审后云数据库被关闭或物理表结构发生变更，管理员无法按原提审快照直接发布。'}
+                </p>
+                {(activePending.configDrift.missingTables?.length ?? 0) > 0 ? (
+                  <div style={{ fontSize: 11.5 }}>
+                    缺失数据表：<code>{activePending.configDrift.missingTables!.join('、')}</code>
+                  </div>
+                ) : null}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
+                  <span style={{ fontSize: 11.5 }}>请重新启用云数据库/恢复表结构，或撤回申请修改后重提。</span>
+                  <button
+                    type="button"
+                    className="subtle-button"
+                    style={{ fontSize: 11, padding: '2px 8px', marginLeft: 'auto' }}
+                    onClick={() => void reviewQ.refetch()}
+                  >
+                    <Icon name="refresh" /> 刷新差异
+                  </button>
+                </div>
+              </div>
+            );
+          }
+          if (activePending.configDrift?.hasDrift) {
+            return (
+              <div
+                role="alert"
+                style={{
+                  border: '1px solid #f59e0b',
+                  background: '#fffbeb',
+                  borderRadius: 10,
+                  padding: 10,
+                  fontSize: 12,
+                  color: '#92400e',
+                }}
+              >
+                <b>提示：提审后草稿访问/权限配置发生了变化</b>
+                <p style={{ margin: '4px 0 0' }}>
+                  审批人审核时将看到提审快照与当前最新草稿的差异，并需要明确选择以哪一份配置生效。
+                </p>
+              </div>
+            );
+          }
+          return null;
+        })()}
         <VibeRegistrationReadonlyTable item={activePending} />
       </Modal>
     );
@@ -845,6 +937,7 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
   // 3. 登记表填写与提交视图
   const online = !!app.publishedVersionId && app.publishedVersionId === v?.id && !needsSave;
   const rejectedNotice = latestRequest?.status === 'rejected' ? latestRequest : null;
+  const previewSchemaCheck = readSchemaIncompatibilities(reviewQ.data?.releasePreview);
 
   return (
     <Modal
@@ -864,7 +957,15 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           )}
           <button
             className="primary-button"
-            disabled={step === 'working' || !v || blocked.tables.length > 0 || blocked.sources.length > 0 || !accessReady || accessErr}
+            disabled={
+              step === 'working'
+              || !v
+              || blocked.tables.length > 0
+              || blocked.sources.length > 0
+              || !accessReady
+              || accessErr
+              || (!reviewRequired && previewSchemaCheck.incompatible)
+            }
             onClick={() => void handleSubmit()}
           >
             {step === 'working'
@@ -918,6 +1019,42 @@ export function PublishModal({ app, hasLocalDraft, commitDraft, onTaskStarted, o
           verify={reviewQ.data.releasePreview.verifySummary}
           legacyAudit={reviewQ.data.releasePreview.legacyReconcileAudit}
         />
+      ) : null}
+
+      {previewSchemaCheck.incompatible ? (
+        <div
+          role="alert"
+          aria-label="物理表字段类型不兼容警告"
+          style={{
+            border: '1.5px solid #ef4444',
+            background: '#fef2f2',
+            borderRadius: 10,
+            padding: 10,
+            fontSize: 12,
+            color: '#991b1b',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <b>⚠ 当前版本云表字段类型与物理表不兼容（SCHEMA_TYPE_INCOMPATIBLE）</b>
+          <p style={{ margin: 0, lineHeight: 1.5 }}>
+            检测到以下字段在 <code>cloud/schema.sql</code> 中的声明类型与物理 PostgreSQL 表列类型不一致，正式发布与管理员审批「按最新配置发布」均会被拦截：
+          </p>
+          {previewSchemaCheck.items.length > 0 ? (
+            <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {previewSchemaCheck.items.map((inc, idx) => (
+                <li key={idx}>
+                  <code>{inc.table}.{inc.column}</code>：物理类型 <b>{inc.physicalType}</b> ≠ 声明类型{' '}
+                  <b>{inc.declaredType}</b>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <span style={{ fontSize: 11.5 }}>
+            请先在代码编辑中修正 <code>cloud/schema.sql</code> 字段类型，或对物理表完成兼容迁移后再发布。
+          </span>
+        </div>
       ) : null}
 
       <div className="publish-access">

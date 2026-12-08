@@ -23,6 +23,7 @@ export interface AssistantRuntimeCfg {
 
 export type SourceAuthIdentity =
   | 'visitor'
+  | 'workspace_owner'
   | 'connector'
   | 'app_credential'
   | 'repo_snapshot'
@@ -57,6 +58,7 @@ export interface DoneMeta {
   retryable?: boolean;
   canonicalContent?: string;
   verifiedCorrected?: boolean;
+  verifiedDriven?: boolean;
   verifiedValue?: number | null;
   verifiedMetrics?: Record<string, unknown>[];
   expectedVerifiedMetric?: boolean;
@@ -174,6 +176,7 @@ export async function streamAssistantChat(
         retryable: typeof data.retryable === 'boolean' ? data.retryable : undefined,
         canonicalContent: typeof data.canonicalContent === 'string' ? data.canonicalContent : undefined,
         verifiedCorrected: typeof data.verifiedCorrected === 'boolean' ? data.verifiedCorrected : undefined,
+        verifiedDriven: typeof data.verifiedDriven === 'boolean' ? data.verifiedDriven : undefined,
         verifiedValue:
           typeof data.verifiedValue === 'number' || data.verifiedValue === null ? data.verifiedValue : undefined,
         verifiedMetrics,

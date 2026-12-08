@@ -2,8 +2,17 @@ import { markdownToDocx } from '../lib/docx';
 import { marked, type Token, type Tokens } from 'marked';
 import { renderChartSvg, resolveKeys } from './charts';
 import { buildTableCsv, formatCsvCell, type AssistantPart, type ChartSpec, type KpiItem, type ReportSpec, type TableColumn } from './protocol';
+import { appendCsvCoverageHeader, composeMessageReportSpec, type VerifiedMetric } from './state';
 
 export { buildTableCsv, formatCsvCell };
+
+export function buildTableCsvWithCoverage(
+  columns: TableColumn[],
+  rows: Record<string, unknown>[],
+  coverageNote?: string,
+): string {
+  return appendCsvCoverageHeader(buildTableCsv(columns, rows), coverageNote);
+}
 
 function triggerDownload(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
@@ -49,39 +58,13 @@ export function reportToMarkdown(report: ReportSpec): string {
   return lines.join('\n') + '\n';
 }
 
-/** 把任意包含正文/指标/图表/表格的助手回复整理成 ReportSpec，方便直接导出 Word 或 PDF。 */
-export function messageToReportSpec(parts: AssistantPart[], fallbackTitle: string): ReportSpec {
-  const kpis: KpiItem[] = [];
-  const charts: ChartSpec[] = [];
-  const mdChunks: string[] = [];
-  for (const p of parts) {
-    if (p.kind === 'markdown' && p.text.trim()) {
-      mdChunks.push(p.text.trim());
-    } else if (p.kind === 'kpi') {
-      kpis.push(...p.items);
-    } else if (p.kind === 'chart') {
-      charts.push(p.spec);
-    } else if (p.kind === 'callout') {
-      const heading = p.spec.title ? `**${p.spec.title}**：` : '';
-      mdChunks.push(`> ${heading}${p.spec.body}`);
-    } else if (p.kind === 'table') {
-      const head = p.spec.columns.map((c) => c.label).join(' | ');
-      const sep = p.spec.columns.map(() => '---').join(' | ');
-      const body = p.spec.rows
-        .map((r) => p.spec.columns.map((c) => String(r[c.key] ?? '').replace(/\|/g, '\\|')).join(' | '))
-        .join('\n');
-      mdChunks.push(`${p.spec.title ? `### ${p.spec.title}\n\n` : ''}| ${head} |\n| ${sep} |\n${body ? body.split('\n').map((l) => `| ${l} |`).join('\n') : ''}`);
-    }
-  }
-  const now = new Date();
-  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return {
-    title: fallbackTitle || 'Pallas AI 分析摘要',
-    subtitle: `由 Pallas 应用 AI 助手生成 · ${dateStr}`,
-    kpis,
-    charts,
-    markdown: mdChunks.join('\n\n'),
-  };
+/** 把任意包含正文/指标/图表/表格及系统核验指标的助手回复整理成 ReportSpec，方便直接导出 Word 或 PDF。 */
+export function messageToReportSpec(
+  parts: AssistantPart[],
+  fallbackTitle: string,
+  verifiedMetrics?: VerifiedMetric[],
+): ReportSpec {
+  return composeMessageReportSpec(parts, fallbackTitle, verifiedMetrics);
 }
 
 export function exportReportDocx(report: ReportSpec): void {
@@ -681,8 +664,14 @@ export async function exportReportPdf(report: ReportSpec): Promise<void> {
   triggerDownload(`${report.title || '分析报告'}.pdf`, blob);
 }
 
-/** 导出 UTF-8 带 BOM 的 CSV（含 Excel 公式注入中和：= / + / - / @ 前置 '，纯数字除外），双击即可在 Excel 正确打开中文。 */
-export function exportTableCsv(title: string, columns: TableColumn[], rows: Record<string, unknown>[]): void {
-  const csv = buildTableCsv(columns, rows);
+/** 导出 UTF-8 带 BOM 的 CSV（含 Excel 公式注入中和：= / + / - / @ 前置 '，纯数字除外），并在部分数据时附带覆盖范围说明。 */
+export function exportTableCsv(
+  title: string,
+  columns: TableColumn[],
+  rows: Record<string, unknown>[],
+  coverageNote?: string,
+): void {
+  const baseCsv = buildTableCsv(columns, rows);
+  const csv = coverageNote?.trim() ? appendCsvCoverageHeader(baseCsv, coverageNote) : baseCsv;
   triggerDownload(`${title || '数据明细'}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
 }

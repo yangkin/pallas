@@ -177,9 +177,9 @@ class DataSourceTest extends IntegrationTest {
         assertThat(system).contains("本会话已连接的数据源").contains("产线日产量").contains("mes_conversation")
                 .contains("source_query").contains("window.zhiye.source.query");
 
-        // build 不再依赖浏览器重复传 sourceIds：会话保存的连接自动绑定到应用
+        // build 不再依赖浏览器重复传 sourceIds：会话保存的连接自动绑定到应用（模拟用户点击「开始生成」按钮）
         JsonNode app = c.ok(c.post("/api/conversations/" + conversationId + "/build",
-                Map.of("type", "开发网站", "mode", "快速", "model", "auto")));
+                Map.of("type", "开发网站", "mode", "快速", "model", "auto", "triggerSource", "manual_button")));
         String appId = app.path("id").asText();
         assertThat(c.ok(c.get("/api/apps/" + appId + "/sources")).size()).isEqualTo(1);
         String taskId = app.path("activeTask").path("id").asText("");

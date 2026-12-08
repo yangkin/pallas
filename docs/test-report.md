@@ -1,6 +1,19 @@
 # 最近一次测试结果
 
-日期：2026-12-08（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V79`；并含真实 `deepseek-flash` 接口与桌面 Web 实测）。
+日期：2026-12-08（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V79`；并含真实 `deepseek-flash` 接口与合成设备表桌面端全流程实测）。
+
+## 2026-12-08 桌面试用验收 5 项加固结果（第 1～5 项）
+
+| 项目 | 命令 / 范围 | 结果 |
+| --- | --- | --- |
+| 前端单测 | `cd web && npm test`（含 `groupDAutonomy`、`assistantAccuracy`、`appAssistant`、`deferBuildGuard`、`appStatus` 等） | **101 / 101 通过**（0 失败；含随后补 `countMaterialTurns` 多轮补料断言重跑全绿） |
+| 前端类型检查与构建 | `cd web && npm run build`（`tsc -b && vite build && vite build -c vite.assistant.config.ts`） | **通过**（0 报错；产出 `web/dist/index.html` 与 `web/dist/cloud/assistant.js` `183K`） |
+| Runner 单测 | `cd runner && npm test`（含 `agent.mjs` `message_start` 真实消费回执） | **196 / 196 通过**（0 失败，38.7s） |
+| 服务端 16 类门禁与回归套件 | `Item2AssistantIdentityTest` (1) + `Item3LiveStateConsistencyTest` (4) + `GroupDAutonomyTest` (9) + `GroupCAssistantAccuracyTest` (11) + `GroupBRbacAndHandoverTest` (2) + `AppMenuAndDataPermissionTest` (1) + `FinalClosureReleaseAndDataTest` (7) + `GroupAHardeningTest` (3) + `Phase1SafeUpgradeTest` (6) + `DataSourceTest` (5) + `AppAssistantReliabilityTest` (13) + `AskDeferralUnitTest` (3) + `ConversationBuildDirectiveTest` (4) + `ConfirmCardTest` (4) + `TaskSignalRelayTest` (2) + `DeployEngineV2Test` (4) | **79 / 79 通过**（0 失败，重新打包 `zhiye-server.jar` `61M`） |
+| 真实 DeepSeek 接口记录（第 1、4 项） | `127.0.0.1:8080`（`deepseek-flash`） | - **第 1 项**：`等负责人审核通过后，我们可以开始做`、`我觉得可以开始做，但还缺两份材料`、`我还没想好`、`两个选项分别是什么意思` 全部返回 `buildAuthorized=false`、`hasBuild=false`、`POST /build(auto) → 409 BUILD_NOT_AUTHORIZED`，建应用 **0** 次<br>- **第 4 项**：`昨天日报完成率是多少` 走 `DIRECT_LOOKUP`（无 `:::report`），直接答出 `25%`，返回 `done.expectedVM=true`、`done.vmCount=1` 与逐来源 `visitor`/`repo_snapshot` 身份 |
+| 合成设备表桌面全流程验收（第 5 项） | Chromium 1440×900 实测 `http://127.0.0.1:8080` + `http://127.0.0.1:8083`（`app_6easn309t0t4lqli`） | **讨论 → 开工 → 预览 V1 → 只移除车间筛选项并保留权限 V2 → 刷新验收**：Turn 1/2 建应用 `0` 次且无「创建应用未完成」卡；Turn 3 `材料齐了，按这个方案开始做...` 恰好触发 `1` 次 `POST /build`（`200`）进入工作台生成 `V1`（`3` 文件、`5/5` 通过、3 条设备数据、`状态`/`车间`/`关键字` 3 筛选、`管理员`/`普通操作员` 权限切换生效）；发送 `只移除车间筛选项...` 生成 `V2`（仅改 `app.js`/`index.html` `+3/-22` 行，`5/5` 通过）；`page.reload()` 刷新后仍为 `V2`，`#filterWorkshop=0`，`#filterStatus`/`#filterKeyword` 与角色权限切换全部保留，0 个 HTTP 5xx |
+
+---
 
 ## 2026-12-08 最终收口轮验证结果（V75–V79，项 一～九）
 
