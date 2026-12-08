@@ -99,7 +99,7 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 | `ZHIYE_AUTH_MODE` | `anonymous` | `sso` 开启统一登录 |
 | `ZHIYE_AUTH_LOGIN_ALLOWLIST_ENABLED` | `true`（base 配置） | 人员管理：sso 下开启登录白名单，仅「管理 → 人员管理」中启用的人员与管理员可登录，其他账号登录返回 403 `PLATFORM_ACCESS_DENIED`；本地开发/测试默认关闭 |
 | `ZHIYE_SSO_GATEWAY_URL`、`ZHIYE_SSO_CLIENT_ID`、`ZHIYE_SSO_REDIRECT_URL`、`ZHIYE_SSO_SECURE_COOKIE` | 测试网关 / `SSO-METIS` / — / `true` | 统一认证；回调地址要在网关登记，形如 `https://pallas.csot.tcl.com/access_token` |
-| `ZHIYE_FIVESTAR_ENABLED`、`ZHIYE_FIVESTAR_ORG`、`ZHIYE_OPENCLAW_BASE_URL`、`ZHIYE_LLM_GATEWAY_URL` | `false` / 31 / — / — | 五星AI岛模型、额度、llm-gateway 路由（需要 sso） |
+| `ZHIYE_FIVESTAR_ENABLED`、`ZHIYE_FIVESTAR_ORG`、`ZHIYE_OPENCLAW_BASE_URL`、`ZHIYE_QUOTA_BILLING_BASE_URL`、`ZHIYE_LLM_GATEWAY_URL` | `false` / 31 / — / — / — | 五星AI岛模型、额度、llm-gateway 路由（需要 sso）；模型列表和模型路由使用 quota-billing-service，其余 openclaw 接口不变 |
 | `ZHIYE_FIVESTAR_PROJECT_ID` | `zhiye` | 发往 llm-gateway 的来源项目标识 |
 | `ZHIYE_OPENCLAW_INTERNAL_TOKEN`* | — | 调 openclaw 内部接口的服务令牌（api 和 site 都要） |
 | `ZHIYE_FIVESTAR_PUBLIC_KEY`* | — | 公共免费虚拟 Key：`billingType=FREE` 的模型用它调网关，不占个人额度（api 和 site 都要） |

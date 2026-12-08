@@ -237,6 +237,15 @@ class HttpRunnerSessionTest {
 
         JsonNode r = s.call("init", Json.obj().put("agentDir", "/host/ag"), Duration.ofSeconds(5));
         assertThat(r.path("sessionFile").asText()).isEqualTo("/host/ag/sessions/a.jsonl");
+        assertThat(mapper.toSandbox("技能根目录：/host/ag/skills/x-chart，请读取 SKILL.md"))
+                .isEqualTo("技能根目录：/agent/skills/x-chart，请读取 SKILL.md");
+        assertThat(mapper.toSandbox("技能根目录：/host/ag/skills/x-chart/SKILL.md"))
+                .isEqualTo("技能根目录：/agent/skills/x-chart/SKILL.md");
+        assertThat(mapper.toSandbox("工作区：/host/ws/src，技能：/host/ag/skills/x-chart"))
+                .isEqualTo("工作区：/workspace/src，技能：/agent/skills/x-chart");
+        assertThat(mapper.toSandbox("/host/ag2/skills/x-chart")).isEqualTo("/host/ag2/skills/x-chart");
+        assertThat(mapper.toWorker("读取 /agent/skills/x-chart/assets/core"))
+                .isEqualTo("读取 /host/ag/skills/x-chart/assets/core");
         s.close();
     }
 

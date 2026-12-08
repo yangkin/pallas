@@ -5,6 +5,7 @@
 !web/index.html
 !web/tsconfig.json
 !web/vite.config.ts
+!web/vite.assistant.config.ts
 !web/src/**
 !web/public/**
 !web/dist/**
@@ -22,5 +23,7 @@
 !server/*/pom.xml
 !server/*/src/main/**
 !server/zhiye-server/target/zhiye-server.jar
+!deploy/docker/csot-root-ca.crt
+!deploy/docker/tenant-restriction-ca.crt
 **/node_modules
 **/.DS_Store

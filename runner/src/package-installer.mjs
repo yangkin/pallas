@@ -31,6 +31,12 @@ export function allowedSet(ecosystem, env = process.env) {
   return base
 }
 
+/** 公司 K8s / OpenSandbox 的普通编码任务没有外网；只允许导入任务的 ALLOW_NET=1 实际联网安装。 */
+function offlineSandbox(env) {
+  return env.ALLOW_NET !== '1'
+    && (env.HOME === '/agent' || String(env.ZHIYE_TEMPLATE_NODE_MODULES || '').startsWith('/opt/zhiye/'))
+}
+
 export function validatePackageRequest(pkgSpec, ecosystem = 'npm', env = process.env) {
   const raw = String(pkgSpec || '').trim()
   if (!raw || raw.length > 100) return { ok: false, reason: '依赖名称为空或过长' }
@@ -78,8 +84,8 @@ export async function installPackage(cwd, { packageName, ecosystem = 'npm', dev 
     if (existsSync(path.join(nmPath, v.name, 'package.json'))) {
       return { ok: true, text: `✓ 依赖 ${v.name} 已预装在 node_modules 中，可直接导入使用（无需重复安装）。` }
     }
-    if (env.ZHIYE_ALLOW_NET === '0') {
-      return { ok: false, offline: true, text: `无法安装 ${v.spec}：${offlineHint}` }
+    if (offlineSandbox(env) || env.ZHIYE_ALLOW_NET === '0') {
+      return { ok: false, offline: true, text: `当前沙箱未开放外网，无法安装 ${v.spec}：${offlineHint} 不要重复调用 install_package。` }
     }
     let savedSymlinkTarget = null
     try {
@@ -119,8 +125,8 @@ export async function installPackage(cwd, { packageName, ecosystem = 'npm', dev 
     return { ok: true, text: `✓ 已安全安装 npm 依赖 ${v.spec}（已禁用 install scripts）` }
   }
 
-  if (env.ZHIYE_ALLOW_NET === '0') {
-    return { ok: false, offline: true, text: `无法安装 Python 依赖 ${v.name}：${offlineHint}` }
+  if (offlineSandbox(env) || env.ZHIYE_ALLOW_NET === '0') {
+    return { ok: false, offline: true, text: `当前沙箱未开放外网，无法安装 Python 依赖 ${v.name}：${offlineHint} 不要重复调用 install_package。` }
   }
   const args = ['-m', 'pip', 'install', '--no-cache-dir', '--retries', '1', '--timeout', '8']
   if (env.ZHIYE_PIP_INDEX_URL) args.push('-i', env.ZHIYE_PIP_INDEX_URL)

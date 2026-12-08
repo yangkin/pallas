@@ -13,7 +13,7 @@ import java.util.Map;
  * <p>
  * runner 协议里有几个字段是绝对路径（init.agentDir、init.sessionFile、import.archivePath、回复里的 sessionFile），
  * 工作进程看到的是 {runtime}/workspaces/{id}、{runtime}/agents/{id}，沙箱里是 /workspace、/agent。
- * 只改写<b>整个字符串值</b>以某个前缀开头的情况（不改写 prompt 文本中间出现的路径）。
+ * 字符串值里可能包含提示词、命令说明等文本，路径会夹在自然语言中间，因此同时改写整串路径和文本内嵌路径。
  */
 public final class PathMapper {
     private final String workerWorkspace;
@@ -34,19 +34,35 @@ public final class PathMapper {
     public String toPod(String s) { return toSandbox(s); }
 
     public String toSandbox(String s) {
-        String r = swap(s, workerAgent, sandboxAgent);
-        return r != null ? r : (r = swap(s, workerWorkspace, sandboxWorkspace)) != null ? r : s;
+        return replacePath(replacePath(s, workerAgent, sandboxAgent), workerWorkspace, sandboxWorkspace);
     }
 
     public String toWorker(String s) {
-        String r = swap(s, sandboxAgent, workerAgent);
-        return r != null ? r : (r = swap(s, sandboxWorkspace, workerWorkspace)) != null ? r : s;
+        return replacePath(replacePath(s, sandboxAgent, workerAgent), sandboxWorkspace, workerWorkspace);
     }
 
-    private static String swap(String s, String from, String to) {
-        if (s.equals(from)) return to;
-        if (s.startsWith(from + "/")) return to + s.substring(from.length());
-        return null;
+    /** 替换整段路径及文本内嵌路径；仅在后一个字符是路径/文本边界时替换，避免把相似前缀误改。 */
+    private static String replacePath(String s, String from, String to) {
+        if (s == null || from == null || to == null || !s.contains(from)) return s;
+        StringBuilder out = new StringBuilder(s.length());
+        int cursor = 0;
+        while (true) {
+            int at = s.indexOf(from, cursor);
+            if (at < 0) break;
+            int end = at + from.length();
+            char next = end < s.length() ? s.charAt(end) : '\0';
+            boolean boundary = end == s.length() || next == '/' || next == '\\'
+                    || Character.isWhitespace(next) || "，。；：、（）()[]{}<>\"'`*".indexOf(next) >= 0;
+            if (!boundary) {
+                out.append(s, cursor, end);
+                cursor = end;
+                continue;
+            }
+            out.append(s, cursor, at).append(to);
+            cursor = end;
+        }
+        if (cursor == 0) return s;
+        return out.append(s, cursor, s.length()).toString();
     }
 
     /** 原地改写 JSON 里所有字符串值：整串前缀匹配直接替换；长文本字段（如 prompt.text）中嵌入的宿主机 agent/skills 路径同步改写为沙箱路径。 */

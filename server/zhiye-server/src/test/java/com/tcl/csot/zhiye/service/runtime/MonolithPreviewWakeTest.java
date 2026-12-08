@@ -183,14 +183,26 @@ class MonolithPreviewWakeTest extends IntegrationTest {
         k8sClient.apps().deployments().inNamespace("zhiye-apps")
                 .withName(K8sServiceResourceFactory.resourceName(fx.slug() + "-prev")).editStatus(x ->
                         new DeploymentBuilder(x).editOrNewStatus().withReadyReplicas(0).withAvailableReplicas(0).endStatus().build());
-        jdbc.sql("update app_service set preview_status = 'failed', last_error = '历史报错' where app_id = ?").param(fx.appId()).update();
+        jdbc.sql("update app_service set status = 'failed', preview_status = 'failed', last_error = '历史报错' where app_id = ?").param(fx.appId()).update();
 
         Thread ctrl2 = startScaleToReadyController(fx.slug() + "-prev");
         String endpoint2 = mgr.ensurePreviewAwake(fx.appId());
         ctrl2.join(2000);
         assertThat(endpoint2).isEqualTo(endpoint);
         assertThat(k8sClient.batch().v1().jobs().inNamespace("zhiye").list().getItems()).isEmpty();
-        assertThat(mgr.find(fx.appId()).orElseThrow().previewStatus()).isEqualTo("running");
+        var recovered = mgr.find(fx.appId()).orElseThrow();
+        assertThat(recovered.previewStatus()).isEqualTo("running");
+        assertThat(recovered.status()).as("旧预览失败污染全局状态后，线上实例实际 Ready 时应恢复 running").isEqualTo("running");
+        assertThat(recovered.lastError()).as("恢复运行后必须清空历史只读错误").isNull();
+
+        // 预览已经 Ready 的快路径也必须自愈历史 failed 状态，不能只在 scale 唤醒路径生效
+        jdbc.sql("update app_service set status = 'failed', preview_status = 'failed', last_error = '历史报错' where app_id = ?")
+                .param(fx.appId()).update();
+        assertThat(mgr.ensurePreviewAwake(fx.appId())).isEqualTo(endpoint);
+        var fastRecovered = mgr.find(fx.appId()).orElseThrow();
+        assertThat(fastRecovered.status()).isEqualTo("running");
+        assertThat(fastRecovered.previewStatus()).isEqualTo("running");
+        assertThat(fastRecovered.lastError()).isNull();
     }
 
     @Test

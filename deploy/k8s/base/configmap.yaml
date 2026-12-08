@@ -42,6 +42,7 @@ data:
   ZHIYE_FIVESTAR_PROJECT_ID: zhiye
   # 独立集群部署时使用平台网关 / Ingress 地址，不能使用对方集群的 *.svc 地址
   ZHIYE_OPENCLAW_BASE_URL: http://metis.csot.tcl.com/openclaw-service
+  ZHIYE_QUOTA_BILLING_BASE_URL: http://metis.csot.tcl.com/quota-billing-service
   ZHIYE_LLM_GATEWAY_URL: http://metis.csot.tcl.com/llm-gateway
   ZHIYE_SKILLHUB_ENABLED: "false"
   ZHIYE_SKILLHUB_URL: http://metis.csot.tcl.com/fivestar-new

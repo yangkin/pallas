@@ -199,7 +199,7 @@ class Wave2TaskExecutorUnitTest {
     @Test
     void llmControllerUsesAccurateAutoDescriptionAndParseMultimodal() {
         FivestarProperties fs = new FivestarProperties(true, false, "31",
-                "{self}/mock/openclaw", "{self}/mock/llm-gateway", "zhiye",
+                "{self}/mock/openclaw", "", "{self}/mock/llm-gateway", "zhiye",
                 "ZHIYE_OPENCLAW_INTERNAL_TOKEN", "ZHIYE_FIVESTAR_PUBLIC_KEY", 600, 10, 2_000_000L);
         OpenclawClient openclaw = mock(OpenclawClient.class);
         LlmRouter router = mock(LlmRouter.class);

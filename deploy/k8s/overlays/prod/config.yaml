@@ -25,6 +25,7 @@ data:
   ZHIYE_SSO_GATEWAY_URL: http://metis.csot.tcl.com
   # 五星AI岛 / SkillHub / AGW 正式地址
   ZHIYE_OPENCLAW_BASE_URL: http://metis.csot.tcl.com/openclaw-service
+  ZHIYE_QUOTA_BILLING_BASE_URL: http://metis.csot.tcl.com/quota-billing-service
   ZHIYE_LLM_GATEWAY_URL: http://metis.csot.tcl.com/llm-gateway
   ZHIYE_SKILLHUB_URL: http://metis.csot.tcl.com/fivestar-new
   ZHIYE_SKILLHUB_FILE_URL: http://metis.csot.tcl.com/fivestar-new
@@ -39,7 +40,7 @@ data:
   ZHIYE_S3_REGION: default
   ZHIYE_S3_BUCKET: zhiye
   ZHIYE_S3_PATH_STYLE: "true"
-  ZHIYE_RUNNER_IMAGE: 10.110.27.113/zhiye/zhiye-runner:v0.2.0
+  ZHIYE_RUNNER_IMAGE: 10.110.27.113/zhiye/zhiye-runner:v0.2.7
   ZHIYE_SERVICE_HARBOR_REGISTRY: 10.110.27.113/zhiye
   ZHIYE_SERVICE_HARBOR_SECRET: harbor-registry-secret
   ZHIYE_SERVICE_KANIKO_IMAGE: 10.110.27.113/zhiye/kaniko-project/executor:v1.23.2

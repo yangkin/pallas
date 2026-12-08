@@ -19,10 +19,14 @@ function isInside(root, p) {
 }
 
 /** 把工具里的路径解析成绝对路径（Pi 允许以 @ 开头、~ 开头）。 */
-export function resolveToolPath(cwd, raw) {
+export function resolveToolPath(cwd, raw, { agentDir } = {}) {
   let p = String(raw ?? '').trim()
   if (p.startsWith('@')) p = p.slice(1)
-  if (p === '~' || p.startsWith('~/')) return path.join('/__home__', p.slice(1)) // 视为工作区外
+  if (p === '~' || p.startsWith('~/')) {
+    // 沙箱把 HOME 指向只读 agent 目录；技能通过 ~/skills/** 访问时按同一个 HOME 解析。
+    const home = agentDir || process.env.HOME || '/__home__'
+    return path.resolve(home, p.slice(2))
+  }
   return path.resolve(cwd, p)
 }
 
@@ -47,10 +51,10 @@ const SCRIPT_WRITABLE = (rel) => {
   return ['scripts', 'examples', 'docs', 'tmp', 'lib', 'utils', 'data', 'tests'].includes(segs[0])
 }
 
-export function checkWritePath(cwd, raw, { projectKind = 'template' } = {}) {
+export function checkWritePath(cwd, raw, { projectKind = 'template', agentDir } = {}) {
   if (!raw || typeof raw !== 'string') return '缺少文件路径'
   const root = realResolve(path.resolve(cwd))
-  const abs = resolveToolPath(cwd, raw)
+  const abs = resolveToolPath(cwd, raw, { agentDir })
   if (!isInside(path.resolve(cwd), abs)) return `不允许写工作区以外的路径：${raw}`
   const rel = path.relative(path.resolve(cwd), abs).split(path.sep).join('/')
   if (rel === '') return '不允许写工作区根目录本身'
@@ -81,7 +85,7 @@ function isSecretEnvFile(base) {
 export function checkReadPath(cwd, raw, { agentDir } = {}) {
   if (!raw || typeof raw !== 'string') return '缺少文件路径'
   const root = realResolve(path.resolve(cwd))
-  const abs = resolveToolPath(cwd, raw)
+  const abs = resolveToolPath(cwd, raw, { agentDir })
   const real = realResolve(abs)
   // 织页放进 agent 目录的参考技能（{agentDir}/skills/**）只读开放
   if (agentDir) {
@@ -263,7 +267,7 @@ const READ_VALUE_FLAGS = new Set(['-n', '-c', '-q', '-s', '-d', '-L', '-I', '-P'
 function isAllowedReadTarget(cwd, raw, opts = {}) {
   if (!raw || raw === '-' || raw === '/dev/null') return true
   const root = realResolve(path.resolve(cwd))
-  const abs = resolveToolPath(cwd, raw)
+  const abs = resolveToolPath(cwd, raw, opts)
   const real = realResolve(abs)
   if (opts.agentDir) {
     const skillsDir = path.join(path.resolve(opts.agentDir), 'skills')

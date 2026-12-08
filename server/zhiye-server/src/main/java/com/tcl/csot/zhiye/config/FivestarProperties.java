@@ -16,6 +16,8 @@ public record FivestarProperties(
         @DefaultValue("31") String organizationId,
         /** openclaw-service 根地址（含 context-path），例如 http://网关/openclaw-service；{self} 表示本服务 */
         @DefaultValue("{self}/mock/openclaw") String openclawBaseUrl,
+        /** 模型列表与模型路由专用地址；为空时回退 openclawBaseUrl */
+        @DefaultValue("") String quotaBillingBaseUrl,
         /** 模拟 openclaw 下发路由时用的 llm-gateway 地址；真实环境由 openclaw 返回 */
         @DefaultValue("{self}/mock/llm-gateway") String llmGatewayBaseUrl,
         /** 发往 llm-gateway 的 X-Project-Id（只用于区分来源，额度仍按个人） */

@@ -45,6 +45,12 @@ public class OpenclawClient {
         return props.openclawBaseUrl().replace("{self}", port.selfBase()).replaceAll("/+$", "");
     }
 
+    private String quotaBase() {
+        String configured = props.quotaBillingBaseUrl();
+        if (configured == null || configured.isBlank()) return base();
+        return configured.replace("{self}", port.selfBase()).replaceAll("/+$", "");
+    }
+
     private String org() { return URLEncoder.encode(props.organizationId(), StandardCharsets.UTF_8); }
 
     /** 当前用户在五星AI岛配置的供应商及模型（LlmProviderVO 列表） */
@@ -107,7 +113,7 @@ public class OpenclawClient {
     }
 
     private JsonNode internalPost(String path, JsonNode body) {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base() + path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(quotaBase() + path))
                 .timeout(Duration.ofSeconds(props.timeoutSeconds()))
                 .header("X-Internal-Token", props.internalToken())
                 .header("Content-Type", "application/json");

@@ -208,20 +208,43 @@ public class ServiceProxyHandler {
         builder.header("X-Forwarded-Proto", req.getScheme());
         if (req.getRemoteAddr() != null) builder.header("X-Forwarded-For", req.getRemoteAddr());
 
-        HttpResponse<InputStream> up;
+        HttpResponse<InputStream> up = null;
+        IOException lastIo = null;
+        // K8s 新 Pod Ready 与 NetworkPolicy 生效之间可能有几秒空窗，首次连接会瞬时 EPERM/Connection refused。
+        // 只对无副作用的 GET/HEAD 做短暂重试；POST/PUT/PATCH/DELETE 绝不自动重放。
+        boolean idempotent = "GET".equals(method) || "HEAD".equals(method);
+        int attempts = idempotent ? 4 : 1;
         try {
-            up = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            writeError(res, 504, "请求被中断", e.getMessage());
-            return null;
-        } catch (IOException e) {
-            if (isBodyTooLarge(e)) {
-                writeError(res, 413, "请求体过大", "单次请求体超过平台代理上限（64 MB）");
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                try {
+                    up = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                    break;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    writeError(res, 504, "请求被中断", e.getMessage());
+                    return null;
+                } catch (IOException e) {
+                    if (isBodyTooLarge(e)) {
+                        writeError(res, 413, "请求体过大", "单次请求体超过平台代理上限（64 MB）");
+                        return null;
+                    }
+                    lastIo = e;
+                    if (attempt + 1 >= attempts) break;
+                    log.warn("应用后端连接暂不可达，{}ms 后重试 app={} slug={} attempt={}/{}: {}",
+                            (attempt + 1) * 700L, app.id(), app.slug(), attempt + 1, attempts - 1, e.getMessage());
+                    try {
+                        Thread.sleep((attempt + 1) * 700L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        writeError(res, 504, "请求被中断", interrupted.getMessage());
+                        return null;
+                    }
+                }
+            }
+            if (up == null) {
+                writeError(res, 502, "应用服务暂时不可达", "连接应用后端失败：" + (lastIo == null ? "未知错误" : lastIo.getMessage()));
                 return null;
             }
-            writeError(res, 502, "应用服务暂时不可达", "连接应用后端失败：" + e.getMessage());
-            return null;
         } finally {
             if (spoolFile != null) {
                 try { Files.deleteIfExists(spoolFile); } catch (IOException ignored) { }

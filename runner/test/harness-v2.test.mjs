@@ -304,7 +304,13 @@ test('install_package detects preinstalled packages and restores node_modules sy
     assert.equal(hit.ok, true)
     assert.equal(lstatSync(path.join(ws, 'node_modules')).isSymbolicLink(), true)
 
-    // 2. Failed offline install against invalid registry MUST restore symlink & package.json
+    // 2. 普通编码沙箱无外网：未预装包必须立即失败，不能启动 npm 等待 90 秒
+    const offline = await installPackage(ws, { packageName: 'echarts' }, { ...process.env, HOME: '/agent' })
+    assert.equal(offline.ok, false)
+    assert.match(offline.text, /未开放外网/)
+    assert.equal(lstatSync(path.join(ws, 'node_modules')).isSymbolicLink(), true)
+
+    // 3. Failed install against invalid registry MUST restore symlink & package.json
     const fail = await installPackage(ws, { packageName: 'echarts' }, { ...process.env, ZHIYE_NPM_REGISTRY: 'http://127.0.0.1:9' })
     assert.equal(fail.ok, false)
     assert.equal(lstatSync(path.join(ws, 'node_modules')).isSymbolicLink(), true)

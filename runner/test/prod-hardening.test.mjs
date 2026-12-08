@@ -197,6 +197,6 @@ test('LiveDraftBuilder builds via sandbox vite, emits draft_ready, and keeps pre
     assert.equal(readFileSync(path.join(dir, LIVE_DIR, 'index.html'), 'utf8'), '<h1>live-frame</h1>')
     builder.dispose()
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

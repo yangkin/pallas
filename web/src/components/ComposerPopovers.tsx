@@ -333,7 +333,7 @@ export function SkillChips({ skills, onRemove }: { skills: SkillRef[]; onRemove:
 
 // ---------------- 模型与额度 ----------------
 
-type ModelInfo = Meta['models'][number] & { desc?: string; cost?: number };
+type ModelInfo = Meta['models'][number] & { desc?: string; cost?: number; multimodal?: boolean };
 const COST = ['', '便宜', '较贵', '超贵'];
 
 export { shortModelLabel };
@@ -461,7 +461,12 @@ export function ModelModeButton({ models, modes, model, mode, onModel, onMode, c
                 <div className="model-pop-row is-static">
                   <div className="model-pop-static-head">
                     <span>当前模型</span>
-                    <span className="model-pop-badge" title={current.label}>{shortModelLabel(current.label)}</span>
+                    <span className="model-pop-static-badges">
+                      <span className="model-pop-badge" title={current.label}>{shortModelLabel(current.label)}</span>
+                      {current.multimodal ? (
+                        <span className="model-vision-badge" title="支持图片输入（多模态）">多模态</span>
+                      ) : null}
+                    </span>
                   </div>
                   {current.desc ? <p className="model-pop-static-desc">{current.desc}</p> : null}
                 </div>
@@ -510,6 +515,9 @@ export function ModelModeButton({ models, modes, model, mode, onModel, onMode, c
                           <b title={m.label}>{shortModelLabel(m.label)}</b>
                           <small>{m.desc ?? (m.id === 'auto' ? '根据需求自动选择合适的模型（优先免费）' : '')}</small>
                         </span>
+                        {m.multimodal ? (
+                          <span className="model-vision-badge" title="支持图片输入（多模态）">多模态</span>
+                        ) : null}
                         {m.billingType === 'PAID' ? (
                           <span className="model-paid" title="使用该模型会扣减你在五星AI岛的个人额度">付费</span>
                         ) : null}

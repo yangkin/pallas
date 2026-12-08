@@ -8,11 +8,11 @@
 
 ```
 浏览器 ──(织页会话 cookie + Authorization: Bearer 平台令牌)──▶ 织页 /api
-  ├─ /api/llm/models ──(服务间令牌 + 工号)──▶ openclaw  POST /internal/llm/models（实际可用模型）
+  ├─ /api/llm/models ──(服务间令牌 + 工号)──▶ quota-billing-service  POST /internal/llm/models（实际可用模型）
   ├─ /api/llm/quota ──(平台令牌)──▶ openclaw  /{org}/tokenCostDetail/usage
   └─ 计划 / 生成 / 修改 / 问答 / 小织 / 应用内 AI
         └─ LlmRouter：工作空间所有者的工号 + 选的模型
-              ├─(服务间令牌)──▶ openclaw  POST /internal/llm/route
+              ├─(服务间令牌)──▶ quota-billing-service  POST /internal/llm/route
               └─(虚拟密钥 + X-User-Id: 工号 + X-Project-Id: zhiye)──▶ llm-gateway /v1/chat/completions
 ```
 
@@ -37,7 +37,8 @@
 | `zhiye.fivestar.enabled` | 打开五星对接 | `true` |
 | `zhiye.fivestar.mock` | 内置模拟 openclaw / llm-gateway | `false` |
 | `zhiye.fivestar.organization-id` | 平台租户 ID（测试、正式均为 31） | `31` |
-| `zhiye.fivestar.openclaw-base-url` | openclaw 根地址（含 context-path） | `http://网关/openclaw-service` |
+| `zhiye.fivestar.openclaw-base-url` | openclaw 根地址（含 context-path），用于额度、默认模型等原有接口 | `http://网关/openclaw-service` |
+| `zhiye.fivestar.quota-billing-base-url` / `ZHIYE_QUOTA_BILLING_BASE_URL` | 模型列表 `POST /internal/llm/models` 与模型路由 `POST /internal/llm/route` 专用地址；未配置时回退 openclaw-base-url | `http://metis.csot.tcl.com/quota-billing-service` |
 | `zhiye.skillhub.enabled` | 打开公司 SkillHub 浏览、安装和发布 | `true` |
 | `zhiye.skillhub.base-url` / `file-base-url` | fivestar-service 网关根地址 | `http://网关/fivestar-new` |
 | `zhiye.skillhub.upload-base-url` | TFLE 文件服务根地址；发布时先上传 ZIP，再把 `fileId/fileUrl` 交给 `/add` 或 `/edit` | `http://网关/tfle/v1` |

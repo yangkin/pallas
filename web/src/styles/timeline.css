@@ -369,8 +369,6 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
 .skill-picker-builtin li.is-selected{background:#eef4ff}
 .skill-picker-auto.is-picked{background:#165dff!important;color:#fff!important}
 
-
-
 /* ===== TaskCard / MessageItem 模型徽标、实际修改指令折叠区与 PAUSED/等待确认高亮 ===== */
 .task-model-badge,
 .msg-model-badge {
@@ -378,7 +376,7 @@ body.studio-mode .studio-body.is-maximized .manual-overlay-hidden{display:none}
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1.45;
   color: var(--st-muted, #64748b);

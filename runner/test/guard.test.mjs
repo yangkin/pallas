@@ -12,7 +12,12 @@ mkdirSync(path.join(ws, 'node_modules', '.bin'), { recursive: true })
 writeFileSync(path.join(ws, 'node_modules', '.bin', 'tsc'), '')
 const outside = mkdtempSync(path.join(os.tmpdir(), 'outside-'))
 symlinkSync(outside, path.join(ws, 'src', 'escape'))
+const agentDir = mkdtempSync(path.join(os.tmpdir(), 'agent-'))
+mkdirSync(path.join(agentDir, 'skills', 'x-chart', 'references'), { recursive: true })
+writeFileSync(path.join(agentDir, 'skills', 'x-chart', 'SKILL.md'), '# x-chart\n')
+writeFileSync(path.join(agentDir, 'skills', 'x-chart', 'references', 'builders-api.md'), '# API\n')
 const opts = { cwd: ws, projectKind: 'template' }
+const agentOpts = { ...opts, agentDir }
 
 const blocked = (tool, input, o = opts) => assert.ok(checkToolCall(tool, input, o), `应拦截 ${tool} ${JSON.stringify(input)}`)
 const allowed = (tool, input, o = opts) => assert.equal(checkToolCall(tool, input, o), null, `应放行 ${tool} ${JSON.stringify(input)}`)
@@ -53,6 +58,11 @@ test('读取路径', () => {
   blocked('read', { path: '../../secret' })
   blocked('read', { path: '.env' })
   assert.ok(checkReadPath(ws, '~/.ssh/id_rsa'))
+  allowed('read', { path: '~/skills/x-chart/SKILL.md' }, agentOpts)
+  allowed('read', { path: '~/skills/x-chart/references/builders-api.md' }, agentOpts)
+  blocked('read', { path: '~/outside.txt' }, agentOpts)
+  assert.ok(checkBash(ws, 'cd ~/skills/x-chart/references && wc -l *.md && grep -n "^## " builders-api.md', agentOpts) === null)
+  assert.ok(checkBash(ws, 'cd ~ && ls', agentOpts))
 })
 
 test('只开放四个工具', () => {

@@ -76,7 +76,7 @@ class SkillLoadingTest extends IntegrationTest {
             String curVid = jdbc.sql("select current_version_id from app where id = ?").param(skillId).query(String.class).single();
             jdbc.sql("update version set git_commit = ?, git_tree = ? where id = ?").params(committed.commit(), committed.tree(), curVid).update();
         } finally {
-            org.springframework.util.FileSystemUtils.deleteRecursively(work);
+            GitService.deleteRecursively(work);
         }
         return skillId;
     }
