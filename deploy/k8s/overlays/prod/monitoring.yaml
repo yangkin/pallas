@@ -1,0 +1,90 @@
+# Rancher Monitoring Prometheus 采集与 Pallas 生产核心告警规则
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: zhiye-metrics
+  namespace: zhiye
+  labels:
+    app.kubernetes.io/part-of: zhiye
+spec:
+  selector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - zhiye-api
+          - zhiye-site
+  namespaceSelector:
+    matchNames:
+      - zhiye
+  endpoints:
+    - port: http
+      path: /internal/metrics/prometheus
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: zhiye-alerts
+  namespace: zhiye
+  labels:
+    app.kubernetes.io/part-of: zhiye
+spec:
+  groups:
+    - name: zhiye.pallas.rules
+      rules:
+        - alert: ZhiyeApiDown
+          expr: absent(up{namespace="zhiye", service="zhiye-api"} == 1) or sum(up{namespace="zhiye", service="zhiye-api"}) < 1
+          for: 2m
+          labels:
+            severity: critical
+            service: zhiye-api
+          annotations:
+            summary: "Pallas API (zhiye-api) 无可用实例"
+            description: "命名空间 zhiye 下的 zhiye-api 连续 2 分钟没有健康采集目标，请立即排查 Pod 状态与数据库连接。"
+        - alert: ZhiyeSiteDown
+          expr: absent(up{namespace="zhiye", service="zhiye-site"} == 1) or sum(up{namespace="zhiye", service="zhiye-site"}) < 1
+          for: 2m
+          labels:
+            severity: critical
+            service: zhiye-site
+          annotations:
+            summary: "Pallas 站点网关 (zhiye-site) 无可用实例"
+            description: "命名空间 zhiye 下的 zhiye-site 连续 2 分钟没有健康采集目标，已发布站点与预览访问将受影响。"
+        - alert: ZhiyeDbPoolSaturationHigh
+          expr: (zhiye_db_pool_active{namespace="zhiye"} / clamp_min(zhiye_db_pool_max{namespace="zhiye"}, 1)) > 0.8
+          for: 3m
+          labels:
+            severity: warning
+            service: zhiye
+          annotations:
+            summary: "Pallas 数据库连接池使用率超过 80%"
+            description: "实例 {{ $labels.pod }} HikariCP 活跃连接占比超过 80%（当前 {{ $value | humanizePercentage }}），请排查慢查询或连接泄漏。"
+        - alert: ZhiyeTaskQueueBacklog
+          expr: max(zhiye_tasks_queued{namespace="zhiye"}) > 15
+          for: 5m
+          labels:
+            severity: warning
+            service: zhiye-api
+          annotations:
+            summary: "Pallas 任务队列持续积压（排队数 > 15）"
+            description: "当前排队等待执行的任务数为 {{ $value }}，持续超过 5 分钟，请关注沙箱容量与 HPA 扩容状态。"
+        - alert: ZhiyeTaskFailureRateHigh
+          expr: (sum(rate(zhiye_tasks_total{namespace="zhiye", status="failed"}[15m])) / clamp_min(sum(rate(zhiye_tasks_total{namespace="zhiye"}[15m])), 0.001)) > 0.25 and sum(increase(zhiye_tasks_total{namespace="zhiye"}[15m])) >= 5
+          for: 5m
+          labels:
+            severity: warning
+            service: zhiye-api
+          annotations:
+            summary: "Pallas 近 15 分钟任务失败率超过 25%"
+            description: "近 15 分钟任务失败率达到 {{ $value | humanizePercentage }}，请通过管理后台日志排查沙箱或模型网关错误。"
+        - alert: ZhiyeRuntimeAlertsActive
+          expr: max(zhiye_alerts_active{namespace="zhiye"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            service: zhiye-api
+          annotations:
+            summary: "Pallas 运行期内置告警触发"
+            description: "平台内置运行期告警数当前为 {{ $value }}（可能涉及任务失败率、模型额度错误率或沙箱冷启动过慢）。"

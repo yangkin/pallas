@@ -25,7 +25,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
@@ -69,6 +72,12 @@ public class FunctionService {
     private final UsageHook usage;
     private final String denoSetting;
     private volatile String deno;
+    private volatile int maxConcurrency = 8;
+    private volatile long acquireTimeoutMs = 3000L;
+    private volatile Semaphore concurrencyLimiter = new Semaphore(8);
+    private volatile String denoDirOverride = "";
+    private final AtomicInteger activeInvocations = new AtomicInteger(0);
+    private final AtomicLong rejectedInvocations = new AtomicLong(0L);
 
     public FunctionService(ZhiyeProperties props, ServerPort port, GitService git, VersionRepository versions, AppRepository apps,
                            CloudService cloud, JdbcClient jdbc, UsageHook usage, @Value("${zhiye.functions.deno:}") String deno) {
@@ -81,6 +90,50 @@ public class FunctionService {
         this.jdbc = jdbc;
         this.usage = usage;
         this.denoSetting = deno;
+    }
+
+    @Value("${zhiye.functions.max-concurrency:8}")
+    public void setMaxConcurrency(int maxConcurrency) {
+        int bounded = Math.max(1, maxConcurrency);
+        this.maxConcurrency = bounded;
+        this.concurrencyLimiter = new Semaphore(bounded);
+    }
+
+    @Value("${zhiye.functions.acquire-timeout-ms:3000}")
+    public void setAcquireTimeoutMs(long acquireTimeoutMs) {
+        this.acquireTimeoutMs = Math.max(0L, acquireTimeoutMs);
+    }
+
+    @Value("${zhiye.functions.deno-dir:}")
+    public void setDenoDirOverride(String denoDirOverride) {
+        this.denoDirOverride = denoDirOverride == null ? "" : denoDirOverride;
+    }
+
+    public void setConcurrencyForTest(int max, long timeoutMs) {
+        int bounded = Math.max(0, max);
+        this.maxConcurrency = bounded;
+        this.acquireTimeoutMs = Math.max(0L, timeoutMs);
+        this.concurrencyLimiter = new Semaphore(bounded);
+    }
+
+    public void setDenoDirOverrideForTest(String dir) {
+        this.denoDirOverride = dir == null ? "" : dir;
+    }
+
+    public int activeInvocations() { return activeInvocations.get(); }
+
+    public int maxConcurrency() { return maxConcurrency; }
+
+    public long rejectedInvocations() { return rejectedInvocations.get(); }
+
+    public Path resolveDenoDir() {
+        return resolveDenoDir(this.denoDirOverride, System.getenv("ZHIYE_DENO_DIR"), props.runtimePath().resolve("deno-cache"));
+    }
+
+    public static Path resolveDenoDir(String configured, String envVal, Path defaultDir) {
+        if (configured != null && !configured.isBlank()) return Path.of(configured.trim());
+        if (envVal != null && !envVal.isBlank()) return Path.of(envVal.trim());
+        return defaultDir;
     }
 
     /** 找 deno：配置 → PATH → 常见安装位置 → 仓库本地工具目录；找不到返回 null */
@@ -184,27 +237,41 @@ public class FunctionService {
     }
 
     private Result run(String appId, String name, String code, JsonNode args, CloudPolicy.Who caller, boolean checkOnly, boolean published) {
-        String bin = deno();
-        if (bin == null) throw new FnError(HttpStatus.SERVICE_UNAVAILABLE, "FN_RUNTIME_UNAVAILABLE", "当前环境没有安装云函数运行服务（Deno）", null, null);
-        Path host = props.rootPath().resolve("packages/fn-runtime/host.ts");
-        Path denoDir = props.runtimePath().resolve("deno-cache");
-        ObjectNode in = Json.obj();
-        in.put("codeB64", Base64.getEncoder().encodeToString(code.getBytes(StandardCharsets.UTF_8)));
-        in.put("name", name);
-        in.set("args", args == null || !args.isObject() ? Json.obj() : args);
-        in.set("user", caller == null || caller.anonymous() ? null : Json.M.valueToTree(caller.view()));
-        int timeoutSec = timeoutSecondsFor(code, checkOnly);
-        in.put("api", "http://127.0.0.1:" + port.port() + "/fnapi");
-        in.put("token", checkOnly ? "" : mint(appId, name, caller, Math.max(TOKEN_TTL, timeoutSec + 30), published));
-        in.put("checkOnly", checkOnly);
-        ProcessBuilder pb = new ProcessBuilder(bin, "run", "--quiet", "--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote",
-                "--allow-net=127.0.0.1:" + port.port(), "--v8-flags=--max-old-space-size=128", host.toString());
-        pb.environment().clear();
-        pb.environment().put("DENO_DIR", denoDir.toString());
-        pb.environment().put("NO_COLOR", "1");
-        pb.redirectErrorStream(true);
+        final Semaphore limiter = this.concurrencyLimiter;
+        boolean acquired;
+        try {
+            acquired = limiter.tryAcquire(this.acquireTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            rejectedInvocations.incrementAndGet();
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "FN_CONCURRENCY_LIMIT", "云函数并发繁忙，请稍后重试");
+        }
+        if (!acquired) {
+            rejectedInvocations.incrementAndGet();
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "FN_CONCURRENCY_LIMIT", "云函数并发繁忙，请稍后重试");
+        }
+        activeInvocations.incrementAndGet();
         Process p = null;
         try {
+            String bin = deno();
+            if (bin == null) throw new FnError(HttpStatus.SERVICE_UNAVAILABLE, "FN_RUNTIME_UNAVAILABLE", "当前环境没有安装云函数运行服务（Deno）", null, null);
+            Path host = props.rootPath().resolve("packages/fn-runtime/host.ts");
+            Path denoDir = resolveDenoDir();
+            ObjectNode in = Json.obj();
+            in.put("codeB64", Base64.getEncoder().encodeToString(code.getBytes(StandardCharsets.UTF_8)));
+            in.put("name", name);
+            in.set("args", args == null || !args.isObject() ? Json.obj() : args);
+            in.set("user", caller == null || caller.anonymous() ? null : Json.M.valueToTree(caller.view()));
+            int timeoutSec = timeoutSecondsFor(code, checkOnly);
+            in.put("api", "http://127.0.0.1:" + port.port() + "/fnapi");
+            in.put("token", checkOnly ? "" : mint(appId, name, caller, Math.max(TOKEN_TTL, timeoutSec + 30), published));
+            in.put("checkOnly", checkOnly);
+            ProcessBuilder pb = new ProcessBuilder(bin, "run", "--quiet", "--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote",
+                    "--allow-net=127.0.0.1:" + port.port(), "--v8-flags=--max-old-space-size=128", host.toString());
+            pb.environment().clear();
+            pb.environment().put("DENO_DIR", denoDir.toString());
+            pb.environment().put("NO_COLOR", "1");
+            pb.redirectErrorStream(true);
             Files.createDirectories(denoDir);
             p = pb.start();
             try (var os = p.getOutputStream()) { os.write(Json.write(in).getBytes(StandardCharsets.UTF_8)); }
@@ -237,7 +304,7 @@ public class FunctionService {
                 throw new FnError(HttpStatus.BAD_REQUEST, "FN_ERROR", e.path("message").asText("未知错误"), e.path("stack").asText(null), logs);
             }
             return new Result(Json.M.treeToValue(r.get("result"), Object.class), logs);
-        } catch (FnError e) {
+        } catch (ApiException | FnError e) {
             throw e;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -247,6 +314,8 @@ public class FunctionService {
             throw new FnError(HttpStatus.BAD_GATEWAY, "FN_CRASHED", "运行失败：" + e.getMessage(), null, null);
         } finally {
             if (p != null && p.isAlive()) p.destroyForcibly();
+            activeInvocations.decrementAndGet();
+            limiter.release();
         }
     }
 

@@ -16,7 +16,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -40,6 +43,10 @@ import java.util.regex.Pattern;
 public class McpRegistryService {
     private static final Logger log = LoggerFactory.getLogger(McpRegistryService.class);
     private static final Pattern KEY_RE = Pattern.compile("^[a-z][a-z0-9_-]{1,47}$");
+    private static final int MAX_MCP_RESPONSE_BYTES = 2 * 1024 * 1024;
+    private static final List<String> DESTRUCTIVE_TOOL_PREFIXES = List.of(
+            "delete_", "drop_", "truncate_", "destroy_", "remove_all_", "wipe_", "exec_sql_write", "mutate_"
+    );
     /** 部分 MCP 实现（如 HiAgent-MCP-Server）只接受数字型 JSON-RPC id，字符串 id 会 400。 */
     private static final java.util.concurrent.atomic.AtomicLong RPC_ID = new java.util.concurrent.atomic.AtomicLong(0);
 
@@ -75,6 +82,7 @@ public class McpRegistryService {
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(6))
                 .followRedirects(HttpClient.Redirect.NEVER)
+                .proxy(ProxySelector.of(null))
                 .build();
     }
 
@@ -124,8 +132,22 @@ public class McpRegistryService {
                 || host.equals("::") || host.startsWith("169.254.") || host.startsWith("fe80:")) {
             throw new ApiException(HttpStatus.FORBIDDEN, "MCP_HOST_BLOCKED", "SSRF 安全拦截：禁止访问元数据或链路本地地址 " + host);
         }
-        if (!allowLoopback && (host.equals("localhost") || host.startsWith("127.") || host.equals("::1") || host.endsWith(".localhost"))) {
+        boolean isLoopbackHost = host.equals("localhost") || host.startsWith("127.") || host.equals("::1") || host.endsWith(".localhost");
+        if (!allowLoopback && isLoopbackHost) {
             throw new ApiException(HttpStatus.FORBIDDEN, "MCP_HOST_BLOCKED", "SSRF 安全拦截：生产环境禁止 MCP 访问本机回环地址 " + host);
+        }
+        List<String> allowedHosts = sourceProps == null ? List.of() : sourceProps.hosts();
+        if (!allowedHosts.isEmpty() && !(allowLoopback && isLoopbackHost)) {
+            boolean allowed = allowedHosts.stream()
+                    .map(x -> x == null ? "" : x.trim().toLowerCase(Locale.ROOT))
+                    .filter(x -> !x.isEmpty())
+                    .anyMatch(x -> x.startsWith("*.")
+                            ? (host.endsWith(x.substring(1)) && host.length() > x.length() - 1)
+                            : host.equals(x));
+            if (!allowed) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "MCP_HOST_FORBIDDEN",
+                        "MCP 地址 " + host + " 不在平台允许的主机白名单内");
+            }
         }
         if (resolveDns) {
             InetAddress[] addrs;
@@ -545,6 +567,7 @@ public class McpRegistryService {
         if (tool.isEmpty()) throw ApiException.validation("缺少 tool（请先通过 mcp_list 查看该 MCP 支持的工具名）");
 
         try {
+            checkReadOnlyTool(srv, tool);
             String content = "knowledge".equals(srv.transport())
                     ? executeKnowledgeBase(srv, tool, arguments)
                     : executeHttpJsonRpc(srv, tool, arguments);
@@ -594,9 +617,42 @@ public class McpRegistryService {
                         item.set("inputSchema", schema);
                     }
                 }
+                JsonNode ann = t.get("annotations");
+                if (ann != null && ann.isObject()) {
+                    ObjectNode keptAnn = Json.obj();
+                    if (ann.has("readOnlyHint") && ann.get("readOnlyHint").isBoolean()) {
+                        keptAnn.put("readOnlyHint", ann.get("readOnlyHint").asBoolean());
+                    }
+                    if (ann.has("destructiveHint") && ann.get("destructiveHint").isBoolean()) {
+                        keptAnn.put("destructiveHint", ann.get("destructiveHint").asBoolean());
+                    }
+                    if (!keptAnn.isEmpty()) {
+                        item.set("annotations", keptAnn);
+                    }
+                }
             }
         }
         return out;
+    }
+
+    private static void checkReadOnlyTool(ServerRow srv, String tool) {
+        String norm = tool == null ? "" : tool.trim().toLowerCase(Locale.ROOT).replace('-', '_');
+        for (String prefix : DESTRUCTIVE_TOOL_PREFIXES) {
+            if (norm.startsWith(prefix)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "MCP_TOOL_MUTATION_BLOCKED", "MCP 工具仅允许只读调用");
+            }
+        }
+        if (srv != null && srv.toolsJson() != null && srv.toolsJson().isArray()) {
+            for (JsonNode t : srv.toolsJson()) {
+                String name = t.path("name").asText("").trim();
+                if (!name.isEmpty() && name.equalsIgnoreCase(tool)) {
+                    if (t.path("annotations").path("destructiveHint").asBoolean(false)) {
+                        throw new ApiException(HttpStatus.FORBIDDEN, "MCP_TOOL_MUTATION_BLOCKED", "MCP 工具仅允许只读调用");
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     /** 面向工作台卡片的连通性试调用：严格校验工作空间隔离后执行 HTTP tools/list 或知识库检索。 */
@@ -666,7 +722,7 @@ public class McpRegistryService {
             if (secret != null && !secret.isBlank()) {
                 rb.header(authHeader == null || authHeader.isBlank() ? "Authorization" : authHeader, secret);
             }
-            HttpResponse<String> res = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<Void> res = http.send(rb.build(), HttpResponse.BodyHandlers.discarding());
             String sessionId = res.headers().firstValue("mcp-session-id").orElse(null);
             // 严格遵守 MCP 2025-03-26 Streamable HTTP 握手：initialize 后补发 notifications/initialized（尽力发送，失败不阻断）
             if (res.statusCode() >= 200 && res.statusCode() < 300) {
@@ -706,11 +762,12 @@ public class McpRegistryService {
         if (secret != null && !secret.isBlank()) {
             rb.header(authHeader == null || authHeader.isBlank() ? "Authorization" : authHeader, secret);
         }
-        HttpResponse<String> res = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<InputStream> res = http.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
         if (res.statusCode() >= 400) {
+            try (InputStream ignored = res.body()) { } catch (Exception ignored) { }
             throw new ApiException(HttpStatus.BAD_GATEWAY, "MCP_UPSTREAM_ERROR", "远端 MCP 返回 HTTP " + res.statusCode());
         }
-        String rawBody = res.body() == null ? "" : res.body().trim();
+        String rawBody = readBoundedBody(res).trim();
         JsonNode root = parseJsonOrSse(rawBody);
         if (root == null) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "MCP_BAD_PAYLOAD", "远端 MCP 返回了无法解析的响应格式");
@@ -719,6 +776,19 @@ public class McpRegistryService {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "MCP_RPC_ERROR", root.path("error").path("message").asText("MCP 返回错误"));
         }
         return root;
+    }
+
+    private static String readBoundedBody(HttpResponse<InputStream> res) throws IOException {
+        byte[] bytes;
+        try (InputStream in = res.body()) {
+            if (in == null) return "";
+            bytes = in.readNBytes(MAX_MCP_RESPONSE_BYTES + 1);
+        }
+        if (bytes.length > MAX_MCP_RESPONSE_BYTES) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "MCP_RESPONSE_TOO_LARGE",
+                    "远端 MCP 返回内容超过 2 MB 上限，已拒绝读取");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     /** 兼容标准 application/json 与 Streamable HTTP text/event-stream (event: message / data: {...}) 两种 MCP 响应格式。 */

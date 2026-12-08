@@ -7,6 +7,9 @@ metadata:
   labels: { app: zhiye-site, app.kubernetes.io/part-of: zhiye }
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: zhiye-site }
   template:
@@ -16,6 +19,7 @@ spec:
       serviceAccountName: zhiye-site
       # 需要按需唤醒 zhiye-apps 命名空间里已休眠的单体服务（最小权限 Role: zhiye-user-service-waker）
       automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -29,11 +33,16 @@ spec:
         - name: site
           image: zhiye-server:dev
           imagePullPolicy: IfNotPresent
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
           ports:
             - { name: http, containerPort: 8083 }
           env:
             - { name: SPRING_PROFILES_ACTIVE, value: "site,k8s" }
             - { name: XDG_CONFIG_HOME, value: "/tmp/zhiye-config" }
+            - { name: ZHIYE_DENO_DIR, value: "/var/lib/zhiye/runtime/deno-cache" }
             # site 不执行任务：显式 local，覆盖 ConfigMap 里的 opensandbox（Deployment env 优先于 envFrom），
             # 避免构造 OpenSandbox SDK 客户端。
             - { name: ZHIYE_SANDBOX_PROVIDER, value: local }
@@ -59,18 +68,19 @@ spec:
           envFrom:
             - configMapRef: { name: zhiye-config }
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
-            limits: { cpu: "1", memory: 1Gi }
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { cpu: "1", memory: 2Gi }
           startupProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /api/health/live, port: http }
             periodSeconds: 3
             failureThreshold: 60
           readinessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /api/health/ready, port: http }
             periodSeconds: 10
           livenessProbe:
-            tcpSocket: { port: http }
+            httpGet: { path: /api/health/live, port: http }
             periodSeconds: 20
+            failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

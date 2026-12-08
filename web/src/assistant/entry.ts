@@ -302,6 +302,7 @@ class PallasAppAssistant extends HTMLElement {
             <textarea class="p-input" rows="1" placeholder="问数据统计、趋势分析、业务口径，或说「帮我做一份报告」…" aria-label="输入问题"></textarea>
             <button type="button" class="p-send" aria-label="发送" title="发送">${ICONS.send}</button>
           </div>
+          <div class="p-disclaimer">AI 回答仅供参考，关键业务数据请核对来源后再使用</div>
         </footer>
 
         <div class="p-toast" role="status"></div>

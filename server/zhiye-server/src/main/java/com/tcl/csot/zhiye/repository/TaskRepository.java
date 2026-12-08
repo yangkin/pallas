@@ -175,6 +175,30 @@ public class TaskRepository {
                 .param(ws).query(Long.class).single();
     }
 
+    /** 全局当前排队中（QUEUED）任务总数 */
+    public int countQueued() {
+        return jdbc.sql("select count(*) from task where status = 'QUEUED'")
+                .query(Long.class).single().intValue();
+    }
+
+    /** 全局当前执行中（PREPARING / RUNNING / VERIFYING / COMMITTING）任务总数 */
+    public int countRunning() {
+        return jdbc.sql("select count(*) from task where status in ('PREPARING','RUNNING','VERIFYING','COMMITTING')")
+                .query(Long.class).single().intValue();
+    }
+
+    /** 任务在全局 QUEUED 队列中的 1-based FIFO 位置（按 created_at, id 排序）；非排队态返回 0 */
+    public int queuePosition(String taskId) {
+        if (taskId == null || taskId.isBlank()) return 0;
+        return jdbc.sql("""
+                select pos from (
+                    select id, row_number() over (order by created_at asc, id asc) as pos
+                    from task
+                    where status = 'QUEUED'
+                ) q where q.id = ?
+                """).param(taskId).query(Long.class).optional().map(Long::intValue).orElse(0);
+    }
+
     public void addTokens(String id, long tokens) {
         jdbc.sql("update task set token_used = token_used + ? where id = ?").params(tokens, id).update();
     }

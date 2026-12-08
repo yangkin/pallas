@@ -44,6 +44,12 @@ spec:
             matchLabels: { app: zhiye-site }
       ports:
         - { protocol: TCP, port: 8080 }
+    # Rancher Monitoring Prometheus 采集 /internal/metrics/prometheus（必须追加在末尾，保持 overlays/prod JSON Patch 索引 [0] 与 [2] 不变）
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: cattle-monitoring-system }
+      ports:
+        - { protocol: TCP, port: 8080 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -58,5 +64,11 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { protocol: TCP, port: 8083 }
+    # Rancher Monitoring Prometheus 采集 /internal/metrics/prometheus（追加在末尾，保持 overlays/prod JSON Patch 索引 [0] 不变）
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: cattle-monitoring-system }
       ports:
         - { protocol: TCP, port: 8083 }

@@ -8,8 +8,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +37,10 @@ public class SandboxPodReaper {
     private final Function<String, String> taskStatus;
     private final Set<String> live;
     private final long deadlineSeconds;
+    @Autowired(required = false)
+    private JdbcClient jdbc;
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     public SandboxPodReaper(KubernetesClient client, K8sSandboxProperties cfg, TaskRepository tasks, KubernetesSandboxProvider provider) {
@@ -53,7 +60,18 @@ public class SandboxPodReaper {
     public void scheduled() {
         if (!cfg.reaperEnabled()) return;
         try {
-            int n = reapOnce(Instant.now());
+            int n;
+            if (jdbc != null && transactionManager != null) {
+                Integer res = new TransactionTemplate(transactionManager).execute(tx -> {
+                    Boolean acquired = jdbc.sql("select pg_try_advisory_xact_lock(hashtext('sandbox_pod_reaper'))")
+                            .query(Boolean.class).single();
+                    if (!Boolean.TRUE.equals(acquired)) return 0;
+                    return reapOnce(Instant.now());
+                });
+                n = res == null ? 0 : res;
+            } else {
+                n = reapOnce(Instant.now());
+            }
             if (n > 0) log.info("回收了 {} 个孤儿沙箱 Pod", n);
         } catch (Exception e) {
             log.warn("回收沙箱 Pod 失败：{}", e.getMessage());

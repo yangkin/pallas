@@ -42,6 +42,7 @@ spec:
           env:
             - { name: SPRING_PROFILES_ACTIVE, value: "api,k8s" }
             - { name: XDG_CONFIG_HOME, value: "/tmp/zhiye-config" }
+            - { name: ZHIYE_DENO_DIR, value: "/tmp/deno-cache" }
             # 沙箱 provider 由 ConfigMap 的 ZHIYE_SANDBOX_PROVIDER 决定（默认 opensandbox；回滚改为 k8s）
             - name: KIMI_API_KEY
               valueFrom: { secretKeyRef: { name: zhiye-secrets, key: KIMI_API_KEY } }
@@ -74,17 +75,17 @@ spec:
           envFrom:
             - configMapRef: { name: zhiye-config }
           resources:
-            requests: { cpu: 500m, memory: 1Gi }
-            limits: { cpu: "2", memory: 2Gi }
+            requests: { cpu: 500m, memory: 2Gi }
+            limits: { cpu: "2", memory: 4Gi }
           startupProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /api/health/live, port: http }
             periodSeconds: 3
             failureThreshold: 60
           readinessProbe:
-            httpGet: { path: /, port: http }
+            httpGet: { path: /api/health/ready, port: http }
             periodSeconds: 10
           livenessProbe:
-            tcpSocket: { port: http }
+            httpGet: { path: /api/health/live, port: http }
             periodSeconds: 20
             failureThreshold: 3
           securityContext:
@@ -93,10 +94,13 @@ spec:
             capabilities: { drop: ["ALL"] }
           volumeMounts:
             - { name: runtime, mountPath: /var/lib/zhiye/runtime }
+            - { name: deno-cache, mountPath: /tmp/deno-cache }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: runtime
           persistentVolumeClaim: { claimName: zhiye-runtime }
+        - name: deno-cache
+          emptyDir: { sizeLimit: 512Mi }
         - name: tmp
           emptyDir: { sizeLimit: 2Gi }
 ---

@@ -30,6 +30,10 @@ import java.util.Map;
 public class SsoAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_USER = "zhiye.user";
     static final java.util.regex.Pattern DRAFT_PREVIEW_URI = java.util.regex.Pattern.compile("^/api/tasks/[A-Za-z0-9_-]+/draft-preview(?:/.*)?$");
+
+    static boolean isHealthPath(String uri) {
+        return "/api/health".equals(uri) || "/api/health/live".equals(uri) || "/api/health/ready".equals(uri);
+    }
     private final AuthService auth;
 
     private final org.springframework.context.MessageSource messages;
@@ -43,6 +47,12 @@ public class SsoAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {
+        String uri = RequestPaths.canonicalPathOrNull(req);
+        if (uri != null && !RequestPaths.hasObfuscation(req) && isHealthPath(uri)) {
+            req.setAttribute(RequestPrincipal.ATTR_WS, "");   // 健康探针免鉴权、不查库、不创建匿名工作空间
+            chain.doFilter(req, res);
+            return;
+        }
         var user = auth.currentUser(req);
         if (user.isPresent()) {
             req.setAttribute(ATTR_USER, user.get());
@@ -50,7 +60,6 @@ public class SsoAuthFilter extends OncePerRequestFilter {
             chain.doFilter(req, res);
             return;
         }
-        String uri = RequestPaths.canonicalPathOrNull(req);
         // 放行白名单要求归一化路径精确匹配且无矩阵参数/路径混淆，防止 /api/webhooks/../apps 等绕过
         if (uri != null && !RequestPaths.hasObfuscation(req)
                 && (uri.equals("/api/meta") || uri.startsWith("/api/auth/") || uri.startsWith("/api/webhooks/")

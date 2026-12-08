@@ -2,6 +2,7 @@ package com.tcl.csot.zhiye.service.runtime;
 
 import com.tcl.csot.zhiye.config.ServiceRuntimeProperties;
 import com.tcl.csot.zhiye.config.ZhiyeProperties;
+import com.tcl.csot.zhiye.exception.ApiException;
 import com.tcl.csot.zhiye.service.repo.GitService;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.apps.Deployment;
@@ -10,8 +11,10 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -23,6 +26,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 生产 K8s 单体后端运行时（zhiye.service-runtime.provider=k8s）：
@@ -44,6 +50,10 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
     private final Path runtimeDir;
     private final Environment springEnv;
     private volatile Boolean siteOnlyOverride;
+    private volatile int maxBuildConcurrency = 4;
+    private volatile long buildAcquireTimeoutMs = 15_000L;
+    private volatile Semaphore buildLimiter = new Semaphore(4);
+    private final AtomicInteger activeBuilds = new AtomicInteger(0);
 
     @Autowired
     public KubernetesServiceRuntimeProvider(KubernetesClient client, ServiceRuntimeProperties props,
@@ -67,6 +77,27 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
     void setSiteOnlyOverride(Boolean siteOnly) {
         this.siteOnlyOverride = siteOnly;
     }
+
+    @Value("${zhiye.service-runtime.max-build-concurrency:4}")
+    public void setMaxBuildConcurrency(int maxBuildConcurrency) {
+        int bounded = Math.max(1, maxBuildConcurrency);
+        this.maxBuildConcurrency = bounded;
+        this.buildLimiter = new Semaphore(bounded);
+    }
+
+    public void setMaxBuildConcurrencyForTest(int max) {
+        int bounded = Math.max(0, max);
+        this.maxBuildConcurrency = bounded;
+        this.buildLimiter = new Semaphore(bounded);
+    }
+
+    public void setBuildAcquireTimeoutMsForTest(long timeoutMs) {
+        this.buildAcquireTimeoutMs = Math.max(0L, timeoutMs);
+    }
+
+    public int activeBuilds() { return activeBuilds.get(); }
+
+    public int maxBuildConcurrency() { return maxBuildConcurrency; }
 
     /** 当前进程是否为只读站点网关节点（启用了 site Profile 且未启用 api Profile）。 */
     public boolean isSiteOnlyProcess() {
@@ -129,22 +160,39 @@ public class KubernetesServiceRuntimeProvider implements ServiceRuntimeProvider 
         StringBuilder buildLog = new StringBuilder();
         buildLog.append("[k8s] 目标命名空间=").append(ns).append(" 镜像=").append(imageRef).append("\n");
 
-        // 1. 若配置了 Harbor 镜像仓，在独立构建命名空间执行 Kaniko 构建 Job（并将版本源码与 Dockerfile 暂存至共享构建卷）
+        // 1. 若配置了 Harbor 镜像仓，在独立构建命名空间执行 Kaniko 构建 Job（受并发信号量保护，并将版本源码与 Dockerfile 暂存至共享构建卷）
         if (!props.harborRegistry().isBlank()) {
-            String buildNs = props.buildNamespace();
-            String jobName = (name + "-bld-" + Long.toString(System.currentTimeMillis(), 36));
-            if (jobName.length() > 63) jobName = jobName.substring(0, 63).replaceAll("-+$", "");
-            Path stageDir = runtimeDir.resolve("k8s-builds").resolve(jobName);
-            stageBuildContextWithRetry(spec, stageDir, buildLog);
+            final Semaphore limiter = this.buildLimiter;
+            boolean acquired;
             try {
-                String contextUrl = "dir:///workspace";
-                Job job = K8sServiceResourceFactory.buildKanikoJob(props, spec, jobName, imageRef, contextUrl);
-                client.batch().v1().jobs().inNamespace(buildNs).resource(job).create();
-                waitJobComplete(buildNs, jobName, Duration.ofSeconds(props.buildTimeoutSeconds()), buildLog);
+                acquired = limiter.tryAcquire(this.buildAcquireTimeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "SERVICE_BUILD_BUSY", "当前构建队列繁忙，请稍后重试");
+            }
+            if (!acquired) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "SERVICE_BUILD_BUSY", "当前构建队列繁忙，请稍后重试");
+            }
+            activeBuilds.incrementAndGet();
+            try {
+                String buildNs = props.buildNamespace();
+                String jobName = (name + "-bld-" + Long.toString(System.currentTimeMillis(), 36));
+                if (jobName.length() > 63) jobName = jobName.substring(0, 63).replaceAll("-+$", "");
+                Path stageDir = runtimeDir.resolve("k8s-builds").resolve(jobName);
+                stageBuildContextWithRetry(spec, stageDir, buildLog);
+                try {
+                    String contextUrl = "dir:///workspace";
+                    Job job = K8sServiceResourceFactory.buildKanikoJob(props, spec, jobName, imageRef, contextUrl);
+                    client.batch().v1().jobs().inNamespace(buildNs).resource(job).create();
+                    waitJobComplete(buildNs, jobName, Duration.ofSeconds(props.buildTimeoutSeconds()), buildLog);
+                } finally {
+                    // 共享卷偶发只读时清理也会失败，不能让它把已经成功的构建判成失败
+                    try { GitService.deleteRecursively(stageDir); }
+                    catch (Exception e) { buildLog.append("[k8s] 清理构建暂存目录失败（不影响构建）：").append(e.getMessage()).append('\n'); }
+                }
             } finally {
-                // 共享卷偶发只读时清理也会失败，不能让它把已经成功的构建判成失败
-                try { GitService.deleteRecursively(stageDir); }
-                catch (Exception e) { buildLog.append("[k8s] 清理构建暂存目录失败（不影响构建）：").append(e.getMessage()).append('\n'); }
+                activeBuilds.decrementAndGet();
+                limiter.release();
             }
         } else {
             buildLog.append("[k8s] 未配置 harborRegistry，跳过 Kaniko 推送，直接使用目标镜像引用\n");

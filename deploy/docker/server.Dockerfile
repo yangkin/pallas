@@ -101,7 +101,7 @@ ENV ZHIYE_ROOT=/opt/zhiye \
     ZHIYE_NODE_BINARY=/usr/local/bin/node \
     SPRING_PROFILES_ACTIVE=api \
     LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8"
+    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=55 -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8"
 USER 10001:10001
 WORKDIR /opt/zhiye
 EXPOSE 8080 8083

@@ -37,7 +37,8 @@ public class AnonymousWorkspaceFilter extends OncePerRequestFilter {
         if (!RequestPaths.matchesProtectedPrefix(request, "/api")) return true;
         String uri = RequestPaths.canonicalPathOrNull(request);
         if (uri == null || RequestPaths.hasObfuscation(request)) return false;
-        return uri.startsWith("/api/webhooks/")
+        return SsoAuthFilter.isHealthPath(uri)
+                || uri.startsWith("/api/webhooks/")
                 || SsoAuthFilter.DRAFT_PREVIEW_URI.matcher(uri).matches();
     }
 

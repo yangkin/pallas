@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -27,6 +29,14 @@ public class PreviewGrantService {
     private static final Logger log = LoggerFactory.getLogger(PreviewGrantService.class);
     static final String DEFAULT_DEV_SECRET = "zhiye-dev-cloud-secret-change-me";
     private static final String LEGACY_CLOUD_DEV_SECRET = "zhiye-cloud-dev-secret";
+    private static final int MIN_PROD_SECRET_LENGTH = 24;
+    private static final Set<String> WEAK_DEV_SECRETS = Set.of(
+            DEFAULT_DEV_SECRET,
+            LEGACY_CLOUD_DEV_SECRET,
+            "dev",
+            "changeme",
+            "secret"
+    );
     private static final String DOMAIN = "preview-grant:v1:";
     private static final Pattern BUILD_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final Pattern LOGIN_PATTERN = Pattern.compile("^[a-zA-Z0-9._@-]{1,64}$");
@@ -54,12 +64,13 @@ public class PreviewGrantService {
             String envSecret = System.getenv("ZHIYE_CLOUD_SECRET");
             if (envSecret != null && !envSecret.isBlank()) raw = envSecret;
         }
-        boolean isDefault = raw == null || raw.isBlank()
-                || DEFAULT_DEV_SECRET.equals(raw)
-                || LEGACY_CLOUD_DEV_SECRET.equals(raw)
-                || "dev".equals(raw);
-        if (isDefault && prodStrict) {
-            throw new IllegalStateException("生产环境必须设置 ZHIYE_CLOUD_SECRET（预览凭证的签名密钥）");
+        String trimmed = raw == null ? "" : raw.trim();
+        boolean isDefault = trimmed.isEmpty()
+                || WEAK_DEV_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT));
+        boolean tooShort = trimmed.length() < MIN_PROD_SECRET_LENGTH;
+        if (prodStrict && (isDefault || tooShort)) {
+            throw new IllegalStateException("生产环境必须设置强度足够的 ZHIYE_CLOUD_SECRET（预览凭证的签名密钥），禁止为空、使用默认开发密钥或长度不足 "
+                    + MIN_PROD_SECRET_LENGTH + " 字符");
         }
         String effective = raw == null || raw.isBlank() ? DEFAULT_DEV_SECRET : raw;
         if (isDefault) {

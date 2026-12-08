@@ -507,4 +507,6 @@ test('export specs and CSV propagate truncated 3/30 and Feishu has_more unknown-
   assert.ok(entrySrc.includes('messageToReportSpec(parts, title, m.verifiedMetrics)'));
   assert.ok(entrySrc.includes('entry.coverageNote'));
   assert.ok(entrySrc.includes('auth-workspace_owner'));
+  assert.ok(entrySrc.includes('class="p-disclaimer"'));
+  assert.ok(entrySrc.includes('AI 回答仅供参考'));
 });

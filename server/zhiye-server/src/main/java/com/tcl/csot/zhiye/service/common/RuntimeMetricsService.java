@@ -64,6 +64,11 @@ public class RuntimeMetricsService {
     private final LongAdder llmRetries = new LongAdder();
     private final LongAdder llmQuotaErrors = new LongAdder();
 
+    private static final long PROM_CACHE_TTL_MS = 20_000L;
+    private record CachedProm(long refreshedAtMs, String body) {}
+    private volatile CachedProm promCache;
+    private final Object promRefreshLock = new Object();
+
     public RuntimeMetricsService() {
         this(null);
     }
@@ -388,6 +393,67 @@ public class RuntimeMetricsService {
                 "# TYPE zhiye_alerts_active gauge",
                 "zhiye_alerts_active " + alerts.size(),
                 "");
+    }
+
+    /**
+     * 20 秒内存缓存版 Prometheus 文本指标导出（含实时任务排队/运行数 gauge），
+     * 避免高频 Prometheus 抓取重复触发全表聚合查询。
+     */
+    public String prometheusCached() {
+        long now = System.currentTimeMillis();
+        CachedProm cached = promCache;
+        if (cached != null && now - cached.refreshedAtMs() < PROM_CACHE_TTL_MS) {
+            return cached.body();
+        }
+        synchronized (promRefreshLock) {
+            now = System.currentTimeMillis();
+            cached = promCache;
+            if (cached != null && now - cached.refreshedAtMs() < PROM_CACHE_TTL_MS) {
+                return cached.body();
+            }
+            String body = buildPrometheusWithQueueDepth();
+            promCache = new CachedProm(System.currentTimeMillis(), body);
+            return body;
+        }
+    }
+
+    private String buildPrometheusWithQueueDepth() {
+        String base = prometheus();
+        long queued = 0L;
+        long running = 0L;
+        if (jdbc != null) {
+            try {
+                long[] counts = {0L, 0L};
+                jdbc.sql("""
+                        select status, count(*) as cnt
+                        from task
+                        where status in ('QUEUED','PREPARING','RUNNING','VERIFYING','COMMITTING')
+                        group by status
+                        """).query(rs -> {
+                    String status = rs.getString("status");
+                    long cnt = rs.getLong("cnt");
+                    if ("QUEUED".equals(status)) {
+                        counts[0] += cnt;
+                    } else {
+                        counts[1] += cnt;
+                    }
+                });
+                queued = counts[0];
+                running = counts[1];
+            } catch (Exception e) {
+                log.debug("查询任务排队与运行数失败（不影响指标输出）：{}", e.getMessage());
+            }
+        }
+        StringBuilder sb = new StringBuilder(base.length() + 256);
+        sb.append(base);
+        if (!base.isEmpty() && !base.endsWith("\n")) sb.append('\n');
+        sb.append("# HELP zhiye_tasks_queued Current number of tasks waiting in QUEUED state\n");
+        sb.append("# TYPE zhiye_tasks_queued gauge\n");
+        sb.append("zhiye_tasks_queued ").append(queued).append('\n');
+        sb.append("# HELP zhiye_tasks_running Current number of tasks actively running\n");
+        sb.append("# TYPE zhiye_tasks_running gauge\n");
+        sb.append("zhiye_tasks_running ").append(running).append('\n');
+        return sb.toString();
     }
 
     private static String promEscape(String s) {

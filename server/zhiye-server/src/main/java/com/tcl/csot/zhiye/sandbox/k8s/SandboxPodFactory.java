@@ -16,7 +16,7 @@ import java.util.Map;
  *   <li>容器本身只是 {@code sleep} 到截止时间；runner 由工作进程通过 exec 启动</li>
  * </ul>
  */
-final class SandboxPodFactory {
+public final class SandboxPodFactory {
     static final String APP_LABEL = "app";
     static final String APP_VALUE = "zhiye-sandbox";
     static final String TASK_LABEL = "zhiye/task-id";
@@ -28,8 +28,8 @@ final class SandboxPodFactory {
 
     private SandboxPodFactory() {}
 
-    record Input(String podName, String taskId, String workspaceSubPath, String agentSubPath, boolean allowNet,
-                 long deadlineSeconds, Map<String, String> env) {}
+    public record Input(String podName, String taskId, String workspaceSubPath, String agentSubPath, boolean allowNet,
+                        long deadlineSeconds, Map<String, String> env) {}
 
     /** Pod 名：sb-{任务编号，转成 DNS-1123}-{随机后缀} */
     static String podName(String taskId, String suffix) {
@@ -45,7 +45,7 @@ final class SandboxPodFactory {
         return s.replaceAll("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "");
     }
 
-    static Pod build(K8sSandboxProperties p, Input in) {
+    public static Pod build(K8sSandboxProperties p, Input in) {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put(APP_LABEL, APP_VALUE);
         labels.put(TASK_LABEL, labelValue(in.taskId()));
@@ -58,6 +58,8 @@ final class SandboxPodFactory {
         Map<String, Quantity> requests = new LinkedHashMap<>();
         requests.put("cpu", new Quantity(res.cpuRequest()));
         requests.put("memory", new Quantity(res.memoryRequest()));
+        if (res.ephemeralStorageRequest() != null && !res.ephemeralStorageRequest().isBlank())
+            requests.put("ephemeral-storage", new Quantity(res.ephemeralStorageRequest()));
         Map<String, Quantity> limits = new LinkedHashMap<>();
         limits.put("cpu", new Quantity(res.cpuLimit()));
         limits.put("memory", new Quantity(res.memoryLimit()));

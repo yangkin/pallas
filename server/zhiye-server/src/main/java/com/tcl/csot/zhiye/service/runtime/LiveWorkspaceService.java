@@ -44,6 +44,7 @@ import java.util.regex.Pattern;
 public class LiveWorkspaceService {
     private static final Logger log = LoggerFactory.getLogger(LiveWorkspaceService.class);
     private static final int MAX_LOG_LINES = 300;
+    private static final int REMOTE_IDLE_GRACE_MIN = 5;
     private static final Pattern FORBIDDEN_CMD = Pattern.compile(
             "(?i)(^|[;&|`($\\s])(sudo|su|doas|chown|chroot|systemctl|launchctl|osascript|open|ssh|scp|sftp|nc|ncat|netcat|telnet|wget|apt|apt-get|yum|dnf|brew|docker|kubectl|killall|pkill|shutdown|reboot)\\b");
     private static final Pattern ENV_FILE_ACCESS = Pattern.compile("(?i)(^|[/\\s'\"])\\.env(\\.[A-Za-z0-9_-]+)?($|[\\s'\"/])");
@@ -53,7 +54,8 @@ public class LiveWorkspaceService {
             String appId, String workspaceId, String status, String projectKind, String workspaceDir,
             Integer devPort, Integer backendPort, Long devPid, Long backendPid,
             String depsHash, String snapshotCommit, boolean snapshotReady, String lastError,
-            int idleSleepMin, Instant lastActiveAt, Instant createdAt, Instant updatedAt
+            int idleSleepMin, Instant lastActiveAt, Instant createdAt, Instant updatedAt,
+            String ownerInstanceId
     ) {
         static WorkspaceRow map(ResultSet rs, int i) throws SQLException {
             return new WorkspaceRow(
@@ -63,7 +65,8 @@ public class LiveWorkspaceService {
                     rs.getObject("dev_pid", Long.class), rs.getObject("backend_pid", Long.class),
                     rs.getString("deps_hash"), rs.getString("snapshot_commit"), rs.getBoolean("snapshot_ready"),
                     rs.getString("last_error"), rs.getInt("idle_sleep_min"),
-                    Db.ts(rs, "last_active_at"), Db.ts(rs, "created_at"), Db.ts(rs, "updated_at")
+                    Db.ts(rs, "last_active_at"), Db.ts(rs, "created_at"), Db.ts(rs, "updated_at"),
+                    rs.getString("owner_instance_id")
             );
         }
     }
@@ -94,11 +97,16 @@ public class LiveWorkspaceService {
     private com.tcl.csot.zhiye.service.cloud.AppStorageService appStorage;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.tcl.csot.zhiye.util.ServerPort serverPort;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
+    private final String instanceId = UUID.randomUUID().toString();
     private final ConcurrentHashMap<String, Object> appLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, LiveProc> running = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Deque<String>> logBuffers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>> logSubscribers = new ConcurrentHashMap<>();
+
+    public String instanceId() { return instanceId; }
 
     public LiveWorkspaceService(JdbcClient jdbc, AppRepository apps, VersionRepository versions,
                                 GitService git, ZhiyeProperties props) {
@@ -125,7 +133,8 @@ public class LiveWorkspaceService {
         LiveProc lp = running.get(appId);
         boolean alive = lp != null && lp.process.isAlive();
         boolean processExpected = row != null && row.devPid() != null;
-        boolean freshRemoteRunning = !alive && row != null && "running".equals(row.status())
+        boolean ownedLocally = row != null && instanceId.equals(row.ownerInstanceId());
+        boolean freshRemoteRunning = !alive && !ownedLocally && row != null && "running".equals(row.status())
                 && row.lastActiveAt() != null
                 && row.lastActiveAt().plusSeconds(Math.max(5, row.idleSleepMin()) * 60L).isAfter(Instant.now());
         String effStatus = alive ? "running"
@@ -488,18 +497,54 @@ public class LiveWorkspaceService {
     public void sleepIdleWorkspaces() {
         if (isSiteOnlyProcess()) return;
         try {
-            List<WorkspaceRow> rows = jdbc.sql("select * from app_live_workspace where status = 'running'")
-                    .query(WorkspaceRow::map).list();
-            Instant now = Instant.now();
-            for (WorkspaceRow r : rows) {
-                int idleMin = Math.max(5, r.idleSleepMin());
-                Instant last = r.lastActiveAt() != null ? r.lastActiveAt() : r.updatedAt();
-                if (last != null && last.plusSeconds(idleMin * 60L).isBefore(now)) {
-                    sleepInternal(r.appId(), "闲置超过 " + idleMin + " 分钟自动休眠（保留依赖缓存）");
-                }
+            if (transactionManager != null) {
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                        .executeWithoutResult(tx -> {
+                            Boolean acquired = jdbc.sql("select pg_try_advisory_xact_lock(hashtext('live_workspace_idle_sweep'))")
+                                    .query(Boolean.class).single();
+                            if (!Boolean.TRUE.equals(acquired)) return;
+                            doSleepIdleWorkspaces();
+                        });
+                return;
             }
+            doSleepIdleWorkspaces();
         } catch (Exception e) {
             log.debug("活体工作区闲置巡检跳过：{}", e.getMessage());
+        }
+    }
+
+    private void doSleepIdleWorkspaces() {
+        List<WorkspaceRow> rows = jdbc.sql("select * from app_live_workspace where status = 'running'")
+                .query(WorkspaceRow::map).list();
+        Instant now = Instant.now();
+        for (WorkspaceRow r : rows) {
+            int idleMin = Math.max(5, r.idleSleepMin());
+            boolean ownedRemotely = r.ownerInstanceId() != null && !r.ownerInstanceId().isBlank()
+                    && !instanceId.equals(r.ownerInstanceId());
+            int cutoffMin = ownedRemotely ? idleMin + REMOTE_IDLE_GRACE_MIN : idleMin;
+            Instant last = r.lastActiveAt() != null ? r.lastActiveAt() : r.updatedAt();
+            if (last != null && last.plusSeconds(cutoffMin * 60L).isBefore(now)) {
+                sleepIdleIfStillIdle(r.appId(), cutoffMin, "闲置超过 " + idleMin + " 分钟自动休眠（保留依赖缓存）");
+            }
+        }
+    }
+
+    private void sleepIdleIfStillIdle(String appId, int cutoffMin, String reason) {
+        synchronized (lockFor(appId)) {
+            WorkspaceRow fresh = find(appId).orElse(null);
+            if (fresh == null || !"running".equals(fresh.status())) return;
+            Instant last = fresh.lastActiveAt() != null ? fresh.lastActiveAt() : fresh.updatedAt();
+            if (last == null || !last.plusSeconds(cutoffMin * 60L).isBefore(Instant.now())) return;
+            stopProcessLocked(appId);
+            int updated = jdbc.sql("""
+                    update app_live_workspace
+                       set status = 'sleeping', dev_port = null, dev_pid = null, owner_instance_id = null, updated_at = now()
+                     where app_id = ? and status = 'running'
+                       and coalesce(last_active_at, updated_at) < now() - (? * interval '1 minute')
+                    """).params(appId, cutoffMin).update();
+            if (updated > 0) {
+                appendLog(appId, "[live-sandbox] " + reason);
+            }
         }
     }
 
@@ -513,7 +558,7 @@ public class LiveWorkspaceService {
     private void sleepInternal(String appId, String reason) {
         synchronized (lockFor(appId)) {
             stopProcessLocked(appId);
-            jdbc.sql("update app_live_workspace set status = 'sleeping', dev_port = null, dev_pid = null, updated_at = now() where app_id = ?")
+            jdbc.sql("update app_live_workspace set status = 'sleeping', dev_port = null, dev_pid = null, owner_instance_id = null, updated_at = now() where app_id = ?")
                     .param(appId).update();
             appendLog(appId, "[live-sandbox] " + reason);
         }
@@ -780,17 +825,24 @@ public class LiveWorkspaceService {
     }
 
     private void touch(String appId) {
-        jdbc.sql("update app_live_workspace set last_active_at = now(), updated_at = now() where app_id = ?").param(appId).update();
+        LiveProc lp = running.get(appId);
+        if (lp != null && lp.process.isAlive()) {
+            jdbc.sql("update app_live_workspace set owner_instance_id = ?, last_active_at = now(), updated_at = now() where app_id = ?")
+                    .params(instanceId, appId).update();
+        } else {
+            jdbc.sql("update app_live_workspace set last_active_at = now(), updated_at = now() where app_id = ?").param(appId).update();
+        }
     }
 
     private void upsertRow(AppRow app, String status, Path dir, Integer devPort, Integer backendPort,
                            Long devPid, Long backendPid, String depsHash, String snapshotCommit,
                            boolean snapshotReady, String lastError) {
+        String owner = "running".equals(status) ? instanceId : null;
         jdbc.sql("""
                 insert into app_live_workspace
                 (app_id, workspace_id, status, project_kind, workspace_dir, dev_port, backend_port, dev_pid, backend_pid,
-                 deps_hash, snapshot_commit, snapshot_ready, last_error, last_active_at, updated_at)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
+                 deps_hash, snapshot_commit, snapshot_ready, last_error, owner_instance_id, last_active_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())
                 on conflict (app_id) do update set
                   status = excluded.status,
                   project_kind = excluded.project_kind,
@@ -803,10 +855,11 @@ public class LiveWorkspaceService {
                   snapshot_commit = excluded.snapshot_commit,
                   snapshot_ready = excluded.snapshot_ready,
                   last_error = excluded.last_error,
+                  owner_instance_id = excluded.owner_instance_id,
                   last_active_at = now(),
                   updated_at = now()
                 """).params(app.id(), app.workspaceId(), status, app.projectKind(), dir.toString(),
-                devPort, backendPort, devPid, backendPid, depsHash, snapshotCommit, snapshotReady, lastError).update();
+                devPort, backendPort, devPid, backendPid, depsHash, snapshotCommit, snapshotReady, lastError, owner).update();
     }
 
     private AppRow requireApp(String ws, String appId) {

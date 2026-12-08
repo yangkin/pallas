@@ -29,6 +29,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /**
@@ -101,13 +102,20 @@ public class MonolithServiceManager {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private com.tcl.csot.zhiye.service.app.ReleaseSnapshotService releaseSnapshots;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
     private volatile Boolean siteOnlyOverride;
+    private volatile long statusCacheTtlMs = 5000L;
+    private record CachedState(Boolean running, ServiceRuntimeProvider.WorkloadState workloadState, long expiresAtMs) {}
+    private final ConcurrentHashMap<String, CachedState> runtimeStateCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ReentrantLock> runtimeProbeLocks = new ConcurrentHashMap<>();
     private final java.net.http.HttpClient internalHttp = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofSeconds(5))
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
             .build();
-    private final ConcurrentHashMap<String, Object> appLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ReentrantLock> appLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> lastTouchMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> lastPreviewTouchMs = new ConcurrentHashMap<>();
 
     public MonolithServiceManager(JdbcClient jdbc, AppRepository apps, VersionRepository versions, GitService git,
                                   ServiceRuntimeProvider provider, ServiceDatabaseService dbService,
@@ -127,6 +135,86 @@ public class MonolithServiceManager {
         this.siteOnlyOverride = siteOnly;
     }
 
+    @org.springframework.beans.factory.annotation.Value("${zhiye.service-runtime.status-cache-ttl-ms:5000}")
+    public void setStatusCacheTtlMs(long statusCacheTtlMs) {
+        this.statusCacheTtlMs = Math.max(0L, statusCacheTtlMs);
+    }
+
+    /** 主动失效指定槽位（live slug 或 slug-prev）的短 TTL 运行状态缓存（部署/启停/休眠/502 时调用）。 */
+    public void invalidateRuntimeStatusCache(String slug) {
+        if (slug != null && !slug.isBlank()) {
+            runtimeStateCache.remove(slug);
+        }
+    }
+
+    private void invalidateAppStatusCache(String appId, String slug) {
+        if (slug != null && !slug.isBlank()) {
+            runtimeStateCache.remove(slug);
+            runtimeStateCache.remove(previewSlug(slug));
+        }
+        if (appId != null && !appId.isBlank()) {
+            runtimeStateCache.remove(appId);
+            runtimeStateCache.remove(previewAppId(appId));
+        }
+    }
+
+    private static String cacheKey(String targetAppId, String targetSlug) {
+        return (targetSlug != null && !targetSlug.isBlank()) ? targetSlug : targetAppId;
+    }
+
+    private void putRuntimeStateCache(String targetAppId, String targetSlug, ServiceRuntimeProvider.WorkloadState state) {
+        long ttl = this.statusCacheTtlMs;
+        String key = cacheKey(targetAppId, targetSlug);
+        if (ttl > 0 && key != null && state != null) {
+            runtimeStateCache.put(key, new CachedState(state == ServiceRuntimeProvider.WorkloadState.RUNNING, state, System.currentTimeMillis() + ttl));
+        }
+    }
+
+    private boolean cachedIsRunning(String targetAppId, String targetSlug) {
+        long ttl = this.statusCacheTtlMs;
+        String key = cacheKey(targetAppId, targetSlug);
+        long now = System.currentTimeMillis();
+        if (ttl > 0 && key != null) {
+            CachedState cached = runtimeStateCache.get(key);
+            if (cached != null && now < cached.expiresAtMs() && cached.running() != null) {
+                return cached.running();
+            }
+            // 同槽位单飞合并：缓存冷启动或到期瞬间的高并发请求只触发一次 K8s GET，防止惊群打爆 kube-apiserver
+            ReentrantLock probeLock = runtimeProbeLocks.computeIfAbsent(key, k -> new ReentrantLock());
+            probeLock.lock();
+            try {
+                long afterLockNow = System.currentTimeMillis();
+                CachedState recheck = runtimeStateCache.get(key);
+                if (recheck != null && afterLockNow < recheck.expiresAtMs() && recheck.running() != null) {
+                    return recheck.running();
+                }
+                boolean up = provider.isRunning(targetAppId, targetSlug);
+                runtimeStateCache.put(key, new CachedState(up, up ? ServiceRuntimeProvider.WorkloadState.RUNNING : null,
+                        System.currentTimeMillis() + ttl));
+                return up;
+            } finally {
+                probeLock.unlock();
+            }
+        }
+        return provider.isRunning(targetAppId, targetSlug);
+    }
+
+    private ServiceRuntimeProvider.WorkloadState freshWorkloadState(String targetAppId, String targetSlug) {
+        ServiceRuntimeProvider.WorkloadState state = provider.workloadState(targetAppId, targetSlug);
+        putRuntimeStateCache(targetAppId, targetSlug, state);
+        return state;
+    }
+
+    private boolean freshIsRunning(String targetAppId, String targetSlug) {
+        boolean up = provider.isRunning(targetAppId, targetSlug);
+        long ttl = this.statusCacheTtlMs;
+        String key = cacheKey(targetAppId, targetSlug);
+        if (ttl > 0 && key != null) {
+            runtimeStateCache.put(key, new CachedState(up, up ? ServiceRuntimeProvider.WorkloadState.RUNNING : null, System.currentTimeMillis() + ttl));
+        }
+        return up;
+    }
+
     /** 当前进程是否为只读站点网关节点（启用了 site Profile 且未启用 api Profile）。 */
     boolean isSiteOnlyProcess() {
         Boolean ov = siteOnlyOverride;
@@ -143,9 +231,9 @@ public class MonolithServiceManager {
     public Map<String, Object> summaryForApp(String appId) {
         return find(appId).map(s -> {
             AppRow app = apps.findById(appId).orElse(null);
-            boolean liveReady = app != null && provider.isRunning(app.id(), app.slug());
+            boolean liveReady = app != null && cachedIsRunning(app.id(), app.slug());
             boolean previewReady = app != null && s.previewVersionId() != null
-                    && provider.isRunning(previewAppId(app.id()), previewSlug(app.slug()));
+                    && cachedIsRunning(previewAppId(app.id()), previewSlug(app.slug()));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("runtime", s.runtime());
             m.put("framework", s.framework());
@@ -167,27 +255,37 @@ public class MonolithServiceManager {
 
     /** 导入或新建单体应用版本后初始化配置并立刻构建部署到线上槽位。 */
     public ServiceRow initializeAndDeploy(AppRow app, VersionRow ver) throws Exception {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ensureInitializedLocked(app, ver);
             ServiceRow row = deployLocked(app, ver);
             clearPreviewSlotLocked(app);
             return row;
+        } finally {
+            lock.unlock();
         }
     }
 
     /** 正式发布到线上槽位（Deploy Engine V2）：若预览槽位已构建通过同一版本，自动走 0 重建晋升切流；否则正常构建切流。 */
     public ServiceRow publishDeploy(AppRow app, VersionRow ver) throws Exception {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ensureInitializedLocked(app, ver);
             ServiceRow row = deployOrPromoteLocked(app, ver);
             clearPreviewSlotLocked(app);
             return row;
+        } finally {
+            lock.unlock();
         }
     }
 
     /** 线上回退部署到线上槽位：优先复用指定 releaseId 或同版本预构建产物/镜像（0 重建秒级切流），且保留独立的草稿预览槽位。 */
     public ServiceRow rollbackDeploy(AppRow app, VersionRow ver, String preferredReleaseId) throws Exception {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ensureInitializedLocked(app, ver);
             Optional<PrebuiltCand> cand = Optional.empty();
             if (preferredReleaseId != null && !preferredReleaseId.isBlank()) {
@@ -201,6 +299,8 @@ public class MonolithServiceManager {
                 return deployWithPrebuiltCandidateLocked(app, ver, c.id(), c.imageRef(), c.artifactDir(), "rollback");
             }
             return deployLocked(app, ver);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -227,17 +327,22 @@ public class MonolithServiceManager {
     public void bestEffortStopOrphanLiveDeploy(AppRow app) {
         if (app == null || !app.isService()) return;
         try {
-            synchronized (lockFor(app.id())) {
+            ReentrantLock lock = lockFor(app.id());
+            lock.lock();
+            try {
                 try {
                     provider.stop(app.id(), app.slug());
                 } catch (Exception e) {
                     log.warn("停止孤儿线上单体服务异常 app={}: {}", app.id(), e.getMessage());
                 }
+                invalidateRuntimeStatusCache(app.slug());
                 jdbc.sql("update app_service set status = 'stopped', running_version_id = null, endpoint_url = null, updated_at = now() where app_id = ?")
                         .param(app.id()).update();
                 logEvent(true, "SERVICE_REVERT_STOP", app,
                         "首次发布数据库提交失败，已自动停止新启动的线上实例：" + app.name(),
                         null, Map.of("provider", provider.name()));
+            } finally {
+                lock.unlock();
             }
         } catch (Exception e) {
             log.warn("首次发布数据库回滚后自动停止单体服务失败 app={}: {}", app.id(), e.getMessage());
@@ -268,9 +373,13 @@ public class MonolithServiceManager {
             view.put("autoBackup", pubRes.get("autoBackup"));
             return view;
         }
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             deployOrPromoteLocked(app, ver);
             clearPreviewSlotLocked(app);
+        } finally {
+            lock.unlock();
         }
         return statusView(ws, appId);
     }
@@ -313,8 +422,12 @@ public class MonolithServiceManager {
             view.put("autoBackup", rbRes.get("autoBackup"));
             return view;
         }
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             deployWithPrebuiltCandidateLocked(app, ver, rel.id(), rel.imageRef(), rel.artifactDir(), "rollback");
+        } finally {
+            lock.unlock();
         }
         return statusView(ws, appId);
     }
@@ -412,8 +525,12 @@ public class MonolithServiceManager {
         if (isSiteOnlyProcess()) {
             throw new IllegalStateException("平台只读站点网关（zhiye-site）禁止执行本地预览镜像构建，请由控制面（zhiye-api）触发部署");
         }
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             return deployPreviewLocked(app, ver);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -449,15 +566,16 @@ public class MonolithServiceManager {
             git.checkout(app.id(), ver.gitCommit(), tempSrc, "service");
             ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, cur, ver, tempSrc, prevAppId, prevSlug);
             ServiceRuntimeProvider.DeployResult res = provider.deploy(spec);
+            putRuntimeStateCache(prevAppId, prevSlug, ServiceRuntimeProvider.WorkloadState.RUNNING);
             long durationMs = System.currentTimeMillis() - t0;
             boolean liveStillPresent = hasActiveLiveSlot(app, cur);
             if (liveStillPresent) {
                 jdbc.sql("update app_service set preview_version_id = ?, preview_endpoint_url = ?, preview_status = 'running', "
-                                + "desired_version_id = ?, build_log = ?, last_error = null, last_access_at = now(), updated_at = now() where app_id = ?")
+                                + "desired_version_id = ?, build_log = ?, last_error = null, preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(ver.id(), res.endpointUrl(), ver.id(), truncate(res.buildLog(), 64_000), app.id()).update();
             } else {
                 jdbc.sql("update app_service set status = 'running', preview_version_id = ?, preview_endpoint_url = ?, preview_status = 'running', "
-                                + "desired_version_id = ?, build_log = ?, last_error = null, last_started_at = now(), last_access_at = now(), updated_at = now() where app_id = ?")
+                                + "desired_version_id = ?, build_log = ?, last_error = null, last_started_at = now(), last_access_at = now(), preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(ver.id(), res.endpointUrl(), ver.id(), truncate(res.buildLog(), 64_000), app.id()).update();
             }
             jdbc.sql("update app_service_release set status = 'succeeded', image_ref = ?, artifact_dir = ?, duration_ms = ?, build_log = ?, finished_at = now() where id = ?")
@@ -466,6 +584,7 @@ public class MonolithServiceManager {
                     truncate(res.buildLog(), 8_000), Map.of("runtime", cur.runtime(), "versionId", ver.id(), "hasLive", liveStillPresent, "releaseId", relId, "durationMs", durationMs));
             return find(app.id()).orElseThrow();
         } catch (Exception e) {
+            invalidateRuntimeStatusCache(prevSlug);
             long durationMs = System.currentTimeMillis() - t0;
             String msg = deployErrorText(e);
             var diag = diagnoseFailure(msg, msg, cur, app);
@@ -501,19 +620,21 @@ public class MonolithServiceManager {
             ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, cur, ver, tempSrc, prevAppId, prevSlug);
             Path snapPath = (artifactDirStr == null || artifactDirStr.isBlank()) ? null : Path.of(artifactDirStr);
             ServiceRuntimeProvider.DeployResult res = provider.deployPrebuilt(spec, existingImageRef, snapPath);
+            putRuntimeStateCache(prevAppId, prevSlug, ServiceRuntimeProvider.WorkloadState.RUNNING);
             if (hasLive) {
                 jdbc.sql("update app_service set preview_version_id = ?, preview_endpoint_url = ?, preview_status = 'running', "
-                                + "last_access_at = now(), updated_at = now() where app_id = ?")
+                                + "preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(ver.id(), res.endpointUrl(), app.id()).update();
             } else {
                 jdbc.sql("update app_service set status = 'running', preview_version_id = ?, preview_endpoint_url = ?, preview_status = 'running', "
-                                + "last_error = null, last_started_at = now(), last_access_at = now(), updated_at = now() where app_id = ?")
+                                + "last_error = null, last_started_at = now(), last_access_at = now(), preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(ver.id(), res.endpointUrl(), app.id()).update();
             }
             logEvent(true, "SERVICE_PREVIEW_RECOVER", app, "单体服务预览槽位免重建恢复成功：" + app.name() + "（复用镜像/快照）",
                     truncate(res.buildLog(), 8_000), Map.of("versionId", ver.id(), "sourceReleaseId", sourceReleaseId, "hasLive", hasLive));
             return find(app.id()).orElseThrow();
         } catch (Exception e) {
+            invalidateRuntimeStatusCache(prevSlug);
             String msg = deployErrorText(e);
             if (hasLive) {
                 jdbc.sql("update app_service set preview_status = 'failed', updated_at = now() where app_id = ?")
@@ -533,7 +654,7 @@ public class MonolithServiceManager {
         if (app.publishedVersionId() != null && !app.publishedVersionId().isBlank() && cur.runningVersionId() != null) {
             return true;
         }
-        return provider.isRunning(app.id(), app.slug());
+        return cachedIsRunning(app.id(), app.slug());
     }
 
     /**
@@ -697,8 +818,16 @@ public class MonolithServiceManager {
         try {
             provider.stop(previewAppId(app.id()), previewSlug(app.slug()));
         } catch (Exception ignored) {}
+        invalidateRuntimeStatusCache(previewSlug(app.slug()));
         jdbc.sql("update app_service set preview_version_id = null, preview_endpoint_url = null, preview_status = null where app_id = ?")
                 .param(app.id()).update();
+    }
+
+    private static boolean needsPreviewSelfHeal(ServiceRow s) {
+        return s == null
+                || !"running".equals(s.previewStatus())
+                || "failed".equals(s.status())
+                || (s.lastError() != null && !s.lastError().isBlank());
     }
 
     private static String previewAppId(String appId) { return appId + "-prev"; }
@@ -728,13 +857,22 @@ public class MonolithServiceManager {
         }
         // 快路径：同版本预览实例当前确实处于 Ready 状态
         if (targetVid != null && Objects.equals(targetVid, cur.previewVersionId())
-                && cur.previewEndpointUrl() != null && !cur.previewEndpointUrl().isBlank()
-                && provider.isRunning(prevAppId, prevSlug)) {
-            markPreviewRunningLocked(app, cur, cur.previewEndpointUrl());
-            return cur.previewEndpointUrl();
+                && cur.previewEndpointUrl() != null && !cur.previewEndpointUrl().isBlank()) {
+            if (!needsPreviewSelfHeal(cur)) {
+                // DB 已健康 running：直接走短 TTL 缓存，零 K8s GET、零 SQL UPDATE
+                if (cachedIsRunning(prevAppId, prevSlug)) {
+                    return cur.previewEndpointUrl();
+                }
+            } else if (freshIsRunning(prevAppId, prevSlug)) {
+                // DB 需要自愈（历史 failed / last_error / 非 running）：实时探活确认 Ready 后仅此一次写库自愈
+                markPreviewRunningLocked(app, cur, cur.previewEndpointUrl());
+                return cur.previewEndpointUrl();
+            }
         }
 
-        synchronized (lockFor(appId)) {
+        ReentrantLock lock = lockFor(appId);
+        lock.lock();
+        try {
             ServiceRow s = find(appId).orElseThrow(() -> new IllegalStateException("该应用尚未配置单体运行托管"));
             AppRow latestApp = apps.findById(appId).orElseThrow(() -> new IllegalStateException("应用不存在"));
             if ("stopped".equals(s.status())) {
@@ -746,12 +884,14 @@ public class MonolithServiceManager {
             }
 
             boolean samePreviewVersion = lockedTargetVid != null && Objects.equals(lockedTargetVid, s.previewVersionId());
-            ServiceRuntimeProvider.WorkloadState prevState = provider.workloadState(prevAppId, prevSlug);
+            ServiceRuntimeProvider.WorkloadState prevState = freshWorkloadState(prevAppId, prevSlug);
 
             // 场景 1：同版本预览工作负载已经 Ready（兼容并发等待或 DB 状态漂移）
             if (samePreviewVersion && prevState == ServiceRuntimeProvider.WorkloadState.RUNNING) {
                 String ep = resolvePreviewEndpoint(s, prevSlug);
-                markPreviewRunningLocked(latestApp, s, ep);
+                if (needsPreviewSelfHeal(s) || s.previewEndpointUrl() == null || s.previewEndpointUrl().isBlank()) {
+                    markPreviewRunningLocked(latestApp, s, ep);
+                }
                 return ep;
             }
 
@@ -781,6 +921,8 @@ public class MonolithServiceManager {
             }
             ServiceRow updated = deployPreviewLocked(latestApp, ver);
             return updated.previewEndpointUrl();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -808,11 +950,13 @@ public class MonolithServiceManager {
                     GitService.deleteRecursively(tempSrc);
                 }
             }
+            putRuntimeStateCache(prevAppId, prevSlug, ServiceRuntimeProvider.WorkloadState.RUNNING);
             markPreviewRunningLocked(app, s, endpoint);
             logEvent(true, "SERVICE_PREVIEW_WAKE", app, "单体服务预览槽位已自动唤醒（免重建）：" + app.name(), null,
                     Map.of("runtime", s.runtime(), "provider", provider.name(), "slug", prevSlug, "hasLive", hasLive));
             return endpoint;
         } catch (Exception e) {
+            invalidateRuntimeStatusCache(prevSlug);
             String safeMsg = LogRedactor.redact(truncate(deployErrorText(e), 2000));
             if (hasLive) {
                 // 严格隔离：正式线上实例仍在运行时，预览唤醒失败绝不改写正式 status 或 endpoint_url
@@ -833,7 +977,7 @@ public class MonolithServiceManager {
         boolean liveActuallyReady = false;
         if (hasLive) {
             try {
-                liveActuallyReady = provider.workloadState(app.id(), app.slug()) == ServiceRuntimeProvider.WorkloadState.RUNNING;
+                liveActuallyReady = freshWorkloadState(app.id(), app.slug()) == ServiceRuntimeProvider.WorkloadState.RUNNING;
             } catch (Exception e) {
                 log.debug("校正预览状态时读取正式实例就绪状态失败 app={}: {}", app.id(), e.getMessage());
             }
@@ -842,15 +986,15 @@ public class MonolithServiceManager {
             if (liveActuallyReady) {
                 // 历史预览失败可能把全局 status / last_error 污染为 failed；线上实例实际健康时一并校正
                 jdbc.sql("update app_service set status = 'running', preview_status = 'running', preview_endpoint_url = ?, "
-                                + "endpoint_url = coalesce(endpoint_url, ?), last_error = null, last_access_at = now(), updated_at = now() where app_id = ?")
+                                + "endpoint_url = coalesce(endpoint_url, ?), last_error = null, preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(endpoint, resolveLiveEndpoint(s, app.slug()), app.id()).update();
             } else {
-                jdbc.sql("update app_service set preview_status = 'running', preview_endpoint_url = ?, last_access_at = now(), updated_at = now() where app_id = ?")
+                jdbc.sql("update app_service set preview_status = 'running', preview_endpoint_url = ?, preview_last_access_at = now(), updated_at = now() where app_id = ?")
                         .params(endpoint, app.id()).update();
             }
         } else {
             jdbc.sql("update app_service set status = 'running', preview_status = 'running', preview_endpoint_url = ?, "
-                            + "last_started_at = now(), last_access_at = now(), last_error = null, updated_at = now() where app_id = ?")
+                            + "last_started_at = now(), last_access_at = now(), preview_last_access_at = now(), last_error = null, updated_at = now() where app_id = ?")
                     .params(endpoint, app.id()).update();
         }
     }
@@ -922,7 +1066,9 @@ public class MonolithServiceManager {
         if (vid == null) throw ApiException.conflict("INVALID_PHASE", "应用还没有可部署的版本");
         VersionRow ver = versions.find(vid).filter(v -> v.appId().equals(app.id()))
                 .orElseThrow(() -> ApiException.notFound("版本"));
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ServiceRow existing = find(app.id()).orElse(null);
             if (existing == null) {
                 initializeAndDeploy(app, ver);
@@ -937,6 +1083,8 @@ public class MonolithServiceManager {
                     clearPreviewSlotLocked(app);
                 }
             }
+        } finally {
+            lock.unlock();
         }
         return statusView(ws, appId);
     }
@@ -954,17 +1102,19 @@ public class MonolithServiceManager {
         }
         if ("running".equals(cur.status()) && cur.endpointUrl() != null && !cur.endpointUrl().isBlank()) {
             AppRow app = apps.findById(appId).orElse(null);
-            if (app != null && provider.isRunning(appId, app.slug())) {
+            if (app != null && cachedIsRunning(appId, app.slug())) {
                 return cur.endpointUrl();
             }
         }
-        synchronized (lockFor(appId)) {
+        ReentrantLock lock = lockFor(appId);
+        lock.lock();
+        try {
             ServiceRow s = find(appId).orElseThrow(() -> new IllegalStateException("该应用尚未配置单体运行托管"));
             AppRow app = apps.findById(appId).orElseThrow(() -> new IllegalStateException("应用不存在"));
             if (!allowStopped && "stopped".equals(s.status())) {
                 throw new IllegalStateException("应用已手动停止，暂不对外提供服务（请由作者在工作台「云服务」点击启动或重新部署）");
             }
-            ServiceRuntimeProvider.WorkloadState liveState = provider.workloadState(appId, app.slug());
+            ServiceRuntimeProvider.WorkloadState liveState = freshWorkloadState(appId, app.slug());
             if (liveState == ServiceRuntimeProvider.WorkloadState.RUNNING) {
                 String ep = resolveLiveEndpoint(s, app.slug());
                 if (!"running".equals(s.status()) || s.endpointUrl() == null || s.endpointUrl().isBlank()) {
@@ -984,6 +1134,7 @@ public class MonolithServiceManager {
                 if (liveState == ServiceRuntimeProvider.WorkloadState.SLEEPING && provider.supportsLightweightWake()) {
                     try {
                         String endpoint = provider.wakeExisting(appId, app.slug());
+                        putRuntimeStateCache(appId, app.slug(), ServiceRuntimeProvider.WorkloadState.RUNNING);
                         jdbc.sql("update app_service set status = 'running', running_version_id = coalesce(running_version_id, ?), endpoint_url = ?, "
                                         + "last_started_at = now(), last_access_at = now(), last_error = null, updated_at = now() where app_id = ?")
                                 .params(ver.id(), endpoint, appId).update();
@@ -991,6 +1142,7 @@ public class MonolithServiceManager {
                                 Map.of("runtime", s.runtime(), "provider", provider.name(), "slug", app.slug()));
                         return endpoint;
                     } catch (Exception e) {
+                        invalidateRuntimeStatusCache(app.slug());
                         String safeMsg = LogRedactor.redact(truncate(deployErrorText(e), 2000));
                         jdbc.sql("update app_service set status = 'failed', last_error = ?, updated_at = now() where app_id = ?")
                                 .params(safeMsg, appId).update();
@@ -1007,6 +1159,7 @@ public class MonolithServiceManager {
                 git.checkout(app.id(), ver.gitCommit(), tempSrc, "service");
                 ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, s, ver, tempSrc);
                 String endpoint = provider.wake(spec, s.imageRef());
+                putRuntimeStateCache(appId, app.slug(), ServiceRuntimeProvider.WorkloadState.RUNNING);
                 jdbc.sql("update app_service set status = 'running', running_version_id = coalesce(running_version_id, ?), endpoint_url = ?, "
                                 + "last_started_at = now(), last_access_at = now(), last_error = null, updated_at = now() where app_id = ?")
                         .params(ver.id(), endpoint, appId).update();
@@ -1014,6 +1167,7 @@ public class MonolithServiceManager {
                         Map.of("runtime", s.runtime(), "provider", provider.name(), "slug", app.slug()));
                 return endpoint;
             } catch (Exception e) {
+                invalidateRuntimeStatusCache(app.slug());
                 String safeMsg = LogRedactor.redact(truncate(deployErrorText(e), 4000));
                 jdbc.sql("update app_service set status = 'failed', last_error = ?, updated_at = now() where app_id = ?")
                         .params(truncate(safeMsg, 2000), appId).update();
@@ -1023,10 +1177,12 @@ public class MonolithServiceManager {
             } finally {
                 GitService.deleteRecursively(tempSrc);
             }
+        } finally {
+            lock.unlock();
         }
     }
 
-    /** 节流记录访问时间（用于闲置缩容到 0 判断，每应用最多 30 秒落一次库）。 */
+    /** 节流记录线上槽位访问时间（用于闲置缩容到 0 判断，每应用最多 30 秒落一次库）。 */
     public void recordAccess(String appId) {
         long now = System.currentTimeMillis();
         Long prev = lastTouchMs.get(appId);
@@ -1037,11 +1193,35 @@ public class MonolithServiceManager {
         } catch (Exception ignored) {}
     }
 
-    /** 定时扫描（仅控制面 api 执行）：1) 校准与 K8s/进程漂移的 running 状态；2) 闲置线上服务缩容到 0；3) 闲置预览槽位单独缩容休眠。 */
-    @Scheduled(fixedDelayString = "${zhiye.service-runtime.idle-sweep-ms:60000}")
+    /** 节流记录预览槽位访问时间（独立于线上槽位，用于 30 分钟空闲自动休眠，每应用最多 30 秒落一次库）。 */
+    public void recordPreviewAccess(String appId) {
+        long now = System.currentTimeMillis();
+        Long prev = lastPreviewTouchMs.get(appId);
+        if (prev != null && now - prev < 30_000L) return;
+        lastPreviewTouchMs.put(appId, now);
+        try {
+            jdbc.sql("update app_service set preview_last_access_at = now() where app_id = ?").param(appId).update();
+        } catch (Exception ignored) {}
+    }
+
+    /** 定时扫描（仅控制面 api 执行，多副本下经 PG 咨询锁仅单副本巡检）：1) 校准漂移状态；2) 闲置线上服务缩容到 0；3) 闲置预览槽位独立休眠。 */
+    @Scheduled(fixedDelayString = "#{${zhiye.service-runtime.idle-sweep-seconds:60} * 1000}")
     public void sleepIdleServices() {
         if (isSiteOnlyProcess()) return;
+        if (transactionManager != null) {
+            new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+                    .executeWithoutResult(tx -> {
+                        Boolean acquired = jdbc.sql("select pg_try_advisory_xact_lock(hashtext('monolith_idle_sweep'))")
+                                .query(Boolean.class).single();
+                        if (!Boolean.TRUE.equals(acquired)) return;
+                        doSleepIdleServices();
+                    });
+            return;
+        }
+        doSleepIdleServices();
+    }
 
+    private void doSleepIdleServices() {
         // 0. 校准数据库仍标 running 但实际副本已为 0 的漂移状态，避免前后端误判
         List<ServiceRow> markedRunning = jdbc.sql("select * from app_service where status = 'running' or preview_status = 'running'")
                 .query(ServiceRow::map).list();
@@ -1049,15 +1229,15 @@ public class MonolithServiceManager {
             try {
                 apps.findById(s.appId()).ifPresent(app -> {
                     if ("running".equals(s.previewStatus()) && s.previewVersionId() != null) {
-                        var ps = provider.workloadState(previewAppId(app.id()), previewSlug(app.slug()));
+                        var ps = freshWorkloadState(previewAppId(app.id()), previewSlug(app.slug()));
                         if (ps == ServiceRuntimeProvider.WorkloadState.SLEEPING) {
                             jdbc.sql("update app_service set preview_status = 'sleeping' where app_id = ? and preview_status = 'running'")
                                     .param(app.id()).update();
                         }
                     }
                     if ("running".equals(s.status())) {
-                        var ls = provider.workloadState(app.id(), app.slug());
-                        boolean prevUp = s.previewVersionId() != null && provider.isRunning(previewAppId(app.id()), previewSlug(app.slug()));
+                        var ls = freshWorkloadState(app.id(), app.slug());
+                        boolean prevUp = s.previewVersionId() != null && freshIsRunning(previewAppId(app.id()), previewSlug(app.slug()));
                         if (ls == ServiceRuntimeProvider.WorkloadState.SLEEPING && !prevUp) {
                             jdbc.sql("update app_service set status = 'sleeping' where app_id = ? and status = 'running'")
                                     .param(app.id()).update();
@@ -1074,42 +1254,60 @@ public class MonolithServiceManager {
         for (ServiceRow s : idle) {
             try {
                 apps.findById(s.appId()).ifPresent(app -> {
-                    synchronized (lockFor(app.id())) {
-                        try {
-                            provider.sleep(app.id(), app.slug());
-                            jdbc.sql("update app_service set status = 'sleeping', updated_at = now() where app_id = ? and status = 'running'")
-                                    .param(app.id()).update();
-                            log.info("单体应用闲置自动休眠（缩容到 0）app={} slug={} idleMin={}", app.id(), app.slug(), s.idleSleepMin());
-                            logEvent(true, "SERVICE_IDLE_SLEEP", app, "单体服务闲置自动休眠：" + app.name() + "（" + s.idleSleepMin() + " 分钟无访问）",
-                                    null, Map.of("runtime", s.runtime(), "idleSleepMin", s.idleSleepMin(), "provider", provider.name()));
-                        } catch (Exception e) {
-                            log.warn("闲置休眠失败 app={}: {}", app.id(), e.getMessage());
-                        }
+                    ReentrantLock lock = lockFor(app.id());
+                    lock.lock();
+                    try {
+                        boolean stillIdle = Boolean.TRUE.equals(jdbc.sql(
+                                "select exists(select 1 from app_service where app_id = ? and status = 'running' and idle_sleep_min > 0 "
+                                        + "and coalesce(last_access_at, last_started_at, updated_at) < now() - (idle_sleep_min * interval '1 minute'))")
+                                .param(app.id()).query(Boolean.class).single());
+                        if (!stillIdle) return;
+                        provider.sleep(app.id(), app.slug());
+                        invalidateRuntimeStatusCache(app.slug());
+                        jdbc.sql("update app_service set status = 'sleeping', updated_at = now() where app_id = ? and status = 'running' "
+                                        + "and coalesce(last_access_at, last_started_at, updated_at) < now() - (idle_sleep_min * interval '1 minute')")
+                                .param(app.id()).update();
+                        log.info("单体应用闲置自动休眠（缩容到 0）app={} slug={} idleMin={}", app.id(), app.slug(), s.idleSleepMin());
+                        logEvent(true, "SERVICE_IDLE_SLEEP", app, "单体服务闲置自动休眠：" + app.name() + "（" + s.idleSleepMin() + " 分钟无访问）",
+                                null, Map.of("runtime", s.runtime(), "idleSleepMin", s.idleSleepMin(), "provider", provider.name()));
+                    } catch (Exception e) {
+                        log.warn("闲置休眠失败 app={}: {}", app.id(), e.getMessage());
+                    } finally {
+                        lock.unlock();
                     }
                 });
             } catch (Exception e) {
                 log.warn("闲置休眠扫描异常 app={}: {}", s.appId(), e.getMessage());
             }
         }
-        // 工作台预览槽位独立短休眠（默认 30 分钟）：按最近访问时间判断，不影响正在使用的预览与线上正式版
+        // 工作台预览槽位独立短休眠（默认 30 分钟）：基于 preview_last_access_at 独立判断，不与线上访问互相干扰
         int previewIdleMin = 30;
         List<ServiceRow> idlePreviews = jdbc.sql(
                 "select * from app_service where preview_status = 'running' "
-                        + "and coalesce(last_access_at, updated_at) < now() - (? * interval '1 minute')")
+                        + "and coalesce(preview_last_access_at, last_access_at, updated_at) < now() - (? * interval '1 minute')")
                 .param(previewIdleMin)
                 .query(ServiceRow::map).list();
         for (ServiceRow s : idlePreviews) {
             try {
                 apps.findById(s.appId()).ifPresent(app -> {
-                    synchronized (lockFor(app.id())) {
-                        try {
-                            provider.sleep(previewAppId(app.id()), previewSlug(app.slug()));
-                            jdbc.sql("update app_service set preview_status = 'sleeping' where app_id = ? and preview_status = 'running'")
-                                    .param(app.id()).update();
-                            log.info("全栈预览槽位闲置自动休眠（不影响线上版）app={} idleMin={}", app.id(), previewIdleMin);
-                        } catch (Exception e) {
-                            log.warn("预览槽位休眠失败 app={}: {}", app.id(), e.getMessage());
-                        }
+                    ReentrantLock lock = lockFor(app.id());
+                    lock.lock();
+                    try {
+                        boolean stillIdle = Boolean.TRUE.equals(jdbc.sql(
+                                "select exists(select 1 from app_service where app_id = ? and preview_status = 'running' "
+                                        + "and coalesce(preview_last_access_at, last_access_at, updated_at) < now() - (? * interval '1 minute'))")
+                                .params(app.id(), previewIdleMin).query(Boolean.class).single());
+                        if (!stillIdle) return;
+                        provider.sleep(previewAppId(app.id()), previewSlug(app.slug()));
+                        invalidateRuntimeStatusCache(previewSlug(app.slug()));
+                        jdbc.sql("update app_service set preview_status = 'sleeping' where app_id = ? and preview_status = 'running' "
+                                        + "and coalesce(preview_last_access_at, last_access_at, updated_at) < now() - (? * interval '1 minute')")
+                                .params(app.id(), previewIdleMin).update();
+                        log.info("全栈预览槽位闲置自动休眠（不影响线上版）app={} idleMin={}", app.id(), previewIdleMin);
+                    } catch (Exception e) {
+                        log.warn("预览槽位休眠失败 app={}: {}", app.id(), e.getMessage());
+                    } finally {
+                        lock.unlock();
                     }
                 });
             } catch (Exception e) {
@@ -1174,14 +1372,14 @@ public class MonolithServiceManager {
     }
 
     public boolean isRunningNow(String appId, String slug) {
-        return provider.isRunning(appId, slug);
+        return cachedIsRunning(appId, slug);
     }
 
     /** 检查单体应用（线上槽位或预览槽位任一）当前是否真正在运行，供管理台巡检与工作台状态校准使用。 */
     public boolean isEffectivelyRunning(String appId, String slug, String previewEndpointUrl) {
-        if (provider.isRunning(appId, slug)) return true;
+        if (cachedIsRunning(appId, slug)) return true;
         return previewEndpointUrl != null && !previewEndpointUrl.isBlank()
-                && provider.isRunning(previewAppId(appId), previewSlug(slug));
+                && cachedIsRunning(previewAppId(appId), previewSlug(slug));
     }
 
     public String providerName() {
@@ -1189,27 +1387,37 @@ public class MonolithServiceManager {
     }
 
     private void stopInternal(AppRow app) {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             try { provider.stop(app.id(), app.slug()); } catch (Exception e) { log.warn("停止单体服务异常 app={}: {}", app.id(), e.getMessage()); }
             try { provider.stop(previewAppId(app.id()), previewSlug(app.slug())); } catch (Exception ignored) {}
+            invalidateAppStatusCache(app.id(), app.slug());
             jdbc.sql("update app_service set status = 'stopped', "
                             + "preview_status = case when preview_version_id is not null then 'stopped' else preview_status end, "
                             + "updated_at = now() where app_id = ?")
                     .param(app.id()).update();
             logEvent(true, "SERVICE_STOP", app, "单体服务已停止：" + app.name(), null, Map.of("provider", provider.name()));
+        } finally {
+            lock.unlock();
         }
     }
 
     private void sleepInternal(AppRow app) {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             try { provider.sleep(app.id(), app.slug()); } catch (Exception e) { log.warn("休眠单体服务异常 app={}: {}", app.id(), e.getMessage()); }
             try { provider.sleep(previewAppId(app.id()), previewSlug(app.slug())); } catch (Exception ignored) {}
+            invalidateAppStatusCache(app.id(), app.slug());
             // 保留 preview_version_id 与 preview_endpoint_url，以便下次预览直接 0→1 原地唤醒而无需重新构建
             jdbc.sql("update app_service set status = 'sleeping', "
                             + "preview_status = case when preview_version_id is not null then 'sleeping' else preview_status end, "
                             + "updated_at = now() where app_id = ?")
                     .param(app.id()).update();
             logEvent(true, "SERVICE_SLEEP", app, "单体服务已休眠（缩容到 0）：" + app.name(), null, Map.of("provider", provider.name()));
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -1218,7 +1426,9 @@ public class MonolithServiceManager {
         ServiceRow cur = find(app.id()).orElseThrow(() -> ApiException.notFound("单体服务配置"));
         boolean hasLive = (app.publishedVersionId() != null && !app.publishedVersionId().isBlank()) || cur.runningVersionId() != null;
         boolean hasPreview = cur.previewVersionId() != null && !cur.previewVersionId().isBlank();
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             if (hasLive || !hasPreview) {
                 provider.stop(app.id(), app.slug());
                 jdbc.sql("update app_service set status = 'sleeping', updated_at = now() where app_id = ?").param(app.id()).update();
@@ -1227,6 +1437,9 @@ public class MonolithServiceManager {
                 try { provider.stop(previewAppId(app.id()), previewSlug(app.slug())); } catch (Exception ignored) {}
                 jdbc.sql("update app_service set preview_status = 'sleeping', updated_at = now() where app_id = ?").param(app.id()).update();
             }
+            invalidateAppStatusCache(app.id(), app.slug());
+        } finally {
+            lock.unlock();
         }
         if (hasLive || !hasPreview) {
             ensureAwake(app.id(), true);
@@ -1240,7 +1453,9 @@ public class MonolithServiceManager {
     }
 
     private void restartPreviewWithFreshEnv(AppRow app) throws Exception {
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ServiceRow s = find(app.id()).orElse(null);
             if (s == null || s.previewVersionId() == null || s.previewVersionId().isBlank()) return;
             VersionRow ver = versions.find(s.previewVersionId()).orElse(null);
@@ -1252,10 +1467,16 @@ public class MonolithServiceManager {
                 git.checkout(app.id(), ver.gitCommit(), tempSrc, "service");
                 ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, s, ver, tempSrc, prevAppId, prevSlug);
                 String ep = provider.wake(spec, null);
+                putRuntimeStateCache(prevAppId, prevSlug, ServiceRuntimeProvider.WorkloadState.RUNNING);
                 markPreviewRunningLocked(app, s, ep);
+            } catch (Exception e) {
+                invalidateRuntimeStatusCache(prevSlug);
+                throw e;
             } finally {
                 GitService.deleteRecursively(tempSrc);
             }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -1268,7 +1489,9 @@ public class MonolithServiceManager {
     /** 永久清理（Purge）时彻底销毁运行时容器/目录、PVC 与独立 PostgreSQL Schema/角色。 */
     public void destroyForApp(AppRow app, boolean dropSchema) {
         if (app == null || !app.isService()) return;
-        synchronized (lockFor(app.id())) {
+        ReentrantLock lock = lockFor(app.id());
+        lock.lock();
+        try {
             ServiceRow s = find(app.id()).orElse(null);
             try {
                 provider.destroy(previewAppId(app.id()), previewSlug(app.slug()));
@@ -1278,12 +1501,15 @@ public class MonolithServiceManager {
             } catch (Exception e) {
                 log.warn("销毁单体服务运行实例失败 app={}: {}", app.id(), e.getMessage());
             }
+            invalidateAppStatusCache(app.id(), app.slug());
             if (dropSchema && s != null && s.pgSchema() != null) {
                 dbService.dropSchemaAndRole(s.pgSchema(), s.pgRole());
             }
             jdbc.sql("update app_service set status = 'stopped', endpoint_url = null, updated_at = now() where app_id = ?").param(app.id()).update();
             logEvent(true, "SERVICE_DESTROY", app, "单体服务运行资源已彻底清理：" + app.name() + (dropSchema ? "（含数据库 Schema 与角色）" : ""),
                     null, Map.of("dropSchema", dropSchema, "provider", provider.name()));
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -1536,8 +1762,8 @@ public class MonolithServiceManager {
         m.put("previewVersionId", s.previewVersionId());
         String effPreviewStatus = effectivePreviewStatus(app, s);
         m.put("previewStatus", effPreviewStatus);
-        m.put("liveReady", provider.isRunning(app.id(), app.slug()));
-        m.put("previewReady", s.previewVersionId() != null && provider.isRunning(previewAppId(app.id()), previewSlug(app.slug())));
+        m.put("liveReady", cachedIsRunning(app.id(), app.slug()));
+        m.put("previewReady", s.previewVersionId() != null && cachedIsRunning(previewAppId(app.id()), previewSlug(app.slug())));
         m.put("hasUnpublishedChanges", app.currentVersionId() != null && !Objects.equals(app.currentVersionId(), app.publishedVersionId()));
         m.put("imageRef", s.imageRef());
         m.put("lastAccessAt", Db.iso(s.lastAccessAt()));
@@ -1691,20 +1917,60 @@ public class MonolithServiceManager {
         }
     }
 
-    private int[] workspaceActiveUsage(String ws, String excludingAppId) {
+    /** 统计单个工作空间当前活跃槽位（同时计入线上槽位与独立预览槽位，避免未发布仅预览应用双倍计数）。 */
+    public int[] workspaceActiveUsage(String ws, String excludingAppId) {
         return jdbc.sql("""
-                select coalesce(sum(s.memory_mb), 0), coalesce(sum(s.cpu_millicores), 0)
+                select coalesce(sum(s.memory_mb * (
+                         case
+                           when s.running_version_id is not null then
+                             (case when s.status in ('running', 'building') then 1 else 0 end)
+                             + (case when s.preview_status in ('running', 'building') then 1 else 0 end)
+                           when s.status in ('running', 'building') or s.preview_status in ('running', 'building') then 1
+                           else 0
+                         end
+                       )), 0),
+                       coalesce(sum(s.cpu_millicores * (
+                         case
+                           when s.running_version_id is not null then
+                             (case when s.status in ('running', 'building') then 1 else 0 end)
+                             + (case when s.preview_status in ('running', 'building') then 1 else 0 end)
+                           when s.status in ('running', 'building') or s.preview_status in ('running', 'building') then 1
+                           else 0
+                         end
+                       )), 0)
                 from app_service s join app a on a.id = s.app_id
-                where a.workspace_id = ? and a.deleted_at is null and s.status in ('running', 'building') and s.app_id <> ?
+                where a.workspace_id = ? and a.deleted_at is null
+                  and (s.status in ('running', 'building') or s.preview_status in ('running', 'building'))
+                  and s.app_id <> ?
                 """).params(ws, excludingAppId)
                 .query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2)}).single();
     }
 
-    private int[] platformActiveUsage(String excludingAppId) {
+    /** 统计全平台当前活跃槽位（同时计入线上槽位与独立预览槽位，防止预览槽位绕过集群容量池上限）。 */
+    public int[] platformActiveUsage(String excludingAppId) {
         return jdbc.sql("""
-                select coalesce(sum(s.memory_mb), 0), coalesce(sum(s.cpu_millicores), 0)
+                select coalesce(sum(s.memory_mb * (
+                         case
+                           when s.running_version_id is not null then
+                             (case when s.status in ('running', 'building') then 1 else 0 end)
+                             + (case when s.preview_status in ('running', 'building') then 1 else 0 end)
+                           when s.status in ('running', 'building') or s.preview_status in ('running', 'building') then 1
+                           else 0
+                         end
+                       )), 0),
+                       coalesce(sum(s.cpu_millicores * (
+                         case
+                           when s.running_version_id is not null then
+                             (case when s.status in ('running', 'building') then 1 else 0 end)
+                             + (case when s.preview_status in ('running', 'building') then 1 else 0 end)
+                           when s.status in ('running', 'building') or s.preview_status in ('running', 'building') then 1
+                           else 0
+                         end
+                       )), 0)
                 from app_service s join app a on a.id = s.app_id
-                where a.deleted_at is null and s.status in ('running', 'building') and s.app_id <> ?
+                where a.deleted_at is null
+                  and (s.status in ('running', 'building') or s.preview_status in ('running', 'building'))
+                  and s.app_id <> ?
                 """).param(excludingAppId)
                 .query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2)}).single();
     }
@@ -1802,6 +2068,7 @@ public class MonolithServiceManager {
             ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, cur, ver, tempSrc);
             Path snapPath = (artifactDirStr == null || artifactDirStr.isBlank()) ? null : Path.of(artifactDirStr);
             ServiceRuntimeProvider.DeployResult res = provider.deployPrebuilt(spec, existingImageRef, snapPath);
+            putRuntimeStateCache(app.id(), app.slug(), ServiceRuntimeProvider.WorkloadState.RUNNING);
             long durationMs = System.currentTimeMillis() - t0;
 
             jdbc.sql("update app_service set status = 'running', running_version_id = ?, desired_version_id = ?, image_ref = ?, endpoint_url = ?, "
@@ -1821,7 +2088,7 @@ public class MonolithServiceManager {
             jdbc.sql("update app_service_release set status = 'failed', error = ?, build_log = ?, duration_ms = ?, error_category = ?, diagnosis_json = ?::jsonb, finished_at = now() where id = ?")
                     .params(msg, msg, durationMs, diag == null ? null : diag.category(), diag == null ? null : Json.write(diag.toMap()), relId).update();
             // 蓝绿切流失败时若线上旧实例仍存活，保留 running 状态仅写入 last_error，绝不误报宕机
-            boolean stillAlive = provider.isRunning(app.id(), app.slug());
+            boolean stillAlive = freshIsRunning(app.id(), app.slug());
             jdbc.sql("update app_service set status = ?, last_error = ?, build_log = ?, updated_at = now() where app_id = ?")
                     .params(stillAlive ? "running" : "failed", msg, msg, app.id()).update();
             throw e;
@@ -1855,6 +2122,7 @@ public class MonolithServiceManager {
             git.checkout(app.id(), ver.gitCommit(), tempSrc, "service");
             ServiceRuntimeProvider.DeploySpec spec = buildDeploySpec(app, cur, ver, tempSrc);
             ServiceRuntimeProvider.DeployResult res = provider.deploy(spec);
+            putRuntimeStateCache(app.id(), app.slug(), ServiceRuntimeProvider.WorkloadState.RUNNING);
             long durationMs = System.currentTimeMillis() - t0;
 
             jdbc.sql("update app_service set status = 'running', running_version_id = ?, image_ref = ?, endpoint_url = ?, "
@@ -1869,7 +2137,7 @@ public class MonolithServiceManager {
             long durationMs = System.currentTimeMillis() - t0;
             String msg = deployErrorText(e);
             var diag = diagnoseFailure(msg, msg, cur, app);
-            boolean stillAlive = provider.isRunning(app.id(), app.slug());
+            boolean stillAlive = freshIsRunning(app.id(), app.slug());
             jdbc.sql("update app_service set status = ?, last_error = ?, build_log = ?, updated_at = now() where app_id = ?")
                     .params(stillAlive ? "running" : "failed", msg, msg, app.id()).update();
             jdbc.sql("update app_service_release set status = 'failed', error = ?, build_log = ?, duration_ms = ?, error_category = ?, diagnosis_json = ?::jsonb, finished_at = now() where id = ?")
@@ -1993,8 +2261,8 @@ public class MonolithServiceManager {
         if ("running".equals(s.status())) {
             AppRow app = apps.findById(s.appId()).orElse(null);
             if (app != null) {
-                boolean liveUp = provider.isRunning(app.id(), app.slug());
-                boolean prevUp = s.previewVersionId() != null && provider.isRunning(previewAppId(app.id()), previewSlug(app.slug()));
+                boolean liveUp = cachedIsRunning(app.id(), app.slug());
+                boolean prevUp = s.previewVersionId() != null && cachedIsRunning(previewAppId(app.id()), previewSlug(app.slug()));
                 if (!liveUp && !prevUp) {
                     return "sleeping";
                 }
@@ -2006,7 +2274,7 @@ public class MonolithServiceManager {
     private String effectivePreviewStatus(AppRow app, ServiceRow s) {
         if (s == null || s.previewStatus() == null) return null;
         if ("running".equals(s.previewStatus()) && app != null && s.previewVersionId() != null) {
-            if (!provider.isRunning(previewAppId(app.id()), previewSlug(app.slug()))) {
+            if (!cachedIsRunning(previewAppId(app.id()), previewSlug(app.slug()))) {
                 return "sleeping";
             }
         }
@@ -2019,8 +2287,8 @@ public class MonolithServiceManager {
         return app;
     }
 
-    private Object lockFor(String appId) {
-        return appLocks.computeIfAbsent(appId, k -> new Object());
+    private ReentrantLock lockFor(String appId) {
+        return appLocks.computeIfAbsent(appId, k -> new ReentrantLock());
     }
 
     private void logEvent(boolean ok, String action, AppRow app, String summary, String detail, Map<String, Object> meta) {

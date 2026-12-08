@@ -18,7 +18,9 @@ import com.tcl.csot.zhiye.service.repo.GitService;
 import com.tcl.csot.zhiye.service.workspace.QuotaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Path;
@@ -44,6 +46,33 @@ public class TaskService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private AppService appService;
+    @Value("${zhiye.task.max-queue-depth:200}")
+    private int maxQueueDepth = 200;
+
+    public void setMaxQueueDepthForTest(int maxQueueDepth) { this.maxQueueDepth = maxQueueDepth; }
+
+    public int maxQueueDepth() { return maxQueueDepth; }
+
+    /** 全局当前排队中任务数（用于监控与容量观测） */
+    public int activeQueuedCount() { return tasks.countQueued(); }
+
+    /** 全局当前执行中任务数（用于监控与容量观测） */
+    public int activeRunningCount() { return tasks.countRunning(); }
+
+    /** 当任务处于 QUEUED 时返回排队位置、全局队列深度与保守预计等待分钟数；否则返回 null */
+    public Map<String, Object> queueInfo(TaskRow t) {
+        if (t == null || !"QUEUED".equals(t.status())) return null;
+        int pos = tasks.queuePosition(t.id());
+        if (pos <= 0) return null;
+        int depth = Math.max(pos, tasks.countQueued());
+        int concurrency = (props != null && props.task() != null) ? Math.max(1, props.task().concurrency()) : 4;
+        int estMin = Math.max(1, (int) Math.ceil(pos * 2.0 / concurrency));
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("queuePosition", pos);
+        info.put("queueDepth", depth);
+        info.put("estimatedWaitMinutes", estMin);
+        return info;
+    }
 
     public TaskService(TaskRepository tasks, TaskEvents events, TaskSignals signals, AppRepository apps,
                        MessageRepository messages, QuotaService quota, TaskTokenService tokens, GitService git,
@@ -78,6 +107,9 @@ public class TaskService {
         if (existing.isPresent()) return existing.get();
         if (tasks.activeForApp(appId).isPresent()) throw ApiException.busy();
         quota.checkCanStart(ws, !"plan".equals(type));
+        if (maxQueueDepth > 0 && tasks.countQueued() >= maxQueueDepth) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TASK_QUEUE_FULL", "当前排队任务较多，请稍后再试");
+        }
         String id = Ids.newId("task");
         try {
             tasks.insert(id, ws, appId, type, baseVersionId, input == null ? Json.obj() : input, key, attempt, parentTaskId);

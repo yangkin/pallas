@@ -49,7 +49,11 @@ public class GlobalExceptionHandler {
     }
 
     public static ResponseEntity<Map<String, String>> body(HttpStatus status, String code, String message) {
-        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(Map.of("code", code, "message", message));
+        var builder = ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON);
+        if (status == HttpStatus.TOO_MANY_REQUESTS || status == HttpStatus.SERVICE_UNAVAILABLE) {
+            builder.header("Retry-After", "5");
+        }
+        return builder.body(Map.of("code", code, "message", message));
     }
 
     @ExceptionHandler(ApiException.class)

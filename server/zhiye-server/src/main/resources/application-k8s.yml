@@ -32,6 +32,10 @@ zhiye:
     continue-wait-minutes: ${ZHIYE_TASK_CONTINUE_WAIT_MINUTES:30}
     # 沙箱存活上限：兜底防止资源泄漏
     sandbox-max-hours: ${ZHIYE_SANDBOX_MAX_HOURS:8}
+  workspace:
+    daily-task-limit: ${ZHIYE_WORKSPACE_DAILY_TASK_LIMIT:50}
+    max-apps: ${ZHIYE_WORKSPACE_MAX_APPS:10}
+    secure-cookie: ${ZHIYE_WORKSPACE_SECURE_COOKIE:true}
   # 登录：anonymous（免登录）或 sso（平台统一认证，内网）。见 docs/sso.md
   auth:
     mode: ${ZHIYE_AUTH_MODE:anonymous}
@@ -108,6 +112,11 @@ zhiye:
         cpu-limit: ${ZHIYE_SANDBOX_CPU_LIMIT:2}
         memory-request: ${ZHIYE_SANDBOX_MEMORY_REQUEST:4Gi}
         memory-limit: ${ZHIYE_SANDBOX_MEMORY_LIMIT:4Gi}
+        ephemeral-storage-request: ${ZHIYE_SANDBOX_EPHEMERAL_REQUEST:1Gi}
+        ephemeral-storage-limit: ${ZHIYE_SANDBOX_EPHEMERAL_LIMIT:5Gi}
+      tmp-size-limit: ${ZHIYE_SANDBOX_TMP_LIMIT:2Gi}
+      extra-env:
+        ZHIYE_MODEL_CONTEXT_WINDOW: ${ZHIYE_MODEL_CONTEXT_WINDOW:220000}
       # 沙箱节点池（键里有 / 时要用 "[...]" 括起来）；留空（ZHIYE_SANDBOX_NODE_POOL=""）时不限节点池
       node-selector:
         "[zhiye/pool]": ${ZHIYE_SANDBOX_NODE_POOL:sandbox}
@@ -121,6 +130,7 @@ zhiye:
   service-runtime:
     provider: ${ZHIYE_SERVICE_PROVIDER:k8s}
     namespace: ${ZHIYE_SERVICE_NAMESPACE:zhiye-apps}
+    build-namespace: ${ZHIYE_SERVICE_RUNTIME_BUILD_NAMESPACE:zhiye-builds}
     harbor-registry: ${ZHIYE_SERVICE_HARBOR_REGISTRY:}
     harbor-secret-name: ${ZHIYE_SERVICE_HARBOR_SECRET:harbor-registry-secret}
     kaniko-image: ${ZHIYE_SERVICE_KANIKO_IMAGE:gcr.io/kaniko-project/executor:v1.23.2}
@@ -137,12 +147,15 @@ zhiye:
     go-proxy: ${ZHIYE_GO_PROXY:}
     storage-class: ${ZHIYE_SERVICE_STORAGE_CLASS:}
     network-policy-enabled: ${ZHIYE_SERVICE_NETWORK_POLICY:true}
+    egress-allowed-cidrs: ${ZHIYE_SERVICE_EGRESS_ALLOWED_CIDRS:}
     gateway-pod-namespace: ${ZHIYE_GATEWAY_NAMESPACE:zhiye}
     internal-api-base: ${ZHIYE_SERVICE_INTERNAL_API_BASE:http://zhiye-api.zhiye.svc:8080}
     default-idle-sleep-minutes: ${ZHIYE_SERVICE_IDLE_SLEEP_MIN:2880}
     idle-sweep-seconds: ${ZHIYE_SERVICE_IDLE_SWEEP_SEC:60}
     wake-timeout-seconds: ${ZHIYE_SERVICE_WAKE_TIMEOUT_SEC:30}
     build-timeout-seconds: ${ZHIYE_SERVICE_BUILD_TIMEOUT_SEC:600}
+    max-build-concurrency: ${ZHIYE_SERVICE_MAX_BUILD_CONCURRENCY:4}
+    status-cache-ttl-ms: ${ZHIYE_SERVICE_STATUS_CACHE_TTL_MS:5000}
     # 资源配额门禁（单应用硬上限 1C 1G；全平台池适配 100C 200G 集群 + 30 并发开发沙箱）
     max-memory-mb: ${ZHIYE_SERVICE_MAX_MEMORY_MB:1024}
     max-cpu-millicores: ${ZHIYE_SERVICE_MAX_CPU_MILLICORES:1000}

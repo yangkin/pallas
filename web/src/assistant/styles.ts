@@ -506,10 +506,18 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .p-send:hover:not(:disabled) { background: #0e42d2; }
 .p-send.stop { background: #ef4444; }
 .p-send.stop:hover { background: #dc2626; }
+.p-disclaimer {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #94a3b8;
+  user-select: none;
+}
 
 /* Toast 提示 */
 .p-toast {
-  position: absolute; left: 50%; bottom: 78px; transform: translateX(-50%);
+  position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%);
   z-index: 30; padding: 7px 14px; border-radius: 999px;
   background: rgba(15, 23, 42, .9); color: #fff; font-size: 12px; font-weight: 500;
   pointer-events: none; opacity: 0; transition: opacity .2s;

@@ -1,10 +1,12 @@
 package com.tcl.csot.zhiye.storage;
 
+import jakarta.annotation.PreDestroy;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -15,18 +17,26 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 /** S3 兼容对象存储（OSS / COS / MinIO / Ceph）；真实上传下载由 IndependentStorageTest 按环境凭证复验。 */
-public class S3ObjectStore implements ObjectStore {
+public class S3ObjectStore implements ObjectStore, AutoCloseable {
+    private static final int DELETE_BATCH_SIZE = 1000;
     private final S3Client s3;
     private final String bucket;
 
     public S3ObjectStore(String endpoint, String region, String bucket, String accessKey, String secretKey, boolean pathStyle) {
         var b = S3Client.builder()
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .httpClientBuilder(UrlConnectionHttpClient.builder()
+                        .connectionTimeout(Duration.ofSeconds(5))
+                        .socketTimeout(Duration.ofSeconds(30)))
+                .overrideConfiguration(ClientOverrideConfiguration.builder()
+                        .apiCallAttemptTimeout(Duration.ofSeconds(30))
+                        .apiCallTimeout(Duration.ofSeconds(60))
+                        .build())
                 .region(Region.of(region))
                 // Ceph / 部分 S3 兼容存储不支持 SDK 2.29+ 默认的 CRC32 校验与 aws-chunked 编码（putObject 400），
                 // 恢复为只在操作必需时计算校验
@@ -39,6 +49,12 @@ public class S3ObjectStore implements ObjectStore {
         else b.credentialsProvider(DefaultCredentialsProvider.builder().build());
         this.s3 = b.build();
         this.bucket = bucket;
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        s3.close();
     }
 
     @Override
@@ -89,6 +105,18 @@ public class S3ObjectStore implements ObjectStore {
 
     @Override
     public void deletePrefix(String prefix) throws IOException {
-        for (String k : list(prefix)) s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(k).build());
+        List<String> keys = list(prefix);
+        if (keys.isEmpty()) return;
+        for (int i = 0; i < keys.size(); i += DELETE_BATCH_SIZE) {
+            int end = Math.min(i + DELETE_BATCH_SIZE, keys.size());
+            List<ObjectIdentifier> batch = new ArrayList<>(end - i);
+            for (int j = i; j < end; j++) {
+                batch.add(ObjectIdentifier.builder().key(keys.get(j)).build());
+            }
+            s3.deleteObjects(DeleteObjectsRequest.builder()
+                    .bucket(bucket)
+                    .delete(Delete.builder().objects(batch).quiet(true).build())
+                    .build());
+        }
     }
 }

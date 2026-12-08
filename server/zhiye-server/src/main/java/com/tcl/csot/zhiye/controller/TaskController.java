@@ -29,6 +29,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RestController
 @Profile("api")
@@ -389,6 +391,12 @@ public class TaskController {
         if (latestTool != null) {
             sb.append("；最近步骤：").append(latestTool.get("summary"));
         }
+        Map<String, Object> queueInfo = tasks.queueInfo(t);
+        if (queueInfo != null) {
+            sb.append("；当前排队第 ").append(queueInfo.get("queuePosition")).append('/')
+                    .append(queueInfo.get("queueDepth")).append(" 位（预计等待约 ")
+                    .append(queueInfo.get("estimatedWaitMinutes")).append(" 分钟）");
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("taskId", t.id());
         out.put("status", t.status());
@@ -396,6 +404,11 @@ public class TaskController {
         out.put("progress", t.progress());
         out.put("todos", t.todos() != null && t.todos().isArray() ? t.todos() : List.of());
         if (latestTool != null) out.put("latestTool", latestTool);
+        if (queueInfo != null) {
+            out.put("queuePosition", queueInfo.get("queuePosition"));
+            out.put("queueDepth", queueInfo.get("queueDepth"));
+            out.put("estimatedWaitMinutes", queueInfo.get("estimatedWaitMinutes"));
+        }
         out.put("summary", sb.toString());
         return out;
     }
@@ -627,13 +640,29 @@ public class TaskController {
         }
         SseEmitter emitter = new SseEmitter(0L);
         final int start = from;
-        Threads.start("sse-" + id, () -> stream(t.id(), start, emitter));
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
+        Runnable stopStream = () -> {
+            if (closed.compareAndSet(false, true)) {
+                Thread w = workerRef.get();
+                if (w != null) w.interrupt();
+            }
+        };
+        emitter.onCompletion(stopStream);
+        emitter.onTimeout(stopStream);
+        emitter.onError(ex -> stopStream.run());
+        Thread worker = Threads.start("sse-" + id, () -> {
+            if (closed.get()) return;
+            stream(t.id(), start, emitter, closed);
+        });
+        workerRef.set(worker);
+        if (closed.get()) worker.interrupt();
         return emitter;
     }
 
     static final int REPLAY_DETAIL_LIMIT = 200;
 
-    private void stream(String taskId, int after, SseEmitter emitter) {
+    private void stream(String taskId, int after, SseEmitter emitter, AtomicBoolean closed) {
         int last = after;
         long idleSince = System.currentTimeMillis();
         // 事件很多时，首次补发去掉工具详情（detailOmitted），展开时再按需加载
@@ -643,10 +672,15 @@ public class TaskController {
         var deltas = events.subscribe(taskId);
         Map<Integer, Integer> sentLen = new HashMap<>();   // 每个思考块已发给客户端的文字长度（服务端去重）
         List<TaskEvents.ThinkingDelta> pending = new ArrayList<>();
+        long lastDbVersion = Long.MIN_VALUE;
+        long lastDbPollAt = 0L;
+        boolean finished = false;
         try {
-            while (true) {
+            while (!closed.get() && !Thread.currentThread().isInterrupted()) {
+                boolean sentAnything = false;
                 for (TaskEvents.ThinkingDelta d; (d = deltas.poll()) != null; ) pending.add(d);
                 for (var it = pending.iterator(); it.hasNext(); ) {
+                    if (closed.get()) break;
                     var d = it.next();
                     if (d.blockSeq() > last) continue; // 思考块事件还没发出：等它发出后再补
                     it.remove();
@@ -660,10 +694,22 @@ public class TaskController {
                     data.put("type", "thinking_delta");
                     data.put("payload", Map.of("blockSeq", d.blockSeq(), "delta", delta));
                     emitter.send(SseEmitter.event().name("task").data(Json.write(data), MediaType.APPLICATION_JSON));
+                    sentAnything = true;
                 }
-                var batch = eventRepo.after(taskId, last);
-                boolean finished = false;
+                if (closed.get()) break;
+
+                long now = System.currentTimeMillis();
+                long curDbVersion = events.dbVersion(taskId);
+                // 仅在首次补发、本地 DB 版本变化或跨副本 1s 兜底周期到达时才查 PostgreSQL；纯 thinkingDelta 不触库
+                boolean needDbPoll = replay || curDbVersion != lastDbVersion || (now - lastDbPollAt >= 1000L);
+                List<TaskEventRepository.EventRow> batch = List.of();
+                if (needDbPoll) {
+                    lastDbVersion = curDbVersion;
+                    lastDbPollAt = now;
+                    batch = eventRepo.after(taskId, last);
+                }
                 for (var e : batch) {
+                    if (closed.get()) break;
                     Map<String, Object> data = new LinkedHashMap<>();
                     data.put("seq", e.seq());
                     data.put("type", e.type());
@@ -695,22 +741,35 @@ public class TaskController {
                     data.put("payload", payload);
                     emitter.send(SseEmitter.event().id(String.valueOf(e.seq())).name("task").data(Json.write(data), MediaType.APPLICATION_JSON));
                     last = e.seq();
+                    sentAnything = true;
                     if ("finished".equals(e.type())) finished = true;
                 }
                 replay = false;
-                if (finished) break;
-                if (!batch.isEmpty()) idleSince = System.currentTimeMillis();
+                if (finished || closed.get()) break;
+                if (sentAnything) idleSince = System.currentTimeMillis();
                 else if (System.currentTimeMillis() - idleSince > 15_000) {
                     emitter.send(SseEmitter.event().comment("keepalive"));
                     idleSince = System.currentTimeMillis();
                 }
-                events.await(1000);
+                events.await(taskId, lastDbVersion, 1000L, deltas);
             }
-            emitter.complete();
+            if (closed.compareAndSet(false, true)) {
+                emitter.complete();
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            if (closed.compareAndSet(false, true)) {
+                try { emitter.complete(); } catch (Exception ignored) { }
+            }
         } catch (Exception e) {
-            emitter.completeWithError(e);
+            if (closed.compareAndSet(false, true)) {
+                try { emitter.completeWithError(e); } catch (Exception ignored) { }
+            }
         } finally {
             events.unsubscribe(taskId, deltas);
+            if (finished) {
+                events.clearTask(taskId);
+            }
         }
     }
 

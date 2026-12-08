@@ -108,6 +108,17 @@ public class Views {
         m.put("createdAt", Db.iso(t.createdAt()));
         m.put("startedAt", Db.iso(t.startedAt()));
         m.put("finishedAt", Db.iso(t.finishedAt()));
+        if ("QUEUED".equals(t.status()) && tasks != null) {
+            int pos = tasks.queuePosition(t.id());
+            if (pos > 0) {
+                int depth = Math.max(pos, tasks.countQueued());
+                int concurrency = (props != null && props.task() != null) ? Math.max(1, props.task().concurrency()) : 4;
+                int estMin = Math.max(1, (int) Math.ceil(pos * 2.0 / concurrency));
+                m.put("queuePosition", pos);
+                m.put("queueDepth", depth);
+                m.put("estimatedWaitMinutes", estMin);
+            }
+        }
         return m;
     }
 

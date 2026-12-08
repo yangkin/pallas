@@ -106,7 +106,56 @@ public class DataSourceService {
     private com.tcl.csot.zhiye.config.AgwProperties agwProps;
     private final HttpClient http;
     private final SecureRandom random = new SecureRandom();
+    private static final int CIRCUIT_FAILURE_THRESHOLD = 5;
+    private static final long CIRCUIT_OPEN_MS = 30_000L;
+
+    private static final class HostCircuit {
+        private int consecutiveFailures;
+        private long openUntilMs;
+        private boolean halfOpenProbeInFlight;
+
+        synchronized boolean allowRequest(long nowMs) {
+            if (openUntilMs <= 0L) return true;
+            if (nowMs < openUntilMs) return false;
+            if (halfOpenProbeInFlight) return false;
+            halfOpenProbeInFlight = true;
+            return true;
+        }
+
+        synchronized void onSuccess() {
+            consecutiveFailures = 0;
+            openUntilMs = 0L;
+            halfOpenProbeInFlight = false;
+        }
+
+        synchronized void onFailure(long nowMs) {
+            if (halfOpenProbeInFlight) {
+                halfOpenProbeInFlight = false;
+                consecutiveFailures = CIRCUIT_FAILURE_THRESHOLD;
+                openUntilMs = nowMs + CIRCUIT_OPEN_MS;
+                return;
+            }
+            consecutiveFailures++;
+            if (consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD) {
+                openUntilMs = nowMs + CIRCUIT_OPEN_MS;
+            }
+        }
+
+        synchronized void releaseHalfOpenOnly() {
+            halfOpenProbeInFlight = false;
+        }
+
+        synchronized boolean isIdleClosed() {
+            return openUntilMs <= 0L && consecutiveFailures == 0 && !halfOpenProbeInFlight;
+        }
+    }
+
     private final java.util.concurrent.ConcurrentHashMap<String, AgwUserAuthMode> agwAuthModeCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, HostCircuit> hostCircuits = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void resetCircuitBreakersForTest() {
+        hostCircuits.clear();
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setAgwProperties(com.tcl.csot.zhiye.config.AgwProperties p) { this.agwProps = p; }
@@ -298,15 +347,29 @@ public class DataSourceService {
     public Map<String, Object> call(Source s, JsonNode params, String appId, String origin, String callerLoginName) {
         long start = System.nanoTime();
         Integer status = null;
+        HostCircuit circuit = null;
+        boolean circuitOutcomeRecorded = false;
         try {
             boolean isAgwUser = "agw_user".equals(s.authType());
             ResolvedAgwIdentity agwIdentity = isAgwUser ? resolveAgwIdentity(s, appId, origin, callerLoginName) : null;
             String loginName = agwIdentity == null ? null : agwIdentity.loginName();
             boolean hasProjectId = s.authHeader() != null && !s.authHeader().isBlank();
             String cacheKey = isAgwUser ? agwAuthCacheKey(s.url(), hasProjectId) : null;
+            AgwUserAuthMode cachedMode = (isAgwUser && cacheKey != null) ? agwAuthModeCache.get(cacheKey) : null;
             List<AgwUserAuthMode> modes = isAgwUser ? resolveAgwUserModes(cacheKey, hasProjectId) : List.of();
             AgwUserAuthMode currentMode = modes.isEmpty() ? null : modes.get(0);
             String throttleKey = isAgwUser ? (String.valueOf(s.authHeader()) + "|" + loginName) : null;
+
+            String circuitKey = hostCircuitKey(s.url());
+            if (hostCircuits.size() > 500) {
+                hostCircuits.entrySet().removeIf(e -> e.getValue().isIdleClosed());
+            }
+            circuit = hostCircuits.computeIfAbsent(circuitKey, k -> new HostCircuit());
+            if (!circuit.allowRequest(System.currentTimeMillis())) {
+                circuitOutcomeRecorded = true;
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SOURCE_CIRCUIT_OPEN",
+                        "外部数据源暂时不可用，已触发保护熔断，请稍后重试");
+            }
 
             HttpResponse<InputStream> res = sendAgw(buildRequest(s, params, appId, currentMode, loginName), throttleKey);
             status = res.statusCode();
@@ -320,18 +383,19 @@ public class DataSourceService {
             }
 
             // AGW 数据面返回 401（如 invalid request header 或缓存令牌失效）时：
-            // 网关鉴权层已直接拦下未到达业务上游，安全清理令牌缓存并自动协商可用鉴权头组合
+            // 1) 若该主机已缓存过验证通过的鉴权模式，仅失效令牌并重试该模式一次（总共 2 次请求，杜绝 401 风暴）；
+            // 2) 仅在尚未协商出可用模式时，才顺序探测其余备选鉴权头组合。
             if (isAgwUser && status == 401) {
                 agwClient.invalidateUser(loginName);
                 List<String> tried = new ArrayList<>();
                 tried.add(String.valueOf(currentMode));
-                // 1) 先用刷新后的新令牌复试首选模式（解决 Metis/AGW 令牌提前失效）
                 HttpResponse<InputStream> retryRes = sendAgw(buildRequest(s, params, appId, currentMode, loginName), throttleKey);
                 status = retryRes.statusCode();
                 text = readBodyText(retryRes);
                 res = retryRes;
-                // 2) 若仍为 401，继续尝试其余标准 AGW 请求头组合
-                if (status == 401) {
+                if (status >= 200 && status < 400 && cacheKey != null && currentMode != null) {
+                    agwAuthModeCache.put(cacheKey, currentMode);
+                } else if (status == 401 && cachedMode == null) {
                     for (int i = 1; i < modes.size(); i++) {
                         AgwUserAuthMode alt = modes.get(i);
                         tried.add(alt.name());
@@ -354,15 +418,24 @@ public class DataSourceService {
                     }
                 }
                 if (status == 401) {
-                    log.warn("AGW 数据面调用持续返回 401 key={} loginName={} hostKey={} hasProjectId={} triedModes={} response={}",
-                            s.key(), loginName, cacheKey, hasProjectId, tried, snippet(text));
+                    circuit.onSuccess();
+                    circuitOutcomeRecorded = true;
+                    log.warn("AGW 数据面调用持续返回 401 key={} loginName={} hostKey={} hasProjectId={} cachedMode={} triedModes={} response={}",
+                            s.key(), loginName, cacheKey, hasProjectId, cachedMode, tried, snippet(text));
                     throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_UPSTREAM",
-                            "数据源返回 401：" + snippet(text) + "（已自动尝试多种 AGW/Metis 鉴权头组合，请核对 AGW 接口的鉴权配置与项目授权）");
+                            "数据源返回 401：" + snippet(text) + "（已自动尝试 AGW/Metis 鉴权头重试，请核对 AGW 接口的鉴权配置与项目授权）");
                 }
             } else if (isAgwUser && status >= 200 && status < 400 && cacheKey != null && currentMode != null) {
                 agwAuthModeCache.putIfAbsent(cacheKey, currentMode);
             }
 
+            if (status >= 500) {
+                circuit.onFailure(System.currentTimeMillis());
+                circuitOutcomeRecorded = true;
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_UPSTREAM", "数据源返回 " + status + "：" + snippet(text));
+            }
+            circuit.onSuccess();
+            circuitOutcomeRecorded = true;
             if (status >= 400)
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_UPSTREAM", "数据源返回 " + status + "：" + snippet(text));
             Object data;
@@ -403,12 +476,25 @@ public class DataSourceService {
             record(s.id(), appId, origin, status, true, start, null);
             return out;
         } catch (ApiException e) {
+            if (circuit != null && !circuitOutcomeRecorded) {
+                if ("SOURCE_TIMEOUT".equals(e.code()) || "SOURCE_UNREACHABLE".equals(e.code())) {
+                    circuit.onFailure(System.currentTimeMillis());
+                } else {
+                    circuit.releaseHalfOpenOnly();
+                }
+            }
             record(s.id(), appId, origin, status, false, start, e.getMessage());
             throw e;
         } catch (InterruptedException e) {
+            if (circuit != null && !circuitOutcomeRecorded) {
+                circuit.releaseHalfOpenOnly();
+            }
             Thread.currentThread().interrupt();
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SOURCE_INTERRUPTED", "请求被中断");
         } catch (Exception e) {
+            if (circuit != null && !circuitOutcomeRecorded) {
+                circuit.onFailure(System.currentTimeMillis());
+            }
             record(s.id(), appId, origin, status, false, start, e.toString());
             log.warn("数据源 {} 调用失败：{}", s.key(), e.toString());
             throw new ApiException(HttpStatus.BAD_GATEWAY, "SOURCE_FAILED", "数据源调用失败");
@@ -416,11 +502,18 @@ public class DataSourceService {
     }
 
     private final java.util.concurrent.ConcurrentHashMap<String, Long> agwNextAllowedAt = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger agwThrottleOps = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile long lastAgwThrottlePruneMs;
 
     /** AGW 数据面对同一调用者约 2 次/秒；按「项目头+登录名」串行到 500ms 一次，避免 401 协商重试把限流打爆。 */
     private void throttleAgw(String key) throws InterruptedException {
         if (key == null || key.isBlank()) return;
         long now = System.currentTimeMillis();
+        if ((agwThrottleOps.incrementAndGet() & 255) == 0
+                || (agwNextAllowedAt.size() > 256 && now - lastAgwThrottlePruneMs > 5_000L)) {
+            lastAgwThrottlePruneMs = now;
+            agwNextAllowedAt.entrySet().removeIf(e -> e.getValue() <= now);
+        }
         long[] wait = {0};
         agwNextAllowedAt.compute(key, (k, prev) -> {
             long start = prev == null ? now : Math.max(now, prev);
@@ -489,6 +582,17 @@ public class DataSourceService {
             order.add(AgwUserAuthMode.METIS_AUTHENTICATION);
         }
         return List.copyOf(order);
+    }
+
+    private static String hostCircuitKey(String url) {
+        try {
+            URI u = URI.create(url.replace("{", "%7B").replace("}", "%7D"));
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            int port = u.getPort();
+            return host + (port > 0 ? ":" + port : "");
+        } catch (Exception e) {
+            return "default";
+        }
     }
 
     private static String agwAuthCacheKey(String url, boolean hasProjectId) {

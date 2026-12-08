@@ -14,6 +14,8 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Locale;
+import java.util.Set;
 
 /** AES-256-GCM 密文与 HMAC 预览签名工具：加密单体应用环境变量/数据库凭证，并签发隔离域名预览令牌。 */
 @Component
@@ -21,6 +23,14 @@ public class ServiceCrypto {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ServiceCrypto.class);
     private static final String DEFAULT_DEV_SECRET = "zhiye-dev-cloud-secret-change-me";
     private static final String LEGACY_CLOUD_DEV_SECRET = "zhiye-cloud-dev-secret";
+    private static final int MIN_PROD_SECRET_LENGTH = 24;
+    private static final Set<String> WEAK_DEV_SECRETS = Set.of(
+            DEFAULT_DEV_SECRET,
+            LEGACY_CLOUD_DEV_SECRET,
+            "dev",
+            "changeme",
+            "secret"
+    );
     private static final SecureRandom RNG = new SecureRandom();
     private final String baseSecret;
     private final SecretKeySpec key;
@@ -42,12 +52,13 @@ public class ServiceCrypto {
                 String envSecret = System.getenv("ZHIYE_CLOUD_SECRET");
                 if (envSecret != null && !envSecret.isBlank()) raw = envSecret;
             }
-            boolean isDefault = raw == null || raw.isBlank()
-                    || DEFAULT_DEV_SECRET.equals(raw)
-                    || LEGACY_CLOUD_DEV_SECRET.equals(raw)
-                    || "dev".equals(raw);
-            if (isDefault && prodStrict) {
-                throw new IllegalStateException("生产环境必须设置 ZHIYE_CLOUD_SECRET（zhiye.cloud.secret），禁止使用默认开发密钥");
+            String trimmed = raw == null ? "" : raw.trim();
+            boolean isDefault = trimmed.isEmpty()
+                    || WEAK_DEV_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT));
+            boolean tooShort = trimmed.length() < MIN_PROD_SECRET_LENGTH;
+            if (prodStrict && (isDefault || tooShort)) {
+                throw new IllegalStateException("生产环境必须设置强度足够的 ZHIYE_CLOUD_SECRET（zhiye.cloud.secret），禁止为空、使用默认开发密钥或长度不足 "
+                        + MIN_PROD_SECRET_LENGTH + " 字符");
             }
             String base = raw == null || raw.isBlank() ? "dev" : raw;
             this.baseSecret = base;

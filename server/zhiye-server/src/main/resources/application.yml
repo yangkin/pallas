@@ -6,6 +6,10 @@ spring:
   threads:
     virtual:
       enabled: true
+  task:
+    scheduling:
+      pool:
+        size: ${ZHIYE_SCHEDULER_POOL_SIZE:8}
   datasource:
     url: ${ZHIYE_DB_URL:jdbc:postgresql://127.0.0.1:5433/zhiye}
     username: ${ZHIYE_DB_USER:zhiye}
@@ -70,10 +74,23 @@ zhiye:
     sandbox-max-hours: 8
     verify-fix-rounds: 3
     lease-seconds: 30
+    max-queue-depth: ${ZHIYE_TASK_MAX_QUEUE_DEPTH:200}
   workspace:
-    daily-task-limit: 200
+    daily-task-limit: ${ZHIYE_WORKSPACE_DAILY_TASK_LIMIT:200}
     max-concurrent-tasks: ${ZHIYE_WORKSPACE_MAX_CONCURRENT:1}
-    max-apps: 10
+    max-apps: ${ZHIYE_WORKSPACE_MAX_APPS:10}
+    secure-cookie: ${ZHIYE_WORKSPACE_SECURE_COOKIE:false}
+  cloud:
+    query-statement-timeout-ms: ${ZHIYE_CLOUD_QUERY_STATEMENT_TIMEOUT_MS:10000}
+  functions:
+    deno-dir: ${ZHIYE_DENO_DIR:}
+    max-concurrency: ${ZHIYE_FUNCTION_MAX_CONCURRENCY:8}
+    acquire-timeout-ms: ${ZHIYE_FUNCTION_ACQUIRE_TIMEOUT_MS:3000}
+  scripts:
+    max-concurrency: ${ZHIYE_SCRIPT_MAX_CONCURRENCY:4}
+    acquire-timeout-ms: ${ZHIYE_SCRIPT_ACQUIRE_TIMEOUT_MS:3000}
+  assistant:
+    max-concurrency: ${ZHIYE_ASSISTANT_MAX_CONCURRENCY:64}
   database-quota:
     cloud-max-row-bytes: ${ZHIYE_DB_CLOUD_MAX_ROW_BYTES:262144}
     cloud-max-field-bytes: ${ZHIYE_DB_CLOUD_MAX_FIELD_BYTES:131072}
@@ -114,6 +131,7 @@ zhiye:
     mock: ${ZHIYE_FIVESTAR_MOCK:false}
     organization-id: ${ZHIYE_FIVESTAR_ORG:31}
     openclaw-base-url: ${ZHIYE_OPENCLAW_BASE_URL:{self}/mock/openclaw}
+    quota-billing-base-url: ${ZHIYE_QUOTA_BILLING_BASE_URL:}
     llm-gateway-base-url: ${ZHIYE_LLM_GATEWAY_URL:{self}/mock/llm-gateway}
     project-id: ${ZHIYE_FIVESTAR_PROJECT_ID:zhiye}
     internal-token-env: ZHIYE_OPENCLAW_INTERNAL_TOKEN

@@ -88,7 +88,8 @@ public class ServiceProxyHandler {
                 && !cleanPath.startsWith("/api/") && !cleanPath.equals("/api")) {
             Path staticDir = local.staticDir(app.id(), previewMode);
             if (Files.isDirectory(staticDir) && tryServeStatic(staticDir, cleanPath, res, "HEAD".equalsIgnoreCase(req.getMethod()), previewToken, extraHeadHtml)) {
-                manager.recordAccess(app.id());
+                if (previewMode) manager.recordPreviewAccess(app.id());
+                else manager.recordAccess(app.id());
                 return res.getContentType();
             }
         }
@@ -108,7 +109,8 @@ public class ServiceProxyHandler {
             writeError(res, 503, "应用正在启动或已停止", e.getMessage());
             return null;
         }
-        manager.recordAccess(app.id());
+        if (previewMode) manager.recordPreviewAccess(app.id());
+        else manager.recordAccess(app.id());
 
         String query = req.getQueryString();
         String base = endpoint.replaceAll("/+$", "");
@@ -229,6 +231,9 @@ public class ServiceProxyHandler {
                         return null;
                     }
                     lastIo = e;
+                    if (app.slug() != null) {
+                        manager.invalidateRuntimeStatusCache(previewMode ? app.slug() + "-prev" : app.slug());
+                    }
                     if (attempt + 1 >= attempts) break;
                     log.warn("应用后端连接暂不可达，{}ms 后重试 app={} slug={} attempt={}/{}: {}",
                             (attempt + 1) * 700L, app.id(), app.slug(), attempt + 1, attempts - 1, e.getMessage());
@@ -242,6 +247,9 @@ public class ServiceProxyHandler {
                 }
             }
             if (up == null) {
+                if (app.slug() != null) {
+                    manager.invalidateRuntimeStatusCache(previewMode ? app.slug() + "-prev" : app.slug());
+                }
                 writeError(res, 502, "应用服务暂时不可达", "连接应用后端失败：" + (lastIo == null ? "未知错误" : lastIo.getMessage()));
                 return null;
             }

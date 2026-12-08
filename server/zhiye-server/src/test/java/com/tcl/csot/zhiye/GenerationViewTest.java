@@ -1,9 +1,11 @@
 package com.tcl.csot.zhiye;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.tcl.csot.zhiye.service.task.TaskExecutor;
 import com.tcl.csot.zhiye.support.Client;
 import com.tcl.csot.zhiye.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.List;
 import java.util.Map;
@@ -13,6 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** 生成视图：todo 事件与 Task.todos、工具详情（截断 / 补发省略 / 按需加载）、中途补充（steer）、实时工作区文件。 */
 class GenerationViewTest extends IntegrationTest {
+
+    @Autowired TaskExecutor taskExecutor;
 
     @Test
     void todosSteerAndLiveFiles() {
@@ -40,6 +44,8 @@ class GenerationViewTest extends IntegrationTest {
         assertThat(c.post("/api/tasks/" + tid + "/steer", Map.of("text", "长".repeat(2001))).status()).isEqualTo(400);
         JsonNode s = c.ok(c.post("/api/tasks/" + tid + "/steer", Map.of("text", "按钮再大一点")));
         assertThat(s.path("message").path("steer").asBoolean()).isTrue();
+        // 假 runner 消费 steer 后不会自动发 steer_applied 回执，这里显式回报消费回执以匹配真实 runner 协议，避免收尾时把已消费的 steer 误排入下一轮
+        taskExecutor.emitSteerApplied(tid, s.path("steerId").asText(), "按钮再大一点", "consumed");
         JsonNode done = c.waitTask(tid);
         assertThat(done.path("status").asText()).isEqualTo("SUCCEEDED");
         assertThat(done.path("todos").get(1).path("status").asText()).isEqualTo("completed");

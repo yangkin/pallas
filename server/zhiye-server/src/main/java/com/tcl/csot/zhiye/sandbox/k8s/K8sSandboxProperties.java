@@ -1,6 +1,7 @@
 package com.tcl.csot.zhiye.sandbox.k8s;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.util.List;
@@ -82,5 +83,14 @@ public record K8sSandboxProperties(
                             @DefaultValue("2") String cpuLimit,
                             @DefaultValue("4Gi") String memoryRequest,
                             @DefaultValue("4Gi") String memoryLimit,
-                            @DefaultValue("5Gi") String ephemeralStorageLimit) {}
+                            @DefaultValue("1Gi") String ephemeralStorageRequest,
+                            @DefaultValue("5Gi") String ephemeralStorageLimit) {
+        @ConstructorBinding
+        public Resources {}
+
+        public Resources(String cpuRequest, String cpuLimit, String memoryRequest, String memoryLimit,
+                         String ephemeralStorageLimit) {
+            this(cpuRequest, cpuLimit, memoryRequest, memoryLimit, "1Gi", ephemeralStorageLimit);
+        }
+    }
 }

@@ -16,11 +16,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 三层数据库容量治理与防刷保护服务：
@@ -48,6 +51,9 @@ public class DatabaseQuotaService {
     @Autowired(required = false)
     private org.springframework.core.env.Environment springEnv;
 
+    @Autowired(required = false)
+    private PlatformTransactionManager txManager;
+
     public DatabaseQuotaService(JdbcClient jdbc, ZhiyeProperties props, AppRepository apps) {
         this.jdbc = jdbc;
         this.props = props;
@@ -66,10 +72,19 @@ public class DatabaseQuotaService {
                               Instant lastScannedAt, long fetchedAtMs) {}
     private record SchemaMetrics(long totalBytes, long estRows, int tableCount) {}
 
+    private static final long WRITE_WINDOW_IDLE_EVICT_MS = 120_000L;
+    private static final int WRITE_WINDOW_PRUNE_THRESHOLD = 256;
+
     private static final class WriteRateWindow {
         private final ArrayDeque<Long> minuteTimestamps = new ArrayDeque<>();
+        private long lastAccessMs;
+
+        WriteRateWindow(long nowMs) {
+            this.lastAccessMs = nowMs;
+        }
 
         synchronized String tryAcquire(long nowMs, int perSec, int perMin) {
+            this.lastAccessMs = nowMs;
             long minCutoff = nowMs - 60_000L;
             while (!minuteTimestamps.isEmpty() && minuteTimestamps.peekFirst() < minCutoff) {
                 minuteTimestamps.pollFirst();
@@ -92,9 +107,19 @@ public class DatabaseQuotaService {
             minuteTimestamps.addLast(nowMs);
             return null;
         }
+
+        synchronized boolean isIdle(long nowMs) {
+            long minCutoff = nowMs - 60_000L;
+            while (!minuteTimestamps.isEmpty() && minuteTimestamps.peekFirst() < minCutoff) {
+                minuteTimestamps.pollFirst();
+            }
+            return minuteTimestamps.isEmpty() && (nowMs - lastAccessMs) > WRITE_WINDOW_IDLE_EVICT_MS;
+        }
     }
 
     private final ConcurrentHashMap<String, WriteRateWindow> writeRateWindows = new ConcurrentHashMap<>();
+    private final AtomicInteger writeRateChecks = new AtomicInteger();
+    private volatile long lastWindowPruneMs;
     private final ConcurrentHashMap<String, CachedLong> schemaBytesCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CachedLong> tableRowsCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AppDbState> appStateCache = new ConcurrentHashMap<>();
@@ -164,8 +189,18 @@ public class DatabaseQuotaService {
             if (perSec > 0) perSec = Math.max(perSec * 4, 120);
             if (perMin > 0) perMin = Math.max(perMin * 3, 1800);
         }
-        WriteRateWindow win = writeRateWindows.computeIfAbsent(appId, k -> new WriteRateWindow());
-        String err = win.tryAcquire(System.currentTimeMillis(), perSec, perMin);
+        long nowMs = System.currentTimeMillis();
+        if ((writeRateChecks.incrementAndGet() & 255) == 0
+                || (writeRateWindows.size() > WRITE_WINDOW_PRUNE_THRESHOLD && nowMs - lastWindowPruneMs > 10_000L)) {
+            lastWindowPruneMs = nowMs;
+            writeRateWindows.forEach((k, w) -> {
+                if (w.isIdle(nowMs)) {
+                    writeRateWindows.remove(k, w);
+                }
+            });
+        }
+        WriteRateWindow win = writeRateWindows.computeIfAbsent(appId, k -> new WriteRateWindow(nowMs));
+        String err = win.tryAcquire(nowMs, perSec, perMin);
         if (err != null) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "CLOUD_WRITE_RATE_LIMITED", err);
         }
@@ -334,7 +369,20 @@ public class DatabaseQuotaService {
     public void scheduledScan() {
         if (isSiteOnlyProcess()) return;
         try {
-            scanAllSchemas();
+            if (txManager != null) {
+                TransactionTemplate tt = new TransactionTemplate(txManager);
+                tt.executeWithoutResult(status -> {
+                    Boolean acquired = jdbc.sql("select pg_try_advisory_xact_lock(hashtext('db_quota_scheduled_scan'))")
+                            .query(Boolean.class).single();
+                    if (!Boolean.TRUE.equals(acquired)) {
+                        log.debug("跳过数据库容量定时巡检：其他副本正在执行巡检");
+                        return;
+                    }
+                    scanAllSchemas();
+                });
+            } else {
+                scanAllSchemas();
+            }
         } catch (Exception e) {
             log.warn("定时扫描数据库容量配额失败: {}", e.getMessage());
         }

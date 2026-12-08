@@ -16,16 +16,18 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 @Service
 public class AgwClientTokenService {
+    private static final int MAX_CACHE_ENTRIES = 500;
     private record Cached(String token, long refreshAt) {}
 
     private final AgwClientProperties props;
     private final HttpClient http;
     private final ConcurrentHashMap<String, Cached> agwCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Cached> metisCache = new ConcurrentHashMap<>();
-    private final Object lock = new Object();
+    private final ConcurrentHashMap<String, ReentrantLock> keyLocks = new ConcurrentHashMap<>();
 
     public AgwClientTokenService(AgwClientProperties props) {
         this.props = props;
@@ -69,31 +71,71 @@ public class AgwClientTokenService {
 
     private String authorization(String loginName) {
         String cacheKey = cacheKey(loginName);
+        long now = System.currentTimeMillis();
         Cached hit = agwCache.get(cacheKey);
-        if (hit != null && hit.refreshAt() > System.currentTimeMillis()) return hit.token();
-        synchronized (lock) {
+        if (hit != null && hit.refreshAt() > now) return hit.token();
+        ReentrantLock keyLock = keyLocks.computeIfAbsent(cacheKey, k -> new ReentrantLock());
+        keyLock.lock();
+        try {
+            now = System.currentTimeMillis();
             hit = agwCache.get(cacheKey);
-            if (hit != null && hit.refreshAt() > System.currentTimeMillis()) return hit.token();
+            if (hit != null && hit.refreshAt() > now) return hit.token();
             String agwToken = exchange(metisAccessToken(loginName));
             long refreshAt = jwtExpiry(agwToken, System.currentTimeMillis() + 300_000) - 60_000;
             agwCache.put(cacheKey, new Cached(agwToken, refreshAt));
+            pruneCachesIfNeeded(System.currentTimeMillis());
             return agwToken;
+        } finally {
+            keyLock.unlock();
         }
     }
 
     private String metisAccessToken(String loginName) {
         String cacheKey = cacheKey(loginName);
+        long now = System.currentTimeMillis();
         Cached hit = metisCache.get(cacheKey);
-        if (hit != null && hit.refreshAt() > System.currentTimeMillis()) return hit.token();
-        synchronized (lock) {
+        if (hit != null && hit.refreshAt() > now) return hit.token();
+        ReentrantLock keyLock = keyLocks.computeIfAbsent("metis:" + cacheKey, k -> new ReentrantLock());
+        keyLock.lock();
+        try {
+            now = System.currentTimeMillis();
             hit = metisCache.get(cacheKey);
-            if (hit != null && hit.refreshAt() > System.currentTimeMillis()) return hit.token();
+            if (hit != null && hit.refreshAt() > now) return hit.token();
             JsonNode metis = requestMetisToken(loginName);
             String token = metis.path("access_token").asText("").trim();
             if (token.isEmpty()) throw unavailable();
             long refreshAt = System.currentTimeMillis() + Math.max(1, metis.path("expires_in").asLong(300) - 60) * 1000L;
             metisCache.put(cacheKey, new Cached(token, refreshAt));
+            pruneCachesIfNeeded(System.currentTimeMillis());
             return token;
+        } finally {
+            keyLock.unlock();
+        }
+    }
+
+    private void pruneCachesIfNeeded(long now) {
+        if (agwCache.size() > MAX_CACHE_ENTRIES) {
+            agwCache.entrySet().removeIf(e -> e.getValue().refreshAt() <= now);
+            if (agwCache.size() > MAX_CACHE_ENTRIES * 2) {
+                agwCache.clear();
+            }
+        }
+        if (metisCache.size() > MAX_CACHE_ENTRIES) {
+            metisCache.entrySet().removeIf(e -> e.getValue().refreshAt() <= now);
+            if (metisCache.size() > MAX_CACHE_ENTRIES * 2) {
+                metisCache.clear();
+            }
+        }
+        if (keyLocks.size() > MAX_CACHE_ENTRIES) {
+            boolean forceUnlocked = keyLocks.size() > MAX_CACHE_ENTRIES * 4;
+            keyLocks.entrySet().removeIf(e -> {
+                ReentrantLock l = e.getValue();
+                if (l.isLocked() || l.hasQueuedThreads()) return false;
+                if (forceUnlocked) return true;
+                String k = e.getKey();
+                String rawKey = k.startsWith("metis:") ? k.substring("metis:".length()) : k;
+                return !agwCache.containsKey(rawKey) && !metisCache.containsKey(rawKey);
+            });
         }
     }
 

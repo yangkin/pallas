@@ -10,7 +10,10 @@ import com.tcl.csot.zhiye.service.ops.PlatformLogService;
 import com.tcl.csot.zhiye.service.repo.GitService;
 import com.tcl.csot.zhiye.util.Db;
 import com.tcl.csot.zhiye.util.Ids;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -19,6 +22,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
@@ -45,6 +50,19 @@ public class ScriptRunnerService {
     private final JdbcClient jdbc;
     @Autowired(required = false)
     private PlatformLogService platformLogs;
+    private volatile int maxConcurrency = 4;
+    private volatile long acquireTimeoutMs = 3000L;
+    private volatile Semaphore concurrencyLimiter = new Semaphore(4);
+    private final AtomicInteger activeRuns = new AtomicInteger(0);
+    private final AtomicLong rejectedRuns = new AtomicLong(0L);
+    private final ExecutorService ioPool = new ThreadPoolExecutor(
+            0, 64, 60L, TimeUnit.SECONDS,
+            new SynchronousQueue<>(),
+            r -> {
+                Thread t = new Thread(r, "script-runner-io");
+                t.setDaemon(true);
+                return t;
+            });
 
     public ScriptRunnerService(AppRepository apps, VersionRepository versions, GitService git,
                                ZhiyeProperties props, JdbcClient jdbc) {
@@ -53,6 +71,36 @@ public class ScriptRunnerService {
         this.git = git;
         this.props = props;
         this.jdbc = jdbc;
+    }
+
+    @Value("${zhiye.scripts.max-concurrency:4}")
+    public void setMaxConcurrency(int maxConcurrency) {
+        int bounded = Math.max(1, maxConcurrency);
+        this.maxConcurrency = bounded;
+        this.concurrencyLimiter = new Semaphore(bounded);
+    }
+
+    @Value("${zhiye.scripts.acquire-timeout-ms:3000}")
+    public void setAcquireTimeoutMs(long acquireTimeoutMs) {
+        this.acquireTimeoutMs = Math.max(0L, acquireTimeoutMs);
+    }
+
+    public void setConcurrencyForTest(int max, long timeoutMs) {
+        int bounded = Math.max(0, max);
+        this.maxConcurrency = bounded;
+        this.acquireTimeoutMs = Math.max(0L, timeoutMs);
+        this.concurrencyLimiter = new Semaphore(bounded);
+    }
+
+    public int activeRuns() { return activeRuns.get(); }
+
+    public int maxConcurrency() { return maxConcurrency; }
+
+    public long rejectedRuns() { return rejectedRuns.get(); }
+
+    @PreDestroy
+    public void shutdownIoPool() {
+        ioPool.shutdownNow();
     }
 
     public Map<String, Object> inspect(String ws, String appId, String versionId) throws Exception {
@@ -129,13 +177,27 @@ public class ScriptRunnerService {
         int timeout = timeoutSec == null ? DEFAULT_TIMEOUT_SEC : Math.max(1, Math.min(timeoutSec, MAX_TIMEOUT_SEC));
         List<String> parsedArgs = parseArgs(argsText);
 
+        final Semaphore limiter = this.concurrencyLimiter;
+        boolean acquired;
+        try {
+            acquired = limiter.tryAcquire(this.acquireTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            rejectedRuns.incrementAndGet();
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "SCRIPT_CONCURRENCY_LIMIT", "脚本运行并发繁忙，请稍后重试");
+        }
+        if (!acquired) {
+            rejectedRuns.incrementAndGet();
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "SCRIPT_CONCURRENCY_LIMIT", "脚本运行并发繁忙，请稍后重试");
+        }
+        activeRuns.incrementAndGet();
+
         String runId = Ids.newId("srun");
         Path runDir = props.runtimePath().resolve("script-runs").resolve(runId);
         Path dataDir = props.runtimePath().resolve("scripts").resolve(app.id()).resolve("data");
-        Files.createDirectories(runDir);
-        Files.createDirectories(dataDir);
-
         try {
+            Files.createDirectories(runDir);
+            Files.createDirectories(dataDir);
             git.checkout(app.id(), ver.gitCommit(), runDir, "script");
             Path realRunDir = runDir.toRealPath();
             Path scriptPath = runDir.resolve(rel).normalize();
@@ -163,6 +225,9 @@ public class ScriptRunnerService {
             // 严格清空继承自 zhiye-api 的进程环境，防止脚本读取 ZHIYE_DB_PASSWORD / ZHIYE_CLOUD_SECRET / LLM API Key 等平台密钥
             initCleanEnv(env, runDir);
             augmentPath(env);
+            if ("node".equals(runtime)) {
+                env.putIfAbsent("NODE_OPTIONS", "--max-old-space-size=256");
+            }
             env.put("PYTHONUNBUFFERED", "1");
             env.put("PYTHONIOENCODING", "utf-8");
             env.put("DATA_DIR", dataDir.toAbsolutePath().toString());
@@ -199,15 +264,16 @@ public class ScriptRunnerService {
                 try { proc.getOutputStream().close(); } catch (IOException ignored) {}
             }
 
-            ExecutorService ioPool = Executors.newFixedThreadPool(2);
             boolean timedOut;
             int durationMs;
             Integer exitCode;
             String stdout = "";
             String stderr = "";
+            Future<String> outFut = null;
+            Future<String> errFut = null;
             try {
-                Future<String> outFut = ioPool.submit(() -> readCapped(proc.getInputStream(), MAX_OUTPUT_BYTES));
-                Future<String> errFut = ioPool.submit(() -> readCapped(proc.getErrorStream(), MAX_OUTPUT_BYTES));
+                outFut = ioPool.submit(() -> readCapped(proc.getInputStream(), MAX_OUTPUT_BYTES));
+                errFut = ioPool.submit(() -> readCapped(proc.getErrorStream(), MAX_OUTPUT_BYTES));
 
                 boolean finished = proc.waitFor(timeout, TimeUnit.SECONDS);
                 timedOut = !finished;
@@ -230,7 +296,8 @@ public class ScriptRunnerService {
                         proc.destroyForcibly();
                     } catch (Exception ignored) {}
                 }
-                ioPool.shutdownNow();
+                if (outFut != null) outFut.cancel(true);
+                if (errFut != null) errFut.cancel(true);
             }
 
             if (timedOut) {
@@ -271,6 +338,8 @@ public class ScriptRunnerService {
             return res;
         } finally {
             try { GitService.deleteRecursively(runDir); } catch (Exception ignored) {}
+            activeRuns.decrementAndGet();
+            limiter.release();
         }
     }
 

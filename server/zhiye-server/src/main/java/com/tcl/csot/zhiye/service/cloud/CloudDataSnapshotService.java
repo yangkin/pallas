@@ -1,5 +1,7 @@
 package com.tcl.csot.zhiye.service.cloud;
 
+import com.fasterxml.jackson.core.JsonEncoding;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.tcl.csot.zhiye.entity.AppRow;
@@ -14,14 +16,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -44,6 +51,9 @@ public class CloudDataSnapshotService {
     private static final int MAX_SNAPSHOTS_PER_APP = 20;
     private static final long MAX_SNAPSHOT_TOTAL_ROWS = 10_000L;
     private static final int MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024;
+    private static final int RESTORE_BATCH_SIZE = 500;
+    private static final int CAPTURE_FETCH_SIZE = 200;
+    private static final int SNAPSHOT_STATEMENT_TIMEOUT_MS = 30_000;
     /** v2：按 PostgreSQL 列类型精确区分 timestamp（无时区本地墙钟 ISO）、timestamptz（UTC 瞬时 ISO）与 date（YYYY-MM-DD） */
     public static final int CURRENT_FORMAT_VERSION = 2;
     private static final DateTimeFormatter LOCAL_DT_BASE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
@@ -99,12 +109,59 @@ public class CloudDataSnapshotService {
     private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
     @Autowired(required = false)
     private PlatformTransactionManager txManager;
+    @Autowired(required = false)
+    private JdbcTemplate jdbcTemplate;
 
     /** 仅用于集成测试可控时序：在加锁后、备份后/清表前回调 */
     private volatile Consumer<String> restorePhaseHook;
+    private volatile int maxSnapshotBytes = MAX_SNAPSHOT_BYTES;
 
     public void setRestorePhaseHookForTest(Consumer<String> hook) {
         this.restorePhaseHook = hook;
+    }
+
+    public void setMaxSnapshotBytesForTest(int maxBytes) {
+        this.maxSnapshotBytes = maxBytes <= 0 ? MAX_SNAPSHOT_BYTES : maxBytes;
+    }
+
+    private static final class SnapshotOversizeException extends RuntimeException {
+        SnapshotOversizeException() { super("snapshot exceeded max bytes"); }
+    }
+
+    private static final class SnapshotRowLimitException extends RuntimeException {
+        final long rows;
+
+        SnapshotRowLimitException(long rows) {
+            super("snapshot exceeded max rows");
+            this.rows = rows;
+        }
+    }
+
+    private static final class BoundedByteArrayOutputStream extends ByteArrayOutputStream {
+        private final int maxBytes;
+
+        BoundedByteArrayOutputStream(int maxBytes) {
+            super(Math.min(64 * 1024, Math.max(256, maxBytes)));
+            this.maxBytes = maxBytes;
+        }
+
+        private void ensureCapacity(int add) {
+            if ((long) this.count + add > maxBytes) {
+                throw new SnapshotOversizeException();
+            }
+        }
+
+        @Override
+        public synchronized void write(int b) {
+            ensureCapacity(1);
+            super.write(b);
+        }
+
+        @Override
+        public synchronized void write(byte[] b, int off, int len) {
+            ensureCapacity(len);
+            super.write(b, off, len);
+        }
     }
 
     public CloudDataSnapshotService(JdbcClient jdbc, AppRepository apps, VersionRepository versions, CloudService cloud) {
@@ -277,28 +334,124 @@ public class CloudDataSnapshotService {
         if (!cloud.isOn(app.id())) {
             throw new ApiException(HttpStatus.CONFLICT, "CLOUD_DISABLED", "该应用尚未启用云数据库，没有可备份的业务数据");
         }
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            jdbc.sql("set local statement_timeout = '" + SNAPSHOT_STATEMENT_TIMEOUT_MS + "ms'").update();
+            return captureInTx(app, triggerKind, label, actor, failIfOversize, strictForRestore, preserveSnapId);
+        }
+        if (txManager != null) {
+            TransactionTemplate tt = new TransactionTemplate(txManager);
+            return tt.execute(st -> {
+                jdbc.sql("set local statement_timeout = '" + SNAPSHOT_STATEMENT_TIMEOUT_MS + "ms'").update();
+                return captureInTx(app, triggerKind, label, actor, failIfOversize, strictForRestore, preserveSnapId);
+            });
+        }
+        return captureInTx(app, triggerKind, label, actor, failIfOversize, strictForRestore, preserveSnapId);
+    }
+
+    private Map<String, Object> captureInTx(AppRow app, String triggerKind, String label, String actor,
+                                            boolean failIfOversize, boolean strictForRestore, String preserveSnapId) {
         CloudService.Cloud c = cloud.forSite(app.id());
         // 读取物理 schema 下所有已登记云表（覆盖草稿与线上共同存在的全部表）
         List<String> tableNames = jdbc.sql("select name from app_cloud_table where app_id = ? order by name")
                 .param(app.id()).query(String.class).list();
         Map<String, Long> counts = new LinkedHashMap<>();
-        Map<String, List<Map<String, Object>>> data = new LinkedHashMap<>();
-        long totalRows = 0L;
-        for (String name : tableNames) {
-            String q = "\"" + c.schema() + "\".\"" + name + "\"";
-            Long cnt;
-            try {
-                cnt = jdbc.sql("select count(*) from " + q).query(Long.class).single();
-            } catch (Exception e) {
-                if (strictForRestore) {
-                    throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_FAILED",
-                            "恢复前自动备份失败（读取数据表 " + name + " 失败：" + briefError(e) + "）。系统未执行恢复，原表业务数据已完全保留。");
+        long estimatedTotalRows = 0L;
+        long[] actualTotalRows = {0L};
+        int byteLimit = this.maxSnapshotBytes;
+        BoundedByteArrayOutputStream baos = new BoundedByteArrayOutputStream(byteLimit);
+        try (JsonGenerator gen = Json.M.getFactory().createGenerator(baos, JsonEncoding.UTF8)) {
+            gen.disable(JsonGenerator.Feature.AUTO_CLOSE_JSON_CONTENT);
+            gen.writeStartObject();
+            for (String name : tableNames) {
+                Map<String, String> colTypes = existingPhysicalColumns(c.schema(), name);
+                if (colTypes.isEmpty() && !strictForRestore) {
+                    continue;
                 }
-                continue;
+                String q = "\"" + c.schema() + "\".\"" + name + "\"";
+                Long cnt;
+                try {
+                    cnt = jdbc.sql("select count(*) from " + q).query(Long.class).single();
+                } catch (Exception e) {
+                    if (strictForRestore) {
+                        throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_FAILED",
+                                "恢复前自动备份失败（读取数据表 " + name + " 失败：" + briefError(e) + "）。系统未执行恢复，原表业务数据已完全保留。");
+                    }
+                    continue;
+                }
+                long n = cnt == null ? 0L : cnt;
+                estimatedTotalRows += n;
+                if (estimatedTotalRows > MAX_SNAPSHOT_TOTAL_ROWS) {
+                    throw new SnapshotRowLimitException(estimatedTotalRows);
+                }
+
+                gen.writeArrayFieldStart(name);
+                long[] tableRowCount = {0L};
+                RowCallbackHandler rch = rs -> {
+                    long nextTotal = actualTotalRows[0] + tableRowCount[0] + 1;
+                    if (nextTotal > MAX_SNAPSHOT_TOTAL_ROWS) {
+                        throw new SnapshotRowLimitException(nextTotal);
+                    }
+                    Map<String, Object> row = readRowTyped(rs, colTypes);
+                    try {
+                        Json.M.writeValue(gen, row);
+                    } catch (SnapshotOversizeException ov) {
+                        throw ov;
+                    } catch (Exception ex) {
+                        if (isOversize(ex)) throw new SnapshotOversizeException();
+                        throw new IllegalStateException(ex);
+                    }
+                    tableRowCount[0]++;
+                };
+                String selectSql = "select * from " + q + " order by id asc";
+                try {
+                    if (jdbcTemplate != null) {
+                        jdbcTemplate.query(con -> {
+                            var ps = con.prepareStatement(selectSql, ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+                            ps.setFetchSize(CAPTURE_FETCH_SIZE);
+                            return ps;
+                        }, rch);
+                    } else {
+                        jdbc.sql(selectSql).query(rch);
+                    }
+                } catch (SnapshotOversizeException | SnapshotRowLimitException limitEx) {
+                    throw limitEx;
+                } catch (Exception e) {
+                    if (isOversize(e)) throw new SnapshotOversizeException();
+                    SnapshotRowLimitException rl = findRowLimit(e);
+                    if (rl != null) throw rl;
+                    if (strictForRestore) {
+                        throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_FAILED",
+                                "恢复前自动备份失败（导出数据表 " + name + " 记录失败：" + briefError(e) + "）。系统未执行恢复，原表业务数据已完全保留。");
+                    }
+                    throw e;
+                }
+                gen.writeEndArray();
+                counts.put(name, tableRowCount[0]);
+                actualTotalRows[0] += tableRowCount[0];
             }
-            long n = cnt == null ? 0L : cnt;
-            totalRows += n;
-            if (totalRows > MAX_SNAPSHOT_TOTAL_ROWS) {
+            gen.writeEndObject();
+            gen.flush();
+        } catch (SnapshotRowLimitException rowLim) {
+            if (strictForRestore) {
+                throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_OVERSIZE",
+                        "恢复前自动备份失败：当前业务数据超过 " + MAX_SNAPSHOT_TOTAL_ROWS + " 行上限，无法生成恢复前快照。系统未执行恢复，原表业务数据已完全保留；请先按表导出 CSV 备份。");
+            }
+            if (failIfOversize) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "SNAPSHOT_OVERSIZE",
+                        "业务数据超过 " + MAX_SNAPSHOT_TOTAL_ROWS + " 行，暂不支持页面快照，请使用 CSV 导出备份");
+            }
+            log.info("跳过超大自动快照 app={} totalRows={}", app.id(), rowLim.rows);
+            return null;
+        } catch (SnapshotOversizeException ov) {
+            return handleOversizeBytes(app.id(), byteLimit, failIfOversize, strictForRestore);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            if (isOversize(e)) {
+                return handleOversizeBytes(app.id(), byteLimit, failIfOversize, strictForRestore);
+            }
+            SnapshotRowLimitException rl = findRowLimit(e);
+            if (rl != null) {
                 if (strictForRestore) {
                     throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_OVERSIZE",
                             "恢复前自动备份失败：当前业务数据超过 " + MAX_SNAPSHOT_TOTAL_ROWS + " 行上限，无法生成恢复前快照。系统未执行恢复，原表业务数据已完全保留；请先按表导出 CSV 备份。");
@@ -307,36 +460,14 @@ public class CloudDataSnapshotService {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "SNAPSHOT_OVERSIZE",
                             "业务数据超过 " + MAX_SNAPSHOT_TOTAL_ROWS + " 行，暂不支持页面快照，请使用 CSV 导出备份");
                 }
-                log.info("跳过超大自动快照 app={} totalRows={}", app.id(), totalRows);
                 return null;
             }
-            Map<String, String> colTypes = existingPhysicalColumns(c.schema(), name);
-            List<Map<String, Object>> rows;
-            try {
-                rows = jdbc.sql("select * from " + q + " order by id asc")
-                        .query((rs, i) -> readRowTyped(rs, colTypes)).list();
-            } catch (Exception e) {
-                if (strictForRestore) {
-                    throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_FAILED",
-                            "恢复前自动备份失败（导出数据表 " + name + " 记录失败：" + briefError(e) + "）。系统未执行恢复，原表业务数据已完全保留。");
-                }
-                throw e;
-            }
-            counts.put(name, (long) rows.size());
-            data.put(name, rows);
+            throw e instanceof RuntimeException re ? re : new IllegalStateException(e);
         }
-        String dataJson = Json.write(data);
-        if (dataJson.getBytes(StandardCharsets.UTF_8).length > MAX_SNAPSHOT_BYTES) {
-            if (strictForRestore) {
-                throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_OVERSIZE",
-                        "恢复前自动备份失败：当前业务数据体积超过 15 MB 上限，无法生成恢复前快照。系统未执行恢复，原表业务数据已完全保留；请先按表导出 CSV 备份。");
-            }
-            if (failIfOversize) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "SNAPSHOT_OVERSIZE",
-                        "快照体积超过 15 MB 上限，请按表导出 CSV 备份");
-            }
-            return null;
-        }
+
+        String dataJson = baos.toString(StandardCharsets.UTF_8);
+        baos = null;
+        long totalRows = actualTotalRows[0];
         String verId = app.publishedVersionId() != null ? app.publishedVersionId() : app.currentVersionId();
         Integer verNum = verId == null ? null : versions.find(verId).map(VersionRow::number).orElse(null);
         String capturedZone = ZoneId.systemDefault().getId();
@@ -362,6 +493,39 @@ public class CloudDataSnapshotService {
         out.put("capturedZone", capturedZone);
         out.put("createdBy", actor);
         return out;
+    }
+
+    private Map<String, Object> handleOversizeBytes(String appId, int byteLimit, boolean failIfOversize, boolean strictForRestore) {
+        if (strictForRestore) {
+            throw new ApiException(HttpStatus.CONFLICT, "PRE_RESTORE_BACKUP_OVERSIZE",
+                    "恢复前自动备份失败：当前业务数据体积超过 15 MB 上限，无法生成恢复前快照。系统未执行恢复，原表业务数据已完全保留；请先按表导出 CSV 备份。");
+        }
+        if (failIfOversize) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "SNAPSHOT_OVERSIZE",
+                    "快照体积超过 15 MB 上限，请按表导出 CSV 备份");
+        }
+        log.info("跳过超大体积自动快照 app={} maxBytes={}", appId, byteLimit);
+        return null;
+    }
+
+    private static boolean isOversize(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof SnapshotOversizeException) return true;
+            if (cur.getCause() == cur) break;
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static SnapshotRowLimitException findRowLimit(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof SnapshotRowLimitException rl) return rl;
+            if (cur.getCause() == cur) break;
+            cur = cur.getCause();
+        }
+        return null;
     }
 
     private static String briefError(Throwable t) {
@@ -393,8 +557,9 @@ public class CloudDataSnapshotService {
                     "当前应用正在执行另一笔业务数据恢复，请等待其完成后刷新查看最终结果，无需重复发起。");
         }
 
+        // 仅先读取快照元数据（不把目标快照大 data_json 提前载入堆内存，避免与恢复前备份重叠占内存）
         var snapOpt = jdbc.sql("""
-                select id, label, trigger_kind, version_number, table_counts, total_rows, data_json,
+                select id, label, trigger_kind, version_number, table_counts, total_rows,
                        format_version, captured_zone, created_at
                 from app_cloud_data_snapshot
                 where id = ? and app_id = ?
@@ -405,7 +570,6 @@ public class CloudDataSnapshotService {
             sm.put("triggerKind", rs.getString("trigger_kind"));
             sm.put("tableCounts", rs.getString("table_counts"));
             sm.put("totalRows", rs.getLong("total_rows"));
-            sm.put("dataJson", rs.getString("data_json"));
             int fv = rs.getInt("format_version");
             sm.put("formatVersion", rs.wasNull() ? 1 : fv);
             sm.put("capturedZone", rs.getString("captured_zone"));
@@ -417,19 +581,36 @@ public class CloudDataSnapshotService {
         ZoneId compatZone = resolveZone(snap.get("capturedZone") == null ? null : String.valueOf(snap.get("capturedZone")));
 
         CloudService.Cloud c = cloud.forSite(appId);
-        JsonNode dataNode = Json.read(String.valueOf(snap.get("dataJson")));
 
         // 2. 在恢复前备份读取之前，按表名字典序对所有已存在的物理表统一加 ACCESS EXCLUSIVE 锁，
         // 彻底封死「备份完成后、清表前」并发写入导致记录静默丢失的窗口（且确定性排序避免死锁）。
         TreeSet<String> lockTables = new TreeSet<>(jdbc.sql("select name from app_cloud_table where app_id = ? order by name")
                 .param(appId).query(String.class).list());
-        if (dataNode != null && dataNode.isObject()) {
-            dataNode.fieldNames().forEachRemaining(n -> {
-                if (n.matches("[a-z_][a-z0-9_]{0,62}")) lockTables.add(n);
+        String tableCountsRaw = snap.get("tableCounts") == null ? null : String.valueOf(snap.get("tableCounts"));
+        boolean derivedFromCounts = false;
+        if (tableCountsRaw != null && !tableCountsRaw.isBlank()) {
+            try {
+                JsonNode tcNode = Json.read(tableCountsRaw);
+                if (tcNode != null && tcNode.isObject() && !tcNode.isEmpty()) {
+                    tcNode.fieldNames().forEachRemaining(n -> {
+                        if (n.matches("[a-z_][a-z0-9_]{0,62}")) lockTables.add(n);
+                    });
+                    derivedFromCounts = true;
+                }
+            } catch (Exception ignored) { }
+        }
+        if (!derivedFromCounts) {
+            jdbc.sql("""
+                    select jsonb_object_keys(data_json)
+                    from app_cloud_data_snapshot
+                    where id = ? and app_id = ? and jsonb_typeof(data_json) = 'object'
+                    """).params(snapId, appId).query(String.class).list().forEach(n -> {
+                if (n != null && n.matches("[a-z_][a-z0-9_]{0,62}")) lockTables.add(n);
             });
         }
         try {
             jdbc.sql("set local lock_timeout = '5s'").update();
+            jdbc.sql("set local statement_timeout = '" + SNAPSHOT_STATEMENT_TIMEOUT_MS + "ms'").update();
             for (String tbl : lockTables) {
                 if (!existingPhysicalColumns(c.schema(), tbl).isEmpty()) {
                     jdbc.sql("lock table \"" + c.schema() + "\".\"" + tbl + "\" in access exclusive mode").update();
@@ -448,6 +629,12 @@ public class CloudDataSnapshotService {
         Map<String, Object> preBackup = captureRequiredForRestore(app, "恢复业务数据前自动备份", actor, snapId);
         if (hook != null) hook.accept("after_backup_before_truncate");
 
+        // 4. 仅在恢复前备份成功后才读取并解析目标快照 data_json，解析后立即释放原始字符串
+        String rawDataJson = jdbc.sql("select data_json::text from app_cloud_data_snapshot where id = ? and app_id = ?")
+                .params(snapId, appId).query(String.class).optional().orElse(null);
+        JsonNode dataNode = rawDataJson == null ? null : Json.read(rawDataJson);
+        rawDataJson = null;
+
         Map<String, Long> restoredCounts = new LinkedHashMap<>();
         long restoredTotal = 0L;
         boolean legacyTimestampCompatApplied = false;
@@ -463,43 +650,69 @@ public class CloudDataSnapshotService {
                 if (pgCols.isEmpty()) continue;
 
                 String q = "\"" + c.schema() + "\".\"" + tableName + "\"";
+                if (!lockTables.contains(tableName)) {
+                    jdbc.sql("lock table " + q + " in access exclusive mode").update();
+                    lockTables.add(tableName);
+                }
                 jdbc.sql("truncate table " + q + " restart identity").update();
 
                 long inserted = 0L;
                 long maxId = 0L;
+                List<String> currentCols = null;
+                String currentSql = null;
+                List<String[]> batchArgs = new ArrayList<>(RESTORE_BATCH_SIZE);
+
                 for (JsonNode rowNode : rowsArr) {
                     if (!rowNode.isObject()) continue;
-                    StringBuilder cols = new StringBuilder();
-                    StringBuilder marks = new StringBuilder();
-                    List<Object> params = new ArrayList<>();
-                    var rit = rowNode.fields();
+                    List<String> rowCols = new ArrayList<>();
+                    var rit = rowNode.fieldNames();
                     while (rit.hasNext()) {
-                        var ce = rit.next();
-                        String col = ce.getKey();
+                        String col = rit.next();
+                        if (pgCols.containsKey(col)) {
+                            rowCols.add(col);
+                        }
+                    }
+                    if (rowCols.isEmpty()) continue;
+
+                    if (!rowCols.equals(currentCols)) {
+                        flushRestoreBatch(currentSql, batchArgs);
+                        currentCols = rowCols;
+                        StringBuilder cols = new StringBuilder();
+                        StringBuilder marks = new StringBuilder();
+                        for (int idx = 0; idx < rowCols.size(); idx++) {
+                            String col = rowCols.get(idx);
+                            if (idx > 0) { cols.append(", "); marks.append(", "); }
+                            cols.append("\"").append(col).append("\"");
+                            marks.append("?::").append(pgCols.get(col));
+                        }
+                        currentSql = "insert into " + q + " (" + cols + ") values (" + marks + ")";
+                    }
+
+                    String[] params = new String[rowCols.size()];
+                    for (int idx = 0; idx < rowCols.size(); idx++) {
+                        String col = rowCols.get(idx);
                         String pgType = pgCols.get(col);
-                        if (pgType == null) continue;
-                        if (cols.length() > 0) { cols.append(", "); marks.append(", "); }
-                        cols.append("\"").append(col).append("\"");
-                        JsonNode val = ce.getValue();
+                        JsonNode val = rowNode.get(col);
                         if (val == null || val.isNull()) {
-                            marks.append("null");
+                            params[idx] = null;
                         } else {
-                            marks.append("?::").append(pgType);
                             String rawVal = (val.isObject() || val.isArray()) ? Json.write(val) : val.asText();
                             NormalizedValue nv = normalizeForRestore(pgType, rawVal, formatVersion, compatZone);
                             if (nv.legacyCompatApplied()) legacyTimestampCompatApplied = true;
-                            params.add(nv.value());
+                            params[idx] = nv.value();
                             if ("id".equals(col)) {
                                 try { maxId = Math.max(maxId, Long.parseLong(nv.value())); } catch (Exception ignored) { }
                             }
                         }
                     }
-                    if (cols.length() > 0) {
-                        jdbc.sql("insert into " + q + " (" + cols + ") values (" + marks + ")")
-                                .params(params.toArray()).update();
-                        inserted++;
+                    batchArgs.add(params);
+                    inserted++;
+                    if (batchArgs.size() >= RESTORE_BATCH_SIZE) {
+                        flushRestoreBatch(currentSql, batchArgs);
                     }
                 }
+                flushRestoreBatch(currentSql, batchArgs);
+
                 if (maxId > 0) {
                     jdbc.sql("select setval(pg_get_serial_sequence(?, 'id'), ?, true)")
                             .params(q, maxId).query(Long.class).optional();
@@ -527,6 +740,32 @@ public class CloudDataSnapshotService {
             res.put("compatZone", compatZone.getId());
         }
         return res;
+    }
+
+    private void flushRestoreBatch(String sql, List<String[]> batchArgs) {
+        if (sql == null || batchArgs.isEmpty()) return;
+        if (jdbcTemplate != null) {
+            List<String[]> snapshot = List.copyOf(batchArgs);
+            jdbcTemplate.batchUpdate(sql, new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
+                @Override
+                public void setValues(java.sql.PreparedStatement ps, int i) throws java.sql.SQLException {
+                    String[] row = snapshot.get(i);
+                    for (int c = 0; c < row.length; c++) {
+                        ps.setString(c + 1, row[c]);
+                    }
+                }
+
+                @Override
+                public int getBatchSize() {
+                    return snapshot.size();
+                }
+            });
+        } else {
+            for (String[] args : batchArgs) {
+                jdbc.sql(sql).params((Object[]) args).update();
+            }
+        }
+        batchArgs.clear();
     }
 
     private Map<String, String> existingPhysicalColumns(String schema, String table) {

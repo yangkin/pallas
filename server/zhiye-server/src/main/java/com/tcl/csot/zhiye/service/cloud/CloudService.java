@@ -26,6 +26,22 @@ import java.util.*;
 public class CloudService {
     private static final Logger log = LoggerFactory.getLogger(CloudService.class);
     private static final String DEV_SECRET = "zhiye-cloud-dev-secret";
+    private static final String LEGACY_DEV_SECRET = "zhiye-dev-cloud-secret-change-me";
+    private static final int MIN_PROD_SECRET_LENGTH = 24;
+    private static final Set<String> WEAK_DEV_SECRETS = Set.of(
+            DEV_SECRET,
+            LEGACY_DEV_SECRET,
+            "dev",
+            "changeme",
+            "secret"
+    );
+    private static final Set<String> BLOCKED_UPLOAD_EXTENSIONS = Set.of(
+            "exe", "dll", "bat", "cmd", "sh", "bash", "msi", "ps1",
+            "vbs", "vbe", "jse", "wsf", "wsh", "jar", "war", "ear",
+            "com", "scr", "pif", "cpl", "php", "phtml", "jsp", "jspx",
+            "asp", "aspx", "apk", "ipa", "dmg", "pkg", "deb", "rpm",
+            "elf", "so", "dylib", "svg", "svgz"
+    );
     static final int MAX_TABLES = com.tcl.csot.zhiye.constants.Capabilities.MAX_TABLES;
     static final int MAX_COLUMNS = 40;
     static final int MAX_ROWS = 200;
@@ -90,24 +106,62 @@ public class CloudService {
         tablesListCache.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
-    public CloudService(JdbcClient jdbc, ObjectStore store, AppRepository apps, VersionRepository versions, GitService git) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public CloudService(JdbcClient jdbc, ObjectStore store, AppRepository apps, VersionRepository versions, GitService git,
+                        @org.springframework.beans.factory.annotation.Value("${zhiye.cloud.secret:}") String configuredSecret,
+                        org.springframework.core.env.Environment env) {
         this.jdbc = jdbc;
         this.store = store;
         this.apps = apps;
         this.versions = versions;
         this.git = git;
-        this.secretKey = resolveSecret();
+        this.secretKey = resolveSecret(configuredSecret, env);
     }
 
-    /** ZHIYE_CLOUD_SECRET 为空时：prod/k8s 直接启动失败，其他环境用开发密钥并告警 */
-    private static String resolveSecret() {
-        String env = System.getenv("ZHIYE_CLOUD_SECRET");
-        if (env != null && !env.isBlank()) return env;
+    public CloudService(JdbcClient jdbc, ObjectStore store, AppRepository apps, VersionRepository versions, GitService git) {
+        this(jdbc, store, apps, versions, git, "", null);
+    }
+
+    /** ZHIYE_CLOUD_SECRET 统一校验：prod/k8s 下禁止为空、使用已知开发密钥或长度不足 24 字符，其他环境回落开发密钥并告警 */
+    private static String resolveSecret(String configuredSecret, org.springframework.core.env.Environment env) {
+        String raw = configuredSecret;
+        if ((raw == null || raw.isBlank()) && env != null) {
+            String prop = env.getProperty("ZHIYE_CLOUD_SECRET");
+            if (prop != null && !prop.isBlank()) raw = prop;
+        } else if ((raw == null || raw.isBlank()) && env == null) {
+            String envSecret = System.getenv("ZHIYE_CLOUD_SECRET");
+            if (envSecret != null && !envSecret.isBlank()) raw = envSecret;
+        }
+        String trimmed = raw == null ? "" : raw.trim();
+        boolean isDefault = trimmed.isEmpty() || WEAK_DEV_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT));
+        boolean tooShort = trimmed.length() < MIN_PROD_SECRET_LENGTH;
+        if (isProdOrK8s(env) && (isDefault || tooShort)) {
+            throw new IllegalStateException("生产环境必须设置强度足够的 ZHIYE_CLOUD_SECRET（云服务应用令牌的签名密钥），禁止为空、使用默认开发密钥或长度不足 "
+                    + MIN_PROD_SECRET_LENGTH + " 字符");
+        }
+        if (trimmed.isEmpty()) {
+            log.warn("ZHIYE_CLOUD_SECRET 未设置，使用内置开发密钥；生产环境必须配置");
+            return DEV_SECRET;
+        }
+        if (isDefault) {
+            log.warn("CloudService 正在使用默认开发密钥 zhiye.cloud.secret；生产环境请务必通过环境变量 ZHIYE_CLOUD_SECRET 配置独立强密钥");
+        }
+        return raw;
+    }
+
+    private static boolean isProdOrK8s(org.springframework.core.env.Environment env) {
+        if (env != null) {
+            for (String p : env.getActiveProfiles()) {
+                if ("prod".equalsIgnoreCase(p) || "k8s".equalsIgnoreCase(p)) return true;
+            }
+            return false;
+        }
         String profiles = System.getenv().getOrDefault("SPRING_PROFILES_ACTIVE", "");
-        if (profiles.contains("prod") || profiles.contains("k8s"))
-            throw new IllegalStateException("生产环境必须设置 ZHIYE_CLOUD_SECRET（云服务应用令牌的签名密钥）");
-        log.warn("ZHIYE_CLOUD_SECRET 未设置，使用内置开发密钥；生产环境必须配置");
-        return DEV_SECRET;
+        for (String p : profiles.split(",")) {
+            String t = p.trim();
+            if ("prod".equalsIgnoreCase(t) || "k8s".equalsIgnoreCase(t)) return true;
+        }
+        return false;
     }
 
     public record Cloud(String appId, String status, String schema, String storagePrefix, Instant0 enabledAt, boolean published) {
@@ -459,8 +513,13 @@ public class CloudService {
         Map<String, Long> out = new LinkedHashMap<>();
         for (var t : tables(c.appId(), c.published())) {
             String name = (String) t.get("name");
-            try { out.put(name, jdbc.sql("select count(*) from " + qt(c, name)).query(Long.class).single()); }
-            catch (org.springframework.dao.DataAccessException e) { out.put(name, 0L); }
+            try {
+                Long cnt = runCloudQueryWithStatementTimeout(() ->
+                        jdbc.sql("select count(*) from " + qt(c, name)).query(Long.class).single());
+                out.put(name, cnt == null ? 0L : cnt);
+            } catch (org.springframework.dao.DataAccessException e) {
+                out.put(name, 0L);
+            }
         }
         return out;
     }
@@ -603,9 +662,13 @@ public class CloudService {
     public byte[] exportCsv(Cloud c, String table) {
         var t = table(c.appId(), table);
         List<String> cols = new ArrayList<>(columns(t));
+        int exportTimeoutMs = Math.max(this.queryStatementTimeoutMs, 30_000);
+        List<Map<String, Object>> rows = runCloudQueryWithStatementTimeout(exportTimeoutMs, () ->
+                jdbc.sql("select * from " + qt(c, table) + " order by id limit 100000")
+                        .query((rs, i) -> rowToMap(rs)).list());
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append(String.join(",", cols.stream().map(CloudService::csv).toList())).append("\r\n");
-        jdbc.sql("select * from " + qt(c, table) + " order by id limit 100000").query((rs, i) -> rowToMap(rs)).list().forEach(r -> {
+        rows.forEach(r -> {
             List<String> cells = new ArrayList<>();
             for (String col : cols) {
                 Object v = r.get(col);
@@ -2083,7 +2146,6 @@ public class CloudService {
             where.append(" and id ").append(desc ? "<" : ">").append(" ?::bigint");
             params.add(afterVal);
         }
-        long total = jdbc.sql("select count(*) from " + qt(c, table) + where).params(params.toArray()).query(Long.class).single();
         int limit = Math.max(1, Math.min(cap, parseInt(safeQuery.get("limit"), 50)));
         int offset = Math.max(0, parseInt(safeQuery.get("offset"), 0));
         List<Object> p2 = new ArrayList<>(params);
@@ -2093,18 +2155,24 @@ public class CloudService {
         for (int i = 0; i < orderCols.size(); i++)
             orderBy.append(i == 0 ? " order by " : ", ").append("\"").append(orderCols.get(i)).append("\" ").append(orderDirs.get(i));
         if (!firstCol.equals("id")) orderBy.append(", \"id\" desc");
-        List<Map<String, Object>> rows = jdbc.sql("select * from " + qt(c, table) + where + orderBy + " limit ? offset ?")
-                .params(p2.toArray()).query((rs, i) -> projectRow(rowToMap(rs), types, c.published())).list();
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("rows", rows);
-        out.put("total", total);
-        if (!rows.isEmpty() && firstCol.equals("id")) out.put("next", rows.get(rows.size() - 1).get("id"));
-        return out;
+        String countSql = "select count(*) from " + qt(c, table) + where;
+        String selectSql = "select * from " + qt(c, table) + where + orderBy + " limit ? offset ?";
+        return runCloudQueryWithStatementTimeout(() -> {
+            long total = jdbc.sql(countSql).params(params.toArray()).query(Long.class).single();
+            List<Map<String, Object>> rows = jdbc.sql(selectSql)
+                    .params(p2.toArray()).query((rs, i) -> projectRow(rowToMap(rs), types, c.published())).list();
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("rows", rows);
+            out.put("total", total);
+            if (!rows.isEmpty() && firstCol.equals("id")) out.put("next", rows.get(rows.size() - 1).get("id"));
+            return out;
+        });
     }
 
     public long count(Cloud c, String table) {
         table(c.appId(), table, c.published());
-        return jdbc.sql("select count(*) from " + qt(c, table)).query(Long.class).single();
+        return runCloudQueryWithStatementTimeout(() ->
+                jdbc.sql("select count(*) from " + qt(c, table)).query(Long.class).single());
     }
 
     /** 单条：按菜单与读权限过滤，无权访问表抛 403，看不到他人记录返回空 */
@@ -2113,7 +2181,7 @@ public class CloudService {
         JsonNode policy = policyOf(t);
         Map<String, String> types = columnTypes(t);
         String filter = CloudPolicy.readFilter(policy, who);
-        return row(c, table, id)
+        return runCloudQueryWithStatementTimeout(() -> row(c, table, id))
                 .filter(r -> filter == null || CloudPolicy.isRowReadable(policy, r, who))
                 .map(r -> projectRow(r, types, c.published()));
     }
@@ -2125,6 +2193,7 @@ public class CloudService {
         if (ops.size() > 50) throw ApiException.validation("一个事务最多 50 个操作");
         // 整批事务仅计 1 次写入速率配额（与 insertMany 一致），避免 >30 步事务必然在第 31 步触发 30/s 限流回滚
         if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
+        applyWriteTimeouts();
         List<Object> out = new ArrayList<>();
         int i = 0;
         for (JsonNode op : ops) {
@@ -2152,17 +2221,53 @@ public class CloudService {
 
     private volatile int writeLockTimeoutMs = 4000;
 
+    @org.springframework.beans.factory.annotation.Value("${zhiye.cloud.query-statement-timeout-ms:10000}")
+    private volatile int queryStatementTimeoutMs = 10_000;
+
     public void setWriteLockTimeoutMsForTest(int ms) {
         this.writeLockTimeoutMs = Math.max(0, ms);
     }
 
-    private <T> T runCloudWriteWithLockTimeout(java.util.function.Supplier<T> action) {
-        int timeoutMs = this.writeLockTimeoutMs;
+    public void setQueryStatementTimeoutMsForTest(int ms) {
+        this.queryStatementTimeoutMs = Math.max(0, ms);
+    }
+
+    private <T> T runCloudQueryWithStatementTimeout(java.util.function.Supplier<T> action) {
+        return runCloudQueryWithStatementTimeout(this.queryStatementTimeoutMs, action);
+    }
+
+    private <T> T runCloudQueryWithStatementTimeout(int timeoutMs, java.util.function.Supplier<T> action) {
         if (txTemplate == null || timeoutMs <= 0) {
             return action.get();
         }
         return txTemplate.execute(status -> {
-            jdbc.sql("set local lock_timeout = '" + timeoutMs + "ms'").update();
+            jdbc.sql("set local statement_timeout = '" + timeoutMs + "ms'").update();
+            return action.get();
+        });
+    }
+
+    private void applyWriteTimeouts() {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            return;
+        }
+        int lockMs = this.writeLockTimeoutMs;
+        int stmtMs = this.queryStatementTimeoutMs;
+        if (lockMs > 0) {
+            jdbc.sql("set local lock_timeout = '" + lockMs + "ms'").update();
+        }
+        if (stmtMs > 0) {
+            jdbc.sql("set local statement_timeout = '" + stmtMs + "ms'").update();
+        }
+    }
+
+    private <T> T runCloudWriteWithLockTimeout(java.util.function.Supplier<T> action) {
+        int lockMs = this.writeLockTimeoutMs;
+        int stmtMs = this.queryStatementTimeoutMs;
+        if (txTemplate == null || (lockMs <= 0 && stmtMs <= 0)) {
+            return action.get();
+        }
+        return txTemplate.execute(status -> {
+            applyWriteTimeouts();
             return action.get();
         });
     }
@@ -2255,6 +2360,7 @@ public class CloudService {
         if (rows == null || !rows.isArray() || rows.isEmpty()) throw ApiException.validation("没有要导入的数据");
         if (rows.size() > 5000) throw ApiException.validation("一次最多导入 5000 行");
         if (dbQuota != null) dbQuota.checkCloudWriteRateLimit(c.appId(), who != null && who.function());
+        applyWriteTimeouts();
         var t = table(c.appId(), table, c.published());
         JsonNode policy = policyOf(t);
         CloudPolicy.checkInsert(policy, who);
@@ -2271,6 +2377,7 @@ public class CloudService {
             } catch (org.springframework.dao.DataAccessException e) {
                 ApiException bad = badValue(e);
                 if (bad == null) throw e;
+                if (bad.status().is5xxServerError()) throw bad;
                 throw ApiException.validation("第 " + (n + 1) + " 行：" + bad.getMessage());
             }
             n++;
@@ -2496,7 +2603,8 @@ public class CloudService {
         if (select.size() > 30 || group.size() > 5) throw ApiException.validation("聚合的字段太多");
         String sql = "select " + String.join(", ", select) + " from " + qt(c, table) + where
                 + (group.isEmpty() ? "" : " group by " + String.join(", ", group) + " order by " + String.join(", ", group)) + " limit 1000";
-        return jdbc.sql(sql).params(params.toArray()).query((rs, i) -> rowToMap(rs)).list();
+        return runCloudQueryWithStatementTimeout(() ->
+                jdbc.sql(sql).params(params.toArray()).query((rs, i) -> rowToMap(rs)).list());
     }
 
     private static void addDateGroupBy(String col, String unitRaw, String aliasRaw, Map<String, String> types,
@@ -2535,9 +2643,12 @@ public class CloudService {
     /** 控制台「清空数据」：使用 TRUNCATE 立刻释放底层磁盘页并触发容量缓存刷新，便于超限应用自助恢复 */
     public long clear(Cloud c, String table) {
         table(c.appId(), table);
-        Long cnt = jdbc.sql("select count(*) from " + qt(c, table)).query(Long.class).single();
-        long deleted = cnt == null ? 0L : cnt;
-        jdbc.sql("truncate table " + qt(c, table)).update();
+        long deleted = runCloudWriteWithLockTimeout(() -> {
+            Long cnt = jdbc.sql("select count(*) from " + qt(c, table)).query(Long.class).single();
+            long d = cnt == null ? 0L : cnt;
+            jdbc.sql("truncate table " + qt(c, table)).update();
+            return d;
+        });
         if (dbQuota != null) dbQuota.onCloudDataDeleted(c.appId(), c.schema(), table);
         return deleted;
     }
@@ -2625,6 +2736,7 @@ public class CloudService {
 
     public Map<String, Object> putFile(Cloud c, String path, byte[] data, String basePrefix) throws java.io.IOException {
         String p = safePath(path);
+        checkUploadExtension(p);
         byte[] bytes = data == null ? new byte[0] : data;
         if (bytes.length > MAX_STORAGE_FILE_BYTES) throw ApiException.validation("单个文件最多 10 MB");
         String key = c.storagePrefix() + p;
@@ -2682,6 +2794,18 @@ public class CloudService {
         String lower = path == null ? "" : path.toLowerCase(Locale.ROOT);
         return lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".svg")
                 || lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".xml");
+    }
+
+    private static void checkUploadExtension(String safePath) {
+        int slash = safePath.lastIndexOf('/');
+        String filename = slash >= 0 ? safePath.substring(slash + 1) : safePath;
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+            if (BLOCKED_UPLOAD_EXTENSIONS.contains(ext)) {
+                throw ApiException.validation("不支持上传该类型的文件：" + ext);
+            }
+        }
     }
 
     private static String safePath(String path) {

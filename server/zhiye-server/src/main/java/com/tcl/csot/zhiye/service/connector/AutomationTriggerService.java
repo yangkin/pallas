@@ -31,6 +31,8 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 自动化触发器引擎（Phase 4）：
@@ -44,11 +46,19 @@ public class AutomationTriggerService {
     private static final Logger log = LoggerFactory.getLogger(AutomationTriggerService.class);
     private static final Set<String> ALLOWED_KINDS = Set.of("cron", "db_insert", "db_update", "webhook");
     private static final Set<String> ALLOWED_ACTIONS = Set.of("cloud_function", "feishu_card");
+    private static final int MIN_CRON_INTERVAL_MINUTES = 5;
+    private static final int MAX_CONSECUTIVE_FAILURES = 5;
+    private static final String AUTO_PAUSED_REASON = "连续失败 5 次已自动暂停，请排查后重新启用";
+    private static final int MAX_CONCURRENT_ROW_EVENTS = 16;
+    private static final int ROW_EVENT_BURST_MAX = 10;
+    private static final long ROW_EVENT_BURST_WINDOW_MS = 10_000L;
 
     public record TriggerRow(
             String id, String appId, String workspaceId, String name, String kind, boolean enabled,
             String cronExpr, String tableName, String webhookSecretEnc, String actionType, JsonNode actionConfig,
-            Instant lastRunAt, String lastStatus, String lastError, long runCount, Instant createdAt, Instant updatedAt
+            Instant lastRunAt, String lastStatus, String lastError, long runCount,
+            int consecutiveFailures, String pausedReason,
+            Instant createdAt, Instant updatedAt
     ) {}
 
     private final JdbcClient jdbc;
@@ -59,11 +69,16 @@ public class AutomationTriggerService {
     @org.springframework.context.annotation.Lazy
     private FunctionService functions;
     @Autowired(required = false)
+    private com.tcl.csot.zhiye.service.ops.PlatformLogService platformLogs;
+    @Autowired(required = false)
     private Environment springEnv;
     @Value("${zhiye.triggers.timezone:Asia/Shanghai}")
     private String cronTimezone = "Asia/Shanghai";
     private volatile Boolean siteOnlyOverride;
     private final ConcurrentHashMap<String, Long> lastCronMinute = new ConcurrentHashMap<>();
+    private final Semaphore rowEventSlots = new Semaphore(MAX_CONCURRENT_ROW_EVENTS);
+    private final ConcurrentHashMap<String, ArrayDeque<Long>> rowEventBurst = new ConcurrentHashMap<>();
+    private final AtomicInteger rowEventChecks = new AtomicInteger();
 
     public AutomationTriggerService(JdbcClient jdbc, AppRepository apps, ServiceCrypto crypto,
                                     EnterpriseConnectorService connectors) {
@@ -119,7 +134,24 @@ public class AutomationTriggerService {
         AppRow app = requireApp(ws, appId);
         String id = body.path("id").asText("").trim();
         boolean isNew = id.isEmpty();
-        if (isNew) id = Ids.newId("trg");
+        String whEnc = null;
+        // 先校验已有触发器的应用归属，杜绝跨应用 IDOR 越权覆盖（优先于 Cron 等参数校验返回 403）
+        if (!isNew) {
+            record ExistingTrigger(String appId, String whEnc) {}
+            Optional<ExistingTrigger> existing = jdbc.sql("select app_id, webhook_secret_enc from app_trigger where id = ?")
+                    .param(id)
+                    .query((rs, i) -> new ExistingTrigger(rs.getString(1), rs.getString(2)))
+                    .optional();
+            if (existing.isPresent()) {
+                if (!app.id().equals(existing.get().appId())) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "TRIGGER_FORBIDDEN", "无权修改其他应用的自动化触发器");
+                }
+                whEnc = existing.get().whEnc();
+            }
+        } else {
+            id = Ids.newId("trg");
+        }
+
         String name = body.path("name").asText("").trim();
         if (name.isEmpty()) throw ApiException.validation("触发器名称不能为空");
         String kind = body.path("kind").asText("cron").trim().toLowerCase(Locale.ROOT);
@@ -139,20 +171,6 @@ public class AutomationTriggerService {
         JsonNode actionConfig = body.has("actionConfig") && body.get("actionConfig").isObject() ? body.get("actionConfig") : Json.obj();
 
         String generatedSecret = null;
-        String whEnc = null;
-        if (!isNew) {
-            record ExistingTrigger(String appId, String whEnc) {}
-            Optional<ExistingTrigger> existing = jdbc.sql("select app_id, webhook_secret_enc from app_trigger where id = ?")
-                    .param(id)
-                    .query((rs, i) -> new ExistingTrigger(rs.getString(1), rs.getString(2)))
-                    .optional();
-            if (existing.isPresent()) {
-                if (!app.id().equals(existing.get().appId())) {
-                    throw new ApiException(HttpStatus.FORBIDDEN, "TRIGGER_FORBIDDEN", "无权修改其他应用的自动化触发器");
-                }
-                whEnc = existing.get().whEnc();
-            }
-        }
         String providedSecret = body.path("webhookSecret").asText("").trim();
         if (!providedSecret.isEmpty()) {
             whEnc = crypto.encrypt(providedSecret);
@@ -163,8 +181,9 @@ public class AutomationTriggerService {
 
         int affected = jdbc.sql("""
                 insert into app_trigger
-                  (id, app_id, workspace_id, name, kind, enabled, cron_expr, table_name, webhook_secret_enc, action_type, action_config, updated_at)
-                values (?,?,?,?,?,?,?,?,?,?,?::jsonb,now())
+                  (id, app_id, workspace_id, name, kind, enabled, cron_expr, table_name, webhook_secret_enc,
+                   action_type, action_config, consecutive_failures, paused_reason, updated_at)
+                values (?,?,?,?,?,?,?,?,?,?,?::jsonb,0,null,now())
                 on conflict (id) do update
                    set name = excluded.name,
                        kind = excluded.kind,
@@ -174,6 +193,8 @@ public class AutomationTriggerService {
                        webhook_secret_enc = excluded.webhook_secret_enc,
                        action_type = excluded.action_type,
                        action_config = excluded.action_config,
+                       consecutive_failures = case when excluded.enabled then 0 else app_trigger.consecutive_failures end,
+                       paused_reason = case when excluded.enabled then null else app_trigger.paused_reason end,
                        updated_at = now()
                  where app_trigger.app_id = excluded.app_id
                 """).params(id, app.id(), ws, name, kind, enabled, cronExpr, tableName, whEnc, actionType, Json.write(actionConfig)).update();
@@ -191,6 +212,7 @@ public class AutomationTriggerService {
         requireApp(ws, appId);
         jdbc.sql("delete from app_trigger where id = ? and app_id = ?").params(triggerId, appId).update();
         lastCronMinute.remove(triggerId);
+        rowEventBurst.remove(triggerId);
     }
 
     // ==================== 1. 手动测试执行 ====================
@@ -248,14 +270,52 @@ public class AutomationTriggerService {
         if (matching.isEmpty()) return;
         Map<String, Object> evtPayload = Map.of("event", eventKind, "table", table, "row", row == null ? Map.of() : row);
         JsonNode payloadNode = Json.read(Json.write(evtPayload));
+        long nowMs = System.currentTimeMillis();
         for (TriggerRow t : matching) {
-            Threads.start("trigger-db-" + t.id(), () -> {
-                try {
-                    executeTrigger(t, eventKind + ":" + table, payloadNode);
-                } catch (Exception ex) {
-                    log.warn("DB 触发器执行异常 trigger={}: {}", t.id(), ex.getMessage());
+            if (!allowRowEventBurst(t.id(), nowMs)) {
+                log.warn("DB 触发器突发频率受限（10 秒内上限 {} 次）已节流 trigger={} table={}", ROW_EVENT_BURST_MAX, t.id(), table);
+                continue;
+            }
+            if (!rowEventSlots.tryAcquire()) {
+                log.warn("DB 触发器并发执行槽位已满（上限 {}）已丢弃事件 trigger={} table={}", MAX_CONCURRENT_ROW_EVENTS, t.id(), table);
+                continue;
+            }
+            try {
+                Threads.start("trigger-db-" + t.id(), () -> {
+                    try {
+                        executeTrigger(t, eventKind + ":" + table, payloadNode);
+                    } catch (Exception ex) {
+                        log.warn("DB 触发器执行异常 trigger={}: {}", t.id(), ex.getMessage());
+                    } finally {
+                        rowEventSlots.release();
+                    }
+                });
+            } catch (Throwable startErr) {
+                rowEventSlots.release();
+                log.warn("DB 触发器启动异步线程失败 trigger={}: {}", t.id(), startErr.getMessage());
+            }
+        }
+    }
+
+    private boolean allowRowEventBurst(String triggerId, long nowMs) {
+        if ((rowEventChecks.incrementAndGet() & 255) == 0 && rowEventBurst.size() > 256) {
+            long cutoff = nowMs - ROW_EVENT_BURST_WINDOW_MS;
+            rowEventBurst.forEach((k, q) -> {
+                synchronized (q) {
+                    while (!q.isEmpty() && q.peekFirst() < cutoff) q.pollFirst();
+                    if (q.isEmpty()) rowEventBurst.remove(k, q);
                 }
             });
+        }
+        ArrayDeque<Long> q = rowEventBurst.computeIfAbsent(triggerId, k -> new ArrayDeque<>());
+        synchronized (q) {
+            long cutoff = nowMs - ROW_EVENT_BURST_WINDOW_MS;
+            while (!q.isEmpty() && q.peekFirst() < cutoff) q.pollFirst();
+            if (q.size() >= ROW_EVENT_BURST_MAX) {
+                return false;
+            }
+            q.addLast(nowMs);
+            return true;
         }
     }
 
@@ -373,23 +433,54 @@ public class AutomationTriggerService {
             String resSummary = truncate(Json.write(result), 500);
             jdbc.sql("insert into app_trigger_run (id, trigger_id, app_id, event_type, status, duration_ms, payload_summary, result_summary) values (?,?,?,?,?,?,?,?)")
                     .params(runId, t.id(), t.appId(), eventType, "ok", dur, payloadSummary, resSummary).update();
-            jdbc.sql("update app_trigger set last_run_at = now(), last_status = 'ok', last_error = null, run_count = run_count + 1, updated_at = now() where id = ?")
-                    .param(t.id()).update();
+            jdbc.sql("""
+                    update app_trigger
+                       set last_run_at = now(),
+                           last_status = 'ok',
+                           last_error = null,
+                           consecutive_failures = 0,
+                           paused_reason = null,
+                           run_count = run_count + 1,
+                           updated_at = now()
+                     where id = ?
+                    """).param(t.id()).update();
             return Map.of("runId", runId, "status", "ok", "durationMs", dur, "result", result);
         } catch (Exception e) {
             int dur = (int) (System.currentTimeMillis() - t0);
             String err = truncate(e.getMessage(), 1000);
             jdbc.sql("insert into app_trigger_run (id, trigger_id, app_id, event_type, status, duration_ms, payload_summary, error) values (?,?,?,?,?,?,?,?)")
                     .params(runId, t.id(), t.appId(), eventType, "error", dur, payloadSummary, err).update();
-            jdbc.sql("update app_trigger set last_run_at = now(), last_status = 'error', last_error = ?, run_count = run_count + 1, updated_at = now() where id = ?")
-                    .params(err, t.id()).update();
+            Integer newFailures = jdbc.sql("""
+                    update app_trigger
+                       set last_run_at = now(),
+                           last_status = 'error',
+                           last_error = ?,
+                           consecutive_failures = consecutive_failures + 1,
+                           enabled = case when consecutive_failures + 1 >= ? then false else enabled end,
+                           paused_reason = case when consecutive_failures + 1 >= ? then ? else paused_reason end,
+                           run_count = run_count + 1,
+                           updated_at = now()
+                     where id = ?
+                    returning consecutive_failures
+                    """).params(err, MAX_CONSECUTIVE_FAILURES, MAX_CONSECUTIVE_FAILURES, AUTO_PAUSED_REASON, t.id())
+                    .query(Integer.class).optional().orElse(null);
+            if (newFailures != null && newFailures >= MAX_CONSECUTIVE_FAILURES) {
+                log.warn("自动化触发器连续失败 {} 次已自动暂停 trigger={} app={} name={} lastError={}",
+                        newFailures, t.id(), t.appId(), t.name(), err);
+                if (platformLogs != null) {
+                    platformLogs.warn("automation_trigger", "TRIGGER_AUTO_PAUSED", t.workspaceId(), null, t.appId(), null,
+                            null, dur,
+                            "自动化触发器「" + t.name() + "」连续失败 " + newFailures + " 次已自动暂停",
+                            err, Map.of("triggerId", t.id(), "consecutiveFailures", newFailures, "pausedReason", AUTO_PAUSED_REASON));
+                }
+            }
             throw e instanceof ApiException ae ? ae : new ApiException(HttpStatus.BAD_REQUEST, "TRIGGER_EXEC_FAILED", err);
         }
     }
 
     // ==================== Cron 解析 & 工具 ====================
 
-    static void validateCron(String expr) {
+    public static void validateCron(String expr) {
         if (expr == null || expr.isBlank()) {
             throw ApiException.validation("Cron 表达式不能为空，必须为 5 段（分 时 日 月 周），例如 */5 * * * *");
         }
@@ -402,6 +493,28 @@ public class AutomationTriggerService {
         validateField(p[2], 1, 31, "日期");
         validateField(p[3], 1, 12, "月份");
         validateField(p[4], 0, 7, "星期");
+        if (minCronGapMinutes(p[0], p[1]) < MIN_CRON_INTERVAL_MINUTES) {
+            throw ApiException.validation("定时触发频率不能高于每 " + MIN_CRON_INTERVAL_MINUTES + " 分钟一次");
+        }
+    }
+
+    private static int minCronGapMinutes(String minSpec, String hourSpec) {
+        List<Integer> times = new ArrayList<>();
+        for (int h = 0; h < 24; h++) {
+            if (!fieldMatch(hourSpec, h, 0, 23, false)) continue;
+            for (int m = 0; m < 60; m++) {
+                if (fieldMatch(minSpec, m, 0, 59, false)) {
+                    times.add(h * 60 + m);
+                }
+            }
+        }
+        if (times.size() <= 1) return 24 * 60;
+        int minGap = 24 * 60;
+        for (int i = 1; i < times.size(); i++) {
+            minGap = Math.min(minGap, times.get(i) - times.get(i - 1));
+        }
+        int wrapGap = 24 * 60 - times.get(times.size() - 1) + times.get(0);
+        return Math.min(minGap, wrapGap);
     }
 
     private static void validateField(String spec, int min, int max, String label) {
@@ -555,7 +668,9 @@ public class AutomationTriggerService {
                 rs.getString("cron_expr"), rs.getString("table_name"), rs.getString("webhook_secret_enc"),
                 rs.getString("action_type"), Json.read(rs.getString("action_config")),
                 Db.ts(rs, "last_run_at"), rs.getString("last_status"), rs.getString("last_error"),
-                rs.getLong("run_count"), Db.ts(rs, "created_at"), Db.ts(rs, "updated_at")
+                rs.getLong("run_count"),
+                rs.getInt("consecutive_failures"), rs.getString("paused_reason"),
+                Db.ts(rs, "created_at"), Db.ts(rs, "updated_at")
         );
     }
 
@@ -576,6 +691,8 @@ public class AutomationTriggerService {
         m.put("lastStatus", r.lastStatus());
         m.put("lastError", r.lastError());
         m.put("runCount", r.runCount());
+        m.put("consecutiveFailures", r.consecutiveFailures());
+        m.put("pausedReason", r.pausedReason());
         m.put("createdAt", Db.iso(r.createdAt()));
         return m;
     }
