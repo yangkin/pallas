@@ -42,7 +42,7 @@ class K8sServiceRuntimeTest {
         String py = DockerfileGenerator.generate(new ServiceRuntimeDetector.Spec("python", "Python (FastAPI)", "frontend", "backend",
                 "pip install -r requirements.txt", "python3 -m uvicorn main:app --host 0.0.0.0 --port ${PORT}", 8080, "/health", 512, 500), props);
         assertThat(py).contains("AS frontend-builder").contains("harbor.csot.internal/python:3.11-slim")
-                .contains("PIP_INDEX_URL=https://pypi.csot.internal/simple").contains("USER 10001");
+                .contains("PIP_INDEX_URL=https://pypi.csot.internal/simple").contains("--trusted-host").contains("USER 10001");
 
         String node = DockerfileGenerator.generate(new ServiceRuntimeDetector.Spec("node", "Node.js (Express)", "", "",
                 "npm run build", "npm start", 8080, "/", 512, 500), props);
@@ -57,6 +57,11 @@ class K8sServiceRuntimeTest {
         String go = DockerfileGenerator.generate(new ServiceRuntimeDetector.Spec("go", "Go (Gin)", "", "",
                 "go build -o app .", "./app", 8080, "/healthz", 256, 500), props);
         assertThat(go).contains("harbor.csot.internal/golang:1.23-alpine").contains("GOPROXY=https://goproxy.csot.internal").contains("CGO_ENABLED=0").contains("USER 10001");
+
+        // 启动命令指向构建产物时，必须改写成运行镜像里的 app.jar，否则容器起不来（历史多次预览就绪超时）
+        String javaTarget = DockerfileGenerator.generate(new ServiceRuntimeDetector.Spec("java", "Java (Spring Boot)", "", "",
+                "mvn -B -DskipTests package", "java -jar target/rd-service.jar --server.port=${PORT}", 8080, "/api/health", 1024, 1000), props);
+        assertThat(javaTarget).contains("java -jar app.jar").doesNotContain("target/rd-service.jar");
     }
 
     @Test

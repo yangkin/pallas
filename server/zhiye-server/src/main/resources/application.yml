@@ -94,7 +94,7 @@ zhiye:
   database-quota:
     cloud-max-row-bytes: ${ZHIYE_DB_CLOUD_MAX_ROW_BYTES:262144}
     cloud-max-field-bytes: ${ZHIYE_DB_CLOUD_MAX_FIELD_BYTES:131072}
-    cloud-max-rows-per-table: ${ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE:50000}
+    cloud-max-rows-per-table: ${ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE:1000000}
     cloud-default-quota-mb: ${ZHIYE_DB_CLOUD_DEFAULT_QUOTA_MB:200}
     cloud-writes-per-second: ${ZHIYE_DB_CLOUD_WRITES_PER_SECOND:30}
     cloud-writes-per-minute: ${ZHIYE_DB_CLOUD_WRITES_PER_MINUTE:600}

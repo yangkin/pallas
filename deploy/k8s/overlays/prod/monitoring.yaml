@@ -88,3 +88,14 @@ spec:
           annotations:
             summary: "Pallas 运行期内置告警触发"
             description: "平台内置运行期告警数当前为 {{ $value }}（可能涉及任务失败率、模型额度错误率或沙箱冷启动过慢）。"
+        - alert: ZhiyeNodeDiskLowRancher
+          expr: |
+            (node_filesystem_avail_bytes{mountpoint="/var/lib/rancher",fstype!~"tmpfs|overlay"}
+             / clamp_min(node_filesystem_size_bytes{mountpoint="/var/lib/rancher",fstype!~"tmpfs|overlay"}, 1)) < 0.15
+          for: 10m
+          labels:
+            severity: warning
+            service: zhiye
+          annotations:
+            summary: "节点 {{ $labels.instance }} 的 /var/lib/rancher 可用空间低于 15%"
+            description: "沙箱临时文件写在容器可写层（containerd 所在分区）。剩余 {{ $value | humanizePercentage }}，继续下降会先影响镜像拉取与 Pod 调度，请清理历史任务或扩容。"

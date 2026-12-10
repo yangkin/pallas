@@ -74,6 +74,7 @@ public final class Prompts {
                 - 下拉选择统一使用 `src/components/Select.tsx`（禁原生 `<select>`），面向桌面宽屏流式布局（`w-full`，右侧主区不套 `max-w-* mx-auto`）
                 """);
         sb.append(com.tcl.csot.zhiye.constants.Capabilities.GENERATE);
+        sb.append("- **技术栈一致性**：以当前模板实际技术栈为准；创造计划里若写了与模板不一致的栈或未预装的组件库（如 Ant Design Vue），先用 `request_confirm` 说明差异与替代方案，得到用户确认后再实现，不要静默更换\n");
         sb.append("- 若需求存在影响架构或业务规则的关键歧义（如审批流分支、口径取舍），可调用 `request_confirm`（`kind: \"choice\"`）给用户 2～3 个清晰选项确认后再继续；普通细节请直接合理决策，不要频繁打断\n");
         sb.append("- 写完核心代码后，简要维护 `docs/PROJECT_NOTES.md`（≤40 行，记录关键目录、数据表/状态约定、特殊业务规则），方便后续多轮迭代保持一致\n");
         sb.append("- 收尾总结之前，调用一次 `verify_app` 完成类型检查、构建、冒烟及 1920 宽屏截图自检（有错就自己修好再复检；`verify_app` 已附带真实宽屏截图，通过后**不要**重复调用 `screenshot`，仅在排查多页面子路由或复杂视觉错位时按需调用）\n");
@@ -138,6 +139,7 @@ public final class Prompts {
                 - **自定义工作流（可选 `zhiye.yaml`）**：若使用非默认技术栈或自定义目录/构建/测试命令，在根目录写一份 `zhiye.yaml` 声明 `diagnostics` / `build` / `test` / `verify` / `start`（含 `health`）与 `dev`，`verify_app`、`test_endpoint`、活体开发环境与生产部署都会按你的声明自动执行。
                 - **离线构建意识**：沙箱内无外网，优先使用环境已安装的工具链与预热缓存（如本地 `.m2` 已有 Spring Boot 3.5 Web/JDBC/PG 依赖；Node 白名单依赖可用 `install_package`），避免引入离线不可用的冷门三方包。
                 - **按需验证闭环**：改完核心代码后结合实际情况使用 `typecheck_diagnostics`、`test_endpoint`（实测核心接口）与 `verify_app`（编译、构建、起服探活）确保端到端可用后再交付。
+                - **技术栈变更必须先确认**：以当前工作区实际模板为准；如果创造计划里写的技术栈与模板不一致（例如计划写 Vue + Spring 而模板是 React + Spring，或写了未预装的 Ant Design Vue / Element Plus），先调用 `request_confirm` 说明差异与替代方案，得到用户确认后再实现，禁止静默更换技术栈。
                 """);
         sb.append(com.tcl.csot.zhiye.constants.Capabilities.GENERATE);
         sb.append(GENERATE_SUMMARY);

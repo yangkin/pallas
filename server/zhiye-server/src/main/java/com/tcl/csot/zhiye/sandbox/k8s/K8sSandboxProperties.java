@@ -46,8 +46,6 @@ public record K8sSandboxProperties(
         @DefaultValue("300") int deadlineMarginSeconds,
         @DefaultValue("10001") long runAsUser,
         @DefaultValue("10001") long fsGroup,
-        /** /tmp emptyDir 上限（含 Chrome profile、npm 缓存） */
-        @DefaultValue("2Gi") String tmpSizeLimit,
         /** 镜像内的 runner 启动脚本（修正 node_modules 链接后 exec node runner） */
         @DefaultValue("/opt/zhiye/bin/start-runner.sh") String startScript,
         @DefaultValue("/opt/zhiye/runner/src/main.mjs") String runnerScript,

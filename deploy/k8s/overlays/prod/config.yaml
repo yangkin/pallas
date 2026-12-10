@@ -45,7 +45,7 @@ data:
   ZHIYE_SERVICE_HARBOR_SECRET: harbor-registry-secret
   ZHIYE_SERVICE_KANIKO_IMAGE: 10.110.27.113/zhiye/kaniko-project/executor:v1.23.2
   ZHIYE_SERVICE_IMAGE_PYTHON: 10.110.27.113/zhiye/base-python:3.11-slim-csot
-  ZHIYE_SERVICE_IMAGE_NODE: 10.110.27.113/zhiye/base-node:22-alpine-csot
+  ZHIYE_SERVICE_IMAGE_NODE: 10.110.27.113/zhiye/base-node:22-bookworm-csot
   ZHIYE_SERVICE_IMAGE_JAVA_BUILD: 10.110.27.113/zhiye/base-maven:3.9-eclipse-temurin-21-alpine-csot
   ZHIYE_SERVICE_IMAGE_JAVA_RUNTIME: 10.110.27.113/zhiye/base-temurin:21-jre-alpine-csot
   ZHIYE_SERVICE_IMAGE_GO_BUILD: 10.110.27.113/zhiye/base-golang:1.23-alpine-csot
@@ -55,8 +55,11 @@ data:
   ZHIYE_NPM_REGISTRY: http://10.110.242.155:8081/repository/npm-public/
   # 用内网源时不要改写锁文件里的 resolved 到公网 CDN，否则构建仍会去访问被拦截的域名
   ZHIYE_NPM_TARBALL_CDN: ""
-  ZHIYE_PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
-  ZHIYE_GO_PROXY: https://mirrors.aliyun.com/goproxy/,direct
+  # Python 依赖源：内网 Nexus pypi-public（用户给的 https://testxpl.csot.tcl.com:8443/repository/pypi-public/ 同仓；
+  # 8443 目前集群节点访问不通，用已放行的 Nexus HTTP 8081；pip 需要 /simple/ 结尾）
+  ZHIYE_PIP_INDEX_URL: http://10.110.242.155:8081/repository/pypi-public/simple/
+  # 服务构建的 Maven 镜像：走内网 Nexus（HTTP，绕开公网 TLS 拦截）；缺这个时 mvn 直连 central 会因公司证书拦截报 PKIX
+  ZHIYE_MAVEN_MIRROR_URL: http://10.110.242.155:8081/repository/maven-public/
   ZHIYE_SANDBOX_PROVIDER: k8s
   # 自建 k8s 沙箱与主服务同在 zhiye，复用现有 RWX PVC
   ZHIYE_SANDBOX_NAMESPACE: zhiye
@@ -76,9 +79,11 @@ data:
   ZHIYE_SERVICE_IDLE_SLEEP_MIN: "1440"
   ZHIYE_SERVICE_EGRESS_ALLOWED_CIDRS: "10.110.170.10/32"
   ZHIYE_SANDBOX_EPHEMERAL_REQUEST: "1Gi"
-  ZHIYE_SANDBOX_EPHEMERAL_LIMIT: "5Gi"
+  ZHIYE_SANDBOX_EPHEMERAL_LIMIT: "10Gi"
   ZHIYE_FUNCTION_MAX_CONCURRENCY: "8"
   ZHIYE_SCRIPT_MAX_CONCURRENCY: "4"
   ZHIYE_SERVICE_MAX_BUILD_CONCURRENCY: "4"
+  # 共享云数据库单表行数硬上限（100 万行）
+  ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE: "1000000"
   # 以下仅 legacy k8s provider 回滚时使用
   ZHIYE_SANDBOX_RUNTIME_CLASS: ""

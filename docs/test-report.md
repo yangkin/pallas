@@ -1,6 +1,18 @@
 # 最近一次测试结果
 
-日期：2026-12-08（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V79`；并含真实 `deepseek-flash` 接口与合成设备表桌面端全流程实测）。
+日期：2026-12-10（macOS 本地，OpenJDK 21 / Node v24.14.1 / PostgreSQL 16.15 on `127.0.0.1:5433`，Flyway `V81`；同步内网 `f18ed43` / `v0.3.125` + 云表 100 万行上限与百人级容量加固）。
+
+## 2026-12-10 内网 `f18ed43`（`v0.3.125`）合并、云表 100 万行上限（`V81`）与多用户容量回归
+
+| 项目 | 命令 / 范围 | 结果 |
+| --- | --- | --- |
+| 前端单测与生产构建 | `cd web && npm test && npm run build`（含 AGW 数据源只读弹窗、工作台 KPI 筛选、聊天智能贴底、帮助页 100 万行文案） | **102 / 102 通过**（0 失败；产出 `web/dist/index.html` 与 `dist/cloud/assistant.js` `187.44 kB`） |
+| Runner 单测 | `cd runner && npm test` | **196 / 196 通过**（0 失败，37.3s） |
+| K8s Kustomize 清单校验 | `kubectl kustomize deploy/k8s/base` & `deploy/k8s/overlays/prod`（含 `zhiye-server:v0.3.125`、Nexus PyPI/Maven、`/tmp` 回归容器可写层 `10Gi`、`ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE=1000000`、`ZhiyeNodeDiskLowRancher` 告警） | **全部通过**（`KUSTOMIZE_BASE_OK` + `KUSTOMIZE_PROD_OK`） |
+| 服务端 15 类核心与并发压测回归 | `ConfigBindingAndHealthMetricsTest` (5) + `SandboxPodFactoryTest` (3) + `K8sWiringTest` (3) + `DeployEngineV2Test` (4) + `K8sServiceRuntimeTest` (6) + `DatabaseQuotaProtectionTest` (2) + `DataSourceTest` (5) + `IntranetBugFixesTest` (6) + `CapacityRuntimeHardeningTest` (5) + `CapacityDbAndSecurityHardeningTest` (8) + `MultiUserConcurrencyStressTest` (5) + `PlatformHardeningAuditTest` (11) + `HelpTest` (10) + `ThinkingAndChangesTest` (3) + `GenerationViewTest` (2) | **78 / 78 通过**（0 失败、0 跳过；含 `V80–V81` Flyway 迁移与 `1,000,000` 行配额绑定校验） |
+| 服务端打包 | `cd server && mvn -o -B -DskipTests package` | **BUILD SUCCESS**（产出 `zhiye-server.jar`） |
+
+---
 
 ## 2026-12-08 创造页开工授权与输入区状态收口回归
 

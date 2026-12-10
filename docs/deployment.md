@@ -85,9 +85,18 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 | `ZHIYE_SITE_TEMPLATE_PREVIEW_BASE` | 同 `ZHIYE_PREVIEW_BASE` | 社区页面快照地址；证书无法覆盖独立预览域名时可设为主站地址，并由 Ingress 把主站 `/t/` 转给 site。只影响静态快照，不改变工作台 `/p/` 预览隔离 |
 | `ZHIYE_SITE_BUILD_PREVIEW_BASE` | 同 `ZHIYE_PREVIEW_BASE` | 工作台应用预览地址；证书只覆盖主站时可设为主站地址，并由 Ingress 把主站 `/p/` 转给 site。`/p`、`/t` 文档响应带 `CSP sandbox`，不能读取主站登录态；服务型应用的独立站点域名不受此项影响 |
 | `ZHIYE_STORAGE_TYPE` + `ZHIYE_S3_*`（`ACCESS_KEY`*、`SECRET_KEY`*） | `local` | 对象存储 |
-| `ZHIYE_CLOUD_SECRET`* | — | 云服务令牌签名密钥，k8s profile 下必填（≥ 32 位随机串） |
-| `ZHIYE_TASK_CONCURRENCY` | 4 | 每个实例同时执行的任务数 |
-| `ZHIYE_TASK_MAX_MINUTES` | 60 | 一段运行（两次「继续」之间）的防卡死时限 |
+| `ZHIYE_CLOUD_SECRET`* | — | 云服务令牌签名密钥，`prod`/`k8s` Profile 下必填（禁止默认串且 ≥ 24 位，建议 ≥ 32 位随机串） |
+| `ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE` | `1000000` | 共享云数据库单表行数上限（默认 100 万行） |
+| `ZHIYE_CLOUD_QUERY_STATEMENT_TIMEOUT_MS` | `10000` | 共享云表查询/聚合语句超时（毫秒；超限返回 503 `CLOUD_BUSY`） |
+| `ZHIYE_WORKSPACE_DAILY_TASK_LIMIT` / `ZHIYE_WORKSPACE_SECURE_COOKIE` | K8s `50` / `true` | 单账号每日任务上限与匿名空间 Cookie 安全标记（本地默认 `200` / `false`） |
+| `ZHIYE_TASK_CONCURRENCY` / `ZHIYE_TASK_MAX_QUEUE_DEPTH` | `4` / `200` | 每实例并发沙箱数 / 全局排队上限（超限 429 `TASK_QUEUE_FULL`） |
+| `ZHIYE_TASK_MAX_MINUTES` | `45`（prod 显式覆盖） | 一段运行（两次「继续」之间）的防卡死时限 |
+| `ZHIYE_SCHEDULER_POOL_SIZE` | `8` | Spring `@Scheduled` 线程池大小（防止慢巡检饿死任务心跳） |
+| `ZHIYE_FUNCTION_MAX_CONCURRENCY` / `ZHIYE_DENO_DIR` | `8` / `/tmp/deno-cache` | 单实例 Deno 云函数并发上限与本地 `emptyDir` 缓存目录（脱离 NFSv3） |
+| `ZHIYE_SCRIPT_MAX_CONCURRENCY` / `ZHIYE_ASSISTANT_MAX_CONCURRENCY` | `4` / `64` | 脚本运行与助手流式对话单实例并发上限 |
+| `ZHIYE_SERVICE_MAX_BUILD_CONCURRENCY` / `ZHIYE_SERVICE_IDLE_SLEEP_MIN` / `ZHIYE_SERVICE_EGRESS_ALLOWED_CIDRS` | `4` / `1440`（prod） / `10.110.170.10/32` | Kaniko 并发构建上限、单体空闲休眠（24h）与单体出网白名单 CIDR（放行外部 PG） |
+| `ZHIYE_SANDBOX_EPHEMERAL_REQUEST` / `ZHIYE_SANDBOX_EPHEMERAL_LIMIT` | `1Gi` / `10Gi`（prod） | 沙箱临时存储请求/上限（沙箱 `/tmp` 直接写 containerd 所在 `/var/lib/rancher` 大盘，不再单独挂 `/tmp` emptyDir） |
+| `ZHIYE_NPM_REGISTRY` / `ZHIYE_PIP_INDEX_URL` / `ZHIYE_MAVEN_MIRROR_URL` | 内网 Nexus `10.110.242.155:8081` | 单体构建内网依赖镜像（npm / PyPI / Maven，绕开公网 TLS 拦截） |
 | `ZHIYE_TASK_CONTINUE_WAIT_MINUTES` | 30 | 「要继续吗？」等多久没回应就暂停 |
 | `ZHIYE_TASK_SHUTDOWN_WAIT_SECONDS` | 600 | 优雅停机：收到 SIGTERM 后停止领新任务，等在跑任务做完的最长时间（期间手动续约租约，防止被误判 worker_lost）；K8s 的 `terminationGracePeriodSeconds` 必须大于它 |
 | `ZHIYE_SANDBOX_MAX_HOURS` | 8 | 沙箱存活上限（覆盖多次继续） |
@@ -128,6 +137,7 @@ Spring 的环境变量映射：`zhiye.task.max-duration-minutes` ⇔ `ZHIYE_TASK
 ## 7. 运维
 
 - **滚动发布**：进行中的任务在旧实例被停止时会因租约过期标成 `worker_lost`（可重试）。发布前确认没有长任务，或在低峰发布。
-- **扩容**：api 副本数 × `ZHIYE_TASK_CONCURRENCY` = 同时执行的任务上限；沙箱资源按每任务 2 CPU / 4 Gi 估算。
+- **健康探针与集群内监控**：`api`（`:8080`）与 `site`（`:8083`）统一暴露 `/api/health/live`（存活，零 DB 开销）与 `/api/health/ready`（就绪，校验 `SELECT 1`），免 SSO 且不创建匿名工作空间；`/internal/metrics/prometheus` 仅限集群内直连抓取（`InternalEndpointFilter` 对带代理头请求返 404），输出 JVM、HikariCP、并发闸门及 20 秒缓存队列指标。`overlays/prod` 已内置 `hpa.yaml`（`api` 与 `site` 均 2–6 副本，分别 `2C/4Gi` 与 `1C/2Gi`，JVM `-XX:MaxRAMPercentage=55`）与 `monitoring.yaml`（`ServiceMonitor` + `PrometheusRule`，含 `/var/lib/rancher` 磁盘低水位告警）。
+- **扩容**：api 副本数 × `ZHIYE_TASK_CONCURRENCY` = 同时执行的任务上限（prod HPA 2–6 × 4 = 8–24）；沙箱资源按每任务 2 CPU / 4 Gi 估算。
 - **日志**：任务日志在共享卷 `logs/tasks/{taskId}.log`；沙箱日志里有 `[java] 创建 OpenSandbox 沙箱` 等关键行。
 - **备份**：数据库（含所有应用的云 schema）+ 共享卷的 `repos/`（每个应用的 git 仓库）+ 对象存储。

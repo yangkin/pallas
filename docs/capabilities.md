@@ -66,6 +66,12 @@
 - **创造与修改自主性**：独立开工授权守卫（拦截纯咨询、引号提及、疑问句、`开始做之前…` 及模型误吐 `[[build]]`）；`conversation.build_wait_state`（V78）跨轮持久化等待补料；计划阶段结合上文判断 `没问题`；运行/暂停/待确认态短句只读问答；两阶段真实纠偏状态（`已收到` → 执行端 `steer_applied` 后 `已用于本轮`）；局部修改 `CompletionCard` 展示真实改动、验证结果与版本回退入口。
 - **管理侧可观测**：单应用累计 Token 消耗统计；预览路由 `/p/{buildId}/` 强制签名授权（`PreviewGrantService`）。
 
+## 四（再补）、容量稳定性与安全护栏加固（2026-12-10，V80–V81，v0.3.125）
+
+- **高并发防雪崩与排队可观测**：任务 SSE 按 `taskId` 独立信号唤醒消除全局惊群；排队任务返回 `queuePosition`/`queueDepth`/`estimatedWaitMinutes` 与全局队列上限；Deno 云函数、脚本运行、应用内 AI 助手与 Kaniko 镜像构建全链路配置并发闸门（429 + `Retry-After`）；单体代理热路径启用 5s 单飞 TTL 状态缓存（消除 1:1 打 `kube-apiserver`）及独立预览槽位休眠时间（`preview_last_access_at`）；全部定时巡检增加 PG 咨询锁与 8 线程调度池。
+- **云表 100 万行与数据库/外部源韧性**：共享云表默认单表上限提升至 **100 万行**（远离 80% 阈值走 PG 元信息 O(1) 估算）并全路径补齐 `statement_timeout`；业务快照流式早熔断 + 500 行批量恢复；AGW 换票改按用户分锁；外部数据源增加按主机 5 连败熔断、已知模式 401 收窄重试与 AGW 契约只读保护；MCP 接入域名白名单与只读/破坏性工具拦截；自动化触发器强制 Cron ≥ 5 分钟且连续失败 5 次自动暂停；对象存储拦截 37 类危险扩展名；助手浮窗展示免责声明。
+- **生产监控、探针与内网构建适配**：新增 `/api/health/{live,ready}` 与集群内 `/internal/metrics/prometheus`（JVM + HikariCP + 并发闸门 + 缓存队列指标）；K8s `site` 与 `api` 均启用 2–6 副本 HPA 与 `ServiceMonitor`/`PrometheusRule`（含 `/var/lib/rancher` 磁盘告警）；沙箱 `/tmp` 写 containerd 容器可写层（`ephemeral-storage` 1Gi/10Gi）；内网接入 Nexus PyPI/Maven 代理并修复多阶段前端及 Java `app.jar` 启动改写。
+
 ## 五、可优化与扩展项（建议的优先级）
 
 **P0：上内网前**

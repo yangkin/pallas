@@ -483,7 +483,10 @@ interface Selection {
 | POST | `/api/conversations/{id}/ask` | SSE `done` 新增 `buildAuthorized`、`buildWaitState`、`buildBlockedReason`；未获显式开工授权时流式与落库均剥离任何 `[[build...]]` 标记 |
 | POST | `/api/conversations/{id}/build` | 支持 `triggerSource`（`"auto"` / `"manual_button"`）；默认与 `"auto"` 均在服务端校验本轮整轮开工授权，未授权返回 `409 BUILD_NOT_AUTHORIZED`；同会话并发/连点经分段锁 + `claimBuilding` 保证仅创建 1 个应用（重复返 `409 BUILD_ALREADY_STARTED`，同 `Idempotency-Key` 幂等返回同一应用） |
 | POST | `/api/apps/{id}/generate` | 支持 `triggerSource`（`"auto"` / `"manual_button"`）；`"auto"` 校验计划阶段上文授权，未授权返回 `409 GENERATE_NOT_AUTHORIZED` |
-| GET | `/api/tasks/{id}/progress-summary` | 只读任务进度摘要（不触发 `steer` 或排队） |
+| GET | `/api/tasks/{id}/progress-summary` | 只读任务进度摘要（不触发 `steer` 或排队；任务处于 `QUEUED` 时同步返回 `queuePosition`、`queueDepth`、`estimatedWaitMinutes`，`GET /api/tasks/{id}` 与 `/api/tasks/active` 同） |
+| GET | `/api/health/live` | 免鉴权存活探针（零 DB 开销、不创建匿名工作空间），返回 `200 {"status":"UP"}` |
+| GET | `/api/health` / `/api/health/ready` | 免鉴权就绪探针（校验 DB `SELECT 1`，不创建匿名工作空间），健康返回 `200 {"status":"UP","db":"UP"}`，异常返回 `503` |
+| GET | `/internal/metrics/prometheus` | 集群内部 Prometheus 采集端点（经 `InternalEndpointFilter` 阻断所有携带代理头的外部请求返回 `404`），输出 JVM、HikariCP、Deno/脚本/助手/Kaniko 实时并发与拒绝计数及 20s 缓存队列指标 |
 | POST | `/api/tasks/{id}/steer` | 三态真实回执：运行中接收先返 `{ steerId, deliveryStatus: "received", deliveryLabel: "已收到" }`；仅当 runner 收到 Pi `message_start` 模型真实消费该纠偏用户消息时才发 `steer_applied` 升为 `applied_current_turn`（`本轮已采用`）；未消费进入 `VERIFYING`/`COMMITTING` 或结束前先真实写入 `task_message_queue`，仅入队成功（带 `queuedId`）才发 `steer_deferred`（`queued_next_round` / `已加入下一轮`），否则标 `not_applied`（`本轮未采用`） |
 
 ### 应用内 AI 助手 SSE 扩展（`/cloud/{appId}/assistant/chat` 与 `/__zhiye/assistant/chat`）
@@ -510,4 +513,8 @@ interface Selection {
 | 409 | `PRE_RESTORE_BACKUP_OVERSIZE` / `PRE_RESTORE_BACKUP_FAILED` | 恢复前强制备份超限或失败，已中止恢复且原表数据完全保留 |
 | 409 | `BUILD_ALREADY_STARTED` | 同一会话重复使用新幂等键触发建应用 |
 | 409 | `CLOUD_CONCURRENT_CONFLICT` | 云表写入遇到并发死锁/序列化冲突（PG `40P01`/`40001`） |
-| 503 | `CLOUD_DATA_RESTORING` / `CLOUD_BUSY` | 云表因数据恢复锁表超时（PG `55P03`）或查询取消（`57014`），提示稍后重试 |
+| 503 | `CLOUD_DATA_RESTORING` / `CLOUD_BUSY` | 云表因数据恢复锁表超时（PG `55P03`）或查询取消（`57014`，含 `statement_timeout`），附 `Retry-After: 5` 提示稍后重试 |
+| 503 | `SOURCE_CIRCUIT_OPEN` | 外部数据源主机连续失败触发 30 秒保护熔断，附 `Retry-After: 5` |
+| 429 | `TASK_QUEUE_FULL` / `FN_CONCURRENCY_LIMIT` / `SCRIPT_CONCURRENCY_LIMIT` / `SERVICE_BUILD_BUSY` / `ASSISTANT_BUSY` | 达到全局任务队列或单实例云函数/脚本/Kaniko 构建/助手并发闸门，统一附带 `Retry-After: 5` |
+| 403 | `SOURCE_AGW_READONLY` | AGW 数据源在 Pallas 侧只读，禁止修改接口契约 |
+| 403 | `MCP_HOST_FORBIDDEN` / `MCP_TOOL_MUTATION_BLOCKED` | 远端 MCP 地址未命中 `allowedHosts` 白名单，或尝试调用标记为破坏性/写入类的 MCP 工具 |

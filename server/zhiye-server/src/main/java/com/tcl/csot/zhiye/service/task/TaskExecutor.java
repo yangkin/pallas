@@ -573,11 +573,17 @@ public class TaskExecutor {
                 形态只能是下面五种之一，自己按需求判断，不要被用户选的类型限制：
                 - "web"：需要界面和交互的网页应用（Vite + React + Tailwind），网页应用默认选这个；
                 - "vue"：用户**明确要求用 Vue** 开发的网页应用（Vite + Vue 3 + Tailwind）；用户没提 Vue 时不要选；
+                - "service"：需要真实后端（Java/Spring Boot、Python、Node.js 等）的前后端全栈应用；只有前端页面的不要选它；
                 - "static"：纯静态 HTML 页面（用户明确要求写单个/纯 HTML 页面、静态网页、展示页，或把 Word/汇报文档做成直接打开的 HTML 页面），直接交付 index.html + styles.css + app.js，零构建、无后端服务托管；
                 - "script"：无页面的 Python 3 或 Node.js (JS/MJS) 命令行程序 / 数据处理脚本 / 自动化任务，支持工作台直接在线运行并交付可运行代码，没有网页页面；
                 - "doc"：用户明确要**网页形式**的文档站（带目录、搜索的在线文档网站）；只是要一份文档时不会走到这里（会话里直接写成文件）。
                 只输出一个 JSON 对象，不要输出其他文字：
-                {"name": "名称（2～12 个字）", "shape": "web|vue|static|script|doc", "reason": "一句话说明为什么选这个形态", "scale": "normal|phased", "planDoc": "Markdown 格式的创造计划"}
+                {"name": "名称（2～12 个字）", "shape": "web|vue|service|static|script|doc", "reason": "一句话说明为什么选这个形态", "scale": "normal|phased", "planDoc": "Markdown 格式的创造计划"}
+                技术栈约束（计划必须与实际可交付的模板一致，不得承诺平台没有的组合）：
+                - web 固定 Vite + React + TypeScript + Tailwind（预装 lucide-react、recharts、echarts、papaparse）；
+                - vue 固定 Vite + Vue 3 + TypeScript + Tailwind（预装 lucide-vue、echarts、papaparse；**没有** Ant Design Vue / Element Plus 等组件库，不要承诺）；
+                - service 默认 React 前端 + Java 17 Spring Boot 3.5 后端离线骨架；只有当用户**明确要求 Vue** 时才写 Vue 3 + Java Spring Boot（vue-springboot 骨架）。
+                如果用户要求的组合不在上述范围（如 Vue + 非 Spring 后端、Angular、Next.js、Ant Design Vue），在计划的「本期不实现」里写清并给出最接近的替代方案，不要写成默认承诺。
                 planDoc 结构（按顺序）：
                 # 名称
                 ## 目标（2～3 句，写清给谁用、解决什么）

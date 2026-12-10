@@ -63,8 +63,14 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
   - **统一线上态并发锁与物理列兼容检查**：`AppPublishLockService` 以固定锁顺序（`AppPublishLock → schemaLock → DB tx`）统一协调普通发布、审批上线、回滚、普通下线、管理员强制下线、删除、云服务启停及老应用首次访问对齐（并发冲突返回 `409 PUBLISH_IN_PROGRESS`）；全栈切流后若元数据事务提交失败，自动补偿回退/停机已切流运行时。当已有物理表列类型与目标版本声明不兼容时，无论 `applyMode="submitted"` 还是 `applyMode="current"`（按最新配置发布），预检与发布/审批均拦截并返回 `409 SCHEMA_TYPE_INCOMPATIBLE`。
   - 若线上旧版仍在使用默认占位 `notes` 表，草稿新增正式 `cloud/schema.sql` 表时不会物理删除 `notes`，而是标记 `draft_hidden = true` 仅从草稿隐藏，确保线上旧版 `notes` 读写不断。
   - 老应用升级由 `LegacyReleaseReconciler` 结合 Git 历史与最近已批准的 `publish_request` 自动对齐线上快照；`V79` 自动纳入「同代码版本但在控制台改过访问名单」的存量应用，生成 `effectivePublished`、`verifiedBasis`、`pendingDiffs`、`manualReviewItems`。
+- **共享云表容量、查询超时与危险文件拦截（V80–V81）**：
+  - 单应用最多 50 张表（每表 ≤ 40 列），**单表行数上限默认 1,000,000 行（100 万行，`ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE`）**，远离 80% 阈值时通过 `pg_class`/`pg_stat_user_tables` 做 O(1) 估算、逼近上限时精确 `count(*)`；单应用默认容量 200 MB（管理员可按应用调大）、单行 ≤ 256 KB、单字段 ≤ 128 KB、写入限流 30 次/秒（批量写入/事务仅计 1 次）。
+  - 所有共享云表查询、聚合、导出与写入均施加 `SET LOCAL statement_timeout`（查询默认 10s，导出 30s，SQLState `57014` 映射为 `503 CLOUD_BUSY`），防止单个慢查询拖垮连接池。
+  - 对象存储（`CloudService.putFile`）单文件 ≤ 10 MB、每应用最多 200 文件，拒绝 `.exe/.dll/.sh/.bat/.msi/.apk/.svg` 等 37 类危险扩展名上传（`.html` 等下载强制 `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`）。
+  - `CloudService`、`ServiceCrypto`、`PreviewGrantService` 在 `prod`/`k8s` Profile 下统一强制校验 `ZHIYE_CLOUD_SECRET` 非默认串且长度 ≥ 24 位。
 - **业务数据快照与恢复（`CloudDataSnapshotService`）**：
   - 恢复前先取应用级咨询锁（并发双恢复返回 `409 RESTORE_IN_PROGRESS`）并按表名字典序 `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE`（并发写超时返回 `503 CLOUD_DATA_RESTORING`），再强制生成可用恢复前快照（超限/失败返回 `409 PRE_RESTORE_BACKUP_OVERSIZE` / `PRE_RESTORE_BACKUP_FAILED` 并中止恢复，原表数据零损失）。
+  - 捕获采用**流式逐行序列化计数**，累计超 15 MB 立即早退中止不撑爆堆内存；恢复先完成前置备份再加载目标快照 JSON，并以 **500 行分片 JDBC `batchUpdate`** 写入以缩短 `ACCESS EXCLUSIVE` 锁表时间。
   - 发布与回退的自动备份在独立 `REQUIRES_NEW` 事务中执行（位于 `apps.lock(appId)` 之前以避免外键自死锁），结果持久化到 `app_release_snapshot`（`succeeded` / `skipped_oversize` / `failed` / `not_applicable`）。
   - 时间字段往返：`format_version = 2` 记录 `captured_zone`；`timestamp without time zone` 按本地钟表时间 `LocalDateTime` 序列化/回写，`timestamptz` 按精确 `Instant` 往返，`date` 按 `YYYY-MM-DD` 往返；恢复旧版 `format_version = 1` 快照时自动将带 `Z`/偏移量的 `timestamp` 字符串折算回 `captured_zone`（默认系统时区）并在返回中标注 `legacyTimestampCompatApplied: true`。
 - **聚合查询增强**：`CloudService.aggregate()` 的 `where` 支持 JSON 数组（如 `status__in: ["待处理","处理中"]`）；`dateGroupBy` 同时兼容 `column`/`unit` 与 `field`/`grain`；对 `timestamp`/`timestamptz` 列传入纯日期 `YYYY-MM-DD` 时自动展开为本地整天半开区间 `[start, nextDay)`。
@@ -76,7 +82,7 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 - 代码：`functions/{name}.ts`，默认导出 `async (args, ctx) => 返回值`，跟着版本走；内置技能 `cloud-functions` 给出写法。
 - 执行：每次调用起一个 Deno 进程（宿主脚本 `packages/fn-runtime/host.ts`，路径配置 `zhiye.functions.deno`）。不能读写文件、读环境变量、起子进程；网络只能访问平台的 `/fnapi`（带本次调用的临时令牌）。
 - `ctx`：`db`（含 `get`、`transaction` 原子事务；不受预设限制，但字段规则和状态流转照样生效）、`storage`、`source`、`ai`、`log`、`user`。
-- 限制：10 秒、128 MB、返回最大 1 MB。每次调用写一条记录；对话修改时最近的报错会附进指令（「读取云函数报错日志」）。
+- 限制：分级超时（普通 **10 秒** / 外部数据源或飞书 **30 秒** / 含 `ctx.ai` **90 秒**）、128 MB V8 堆、返回最大 1 MB；单实例受并发信号量保护（`ZHIYE_FUNCTION_MAX_CONCURRENCY`，默认 8，超限返回 `429 FN_CONCURRENCY_LIMIT` + `Retry-After`）；支持 `ZHIYE_DENO_DIR` 指向本地 `emptyDir` 隔离缓存。每次调用写一条记录；对话修改时最近的报错会附进指令（「读取云函数报错日志」）。
 
 ## 6. 应用内 AI（`AppAiService`）
 
@@ -101,4 +107,4 @@ SDK 是 `web/public/cloud/sdk.js`，由 `SiteFilter` 按需注入（启用了云
 | `server/.../app/AppPublishLockService.java` | 应用级统一线上态并发锁（发布/审批/回滚/管理员下线/删除/云服务启停/老应用对齐） |
 | `web/src/workbench/CloudConsole.tsx` | 数据控制台、业务数据快照恢复与访问/RBAC 设置 |
 
-测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`、`AppMenuAndDataPermissionTest`、`Phase1SafeUpgradeTest`、`GroupAHardeningTest`、`GroupBRbacAndHandoverTest`、`FinalClosureReleaseAndDataTest`、`Item3LiveStateConsistencyTest`。
+测试：`CloudSchemaTest`、`CloudAccessTest`、`CloudSiteLoginTest`（`support/FakeSsoController`）、`CloudFunctionTest`、`AppAiTest`、`ConfirmCardTest`、`AppMenuAndDataPermissionTest`、`Phase1SafeUpgradeTest`、`GroupAHardeningTest`、`GroupBRbacAndHandoverTest`、`FinalClosureReleaseAndDataTest`、`Item3LiveStateConsistencyTest`、`CapacityRuntimeHardeningTest`、`CapacityDbAndSecurityHardeningTest`、`MultiUserConcurrencyStressTest`。

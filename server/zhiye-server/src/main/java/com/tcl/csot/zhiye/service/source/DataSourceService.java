@@ -194,6 +194,10 @@ public class DataSourceService {
 
     public synchronized Map<String, Object> update(String ws, String id, JsonNode body) {
         Source old = requireOwned(ws, id);
+        // AGW 来源是 AGW 的接口契约，Pallas 只读镜像：接口信息（地址/方法/参数/鉴权）只能在 AGW 侧维护
+        if ("agw".equalsIgnoreCase(old.provider())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SOURCE_AGW_READONLY", "AGW 数据源为只读，接口信息请在 AGW 侧维护，Pallas 不允许修改");
+        }
         Source s = parse(body, old, ws);
         if (keyTaken(ws, s.key(), id)) throw ApiException.conflict("SOURCE_KEY_TAKEN", "调用名「" + s.key() + "」已经被使用，请换一个");
         jdbc.sql("""

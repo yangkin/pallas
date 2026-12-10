@@ -53,7 +53,7 @@ class SandboxPodFactoryTest {
         assertEquals("IfNotPresent", c.getImagePullPolicy());
         assertEquals(java.util.List.of("sleep", "1200"), c.getCommand());
         var sc = c.getSecurityContext();
-        assertTrue(sc.getReadOnlyRootFilesystem());
+        assertFalse(sc.getReadOnlyRootFilesystem());
         assertTrue(sc.getRunAsNonRoot());
         assertEquals(10001L, sc.getRunAsUser());
         assertFalse(sc.getAllowPrivilegeEscalation());
@@ -62,17 +62,17 @@ class SandboxPodFactoryTest {
         assertEquals("4Gi", c.getResources().getLimits().get("memory").toString());
         assertEquals("2", c.getResources().getRequests().get("cpu").toString());
 
-        // 只挂本任务的两个子目录 + /tmp
+        // 只挂本任务的两个子目录 + /dev/shm；/tmp 写容器可写层（containerd 大盘），不再单独挂 emptyDir
         Map<String, VolumeMount> mounts = new java.util.HashMap<>();
         c.getVolumeMounts().forEach(m -> mounts.put(m.getMountPath(), m));
-        assertEquals(4, mounts.size());
+        assertEquals(3, mounts.size());
         assertTrue(mounts.containsKey("/dev/shm"));
         assertEquals("workspaces/task_ABC", mounts.get("/workspace").getSubPath());
         assertEquals("agents/task_ABC", mounts.get("/agent").getSubPath());
-        assertNull(mounts.get("/tmp").getSubPath());
+        assertFalse(mounts.containsKey("/tmp"));
         var runtimeVol = spec.getVolumes().stream().filter(v -> v.getName().equals("runtime")).findFirst().orElseThrow();
         assertEquals("zhiye-runtime", runtimeVol.getPersistentVolumeClaim().getClaimName());
-        assertNotNull(spec.getVolumes().stream().filter(v -> v.getName().equals("tmp")).findFirst().orElseThrow().getEmptyDir());
+        assertTrue(spec.getVolumes().stream().noneMatch(v -> v.getName().equals("tmp")));
     }
 
     @Test

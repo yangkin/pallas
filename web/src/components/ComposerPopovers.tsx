@@ -512,7 +512,7 @@ export function ModelModeButton({ models, modes, model, mode, onModel, onMode, c
                         }}
                       >
                         <span className="model-pop-name">
-                          <b title={m.label}>{shortModelLabel(m.label)}</b>
+                          <b title={m.label}>{m.label}</b>
                           <small>{m.desc ?? (m.id === 'auto' ? '根据需求自动选择合适的模型（优先免费）' : '')}</small>
                         </span>
                         {m.multimodal ? (

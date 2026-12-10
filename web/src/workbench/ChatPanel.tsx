@@ -232,6 +232,8 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  /** 用户是否停留在消息列表底部：生成过程中新事件到达时自动跟随，用户上翻查看历史时则不打扰 */
+  const stickToBottom = useRef(true);
   // 悬浮在输入框上方的确认卡 / 待办 / 待发送消息：按实际高度给消息列表留白，滚到底时最后一条不被挡住
   const floatRef = useRef<HTMLDivElement>(null);
   const [floatH, setFloatH] = useState(0);
@@ -402,6 +404,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
     });
     return () => cancelAnimationFrame(id);
   }, [count, localNotes.length, app.phase, planUpdatedTick, stream.taskId]);
+
+  // 生成中的实时事件/思考/命令输出持续增长，保持贴底跟随；用户主动上翻后暂停，回到底部自动恢复
+  useEffect(() => {
+    if (!stickToBottom.current) return;
+    const id = requestAnimationFrame(() => {
+      const box = scroll.current;
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [stream.lastSeq, stream.timeline.length, stream.tools.length]);
 
   const chatAssets = useChat((s) => s.assets);
   const chatHint = useChat((s) => s.hint);
@@ -1725,7 +1737,16 @@ export function ChatPanel({ app, stream, currentVersion, versions, onTaskStarted
 
   return (
     <section className="chat-panel">
-      <div className="chat-scroll" ref={scroll} style={floatH ? { paddingBottom: floatH + 20 } : undefined}>
+      <div
+        className="chat-scroll"
+        ref={scroll}
+        style={floatH ? { paddingBottom: floatH + 20 } : undefined}
+        onScroll={() => {
+          const box = scroll.current;
+          if (!box) return;
+          stickToBottom.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+        }}
+      >
         <div className="chat-day">
           {shortDay(app.createdAt)} · {fmtTime(app.createdAt)}
         </div>

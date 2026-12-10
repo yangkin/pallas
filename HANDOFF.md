@@ -51,7 +51,15 @@ cd runner && npm ci                        # runner 依赖
 - 飞书多维表格只读数据源（星Claw）**尚未实现**，见 `docs/capabilities.md` 待办。
 - 最新构建与测试结果见 `docs/test-report.md`；真实模型端到端测试说明见 `docs/testing.md`。
 
-## 当前状态（2026-12-08，Flyway V79）
+## 当前状态（2026-12-10，Flyway V81，镜像 v0.3.125 / runner v0.2.7）
+
+- **2026-12-10 多百人容量稳定性、安全护栏与内网 `f18ed43` 同步收口（V80–V81）**：
+  - **高并发与多副本韧性**：`TaskEvents` 改为按 `taskId` 独立信号唤醒（消除 SSE 全局惊群，纯 `thinkingDelta` 不打库）并支持客户端断开即停；全局任务队列暴露 `queuePosition`/`queueDepth`/`estimatedWaitMinutes` 与 `ZHIYE_TASK_MAX_QUEUE_DEPTH`（默认 200，429 `TASK_QUEUE_FULL`）；`AppAssistantController` 共享心跳调度器 + 并发闸门；`FunctionService`（Deno 默认 8 + 本地 `ZHIYE_DENO_DIR`）、`ScriptRunnerService`（默认 4 + Node 256MB 堆限）、`KubernetesServiceRuntimeProvider`（Kaniko 默认 4）并发信号量保护 + `GlobalExceptionHandler` 429/503 返回 `Retry-After: 5`；`MonolithServiceManager` 新增 5s 单飞 TTL 状态缓存（消除热路径每请求打 `kube-apiserver`）、独立 `preview_last_access_at`（V80）与预览槽位配额计入；Spring 调度线程池扩至 8，`DatabaseQuotaService` / `MonolithServiceManager` / `LiveWorkspaceService`（`owner_instance_id`） / `SandboxPodReaper` 统一加 PG 咨询锁防多副本竞争。
+  - **数据库安全、100 万行云表上限与快照升级**：共享云表默认单表上限上调至 **100 万行**（`ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE=1000000`，V81 同步帮助知识库，80% 以下走 `pg_class`/`pg_stat_user_tables` O(1) 快速估算）；全量共享云表读/写/聚合/导出加 `SET LOCAL statement_timeout`（默认 10s，57014 → 503 `CLOUD_BUSY`）；`CloudDataSnapshotService` 升级为流式字节计数早熔断 + 非重叠堆前置备份 + 500 行分片批量 `batchUpdate` 恢复；`RateLimitService` 合并原子 CTE；`AgwClientTokenService` 按用户分锁；`DataSourceService` 增加按主机 5 连败熔断（503 `SOURCE_CIRCUIT_OPEN`）、收窄已知模式 401 重试并保护 AGW 数据源只读（403 `SOURCE_AGW_READONLY`）；`S3ObjectStore` 补齐显式超时与 1000 键批量删除。
+  - **安全护栏与内网生产适配（`f18ed43`）**：`McpRegistryService` 接入 `allowedHosts` 与只读/破坏性工具拦截；对象存储拦截 37 类危险扩展名；三处统一校验 `prod`/`k8s` 下 `ZHIYE_CLOUD_SECRET` ≥ 24 位强密钥；`AutomationTriggerService` 强制 Cron ≥ 5 分钟、连续失败 5 次自动暂停（V80）与批量行事件防刷；助手浮窗新增免责声明；新增免登录且不建匿名空间的 `/api/health/{live,ready}` 与集群内 `/internal/metrics/prometheus`（JVM + HikariCP + 并发闸门 + 20s 缓存队列指标）；K8s `site` 升级 2–6 副本 HPA（`2Gi` + `preStop`）、`api` 2–6 副本 HPA（`4Gi` + 本地 `deno-cache`）、`-XX:MaxRAMPercentage=55`、补齐 `ServiceMonitor`/`PrometheusRule`（含 `/var/lib/rancher` 磁盘告警）、沙箱 `/tmp` 写容器可写层（`ephemeral-storage` 1Gi req / 10Gi lim）及内网 Nexus PyPI/Maven 代理与 `DockerfileGenerator` 构建修复。
+  - 其余安全升级、多角色 RBAC、应用交接、AI 助手可信度与创造自主性收口（V75–V79）均完整保留，最新测试数据见 `docs/test-report.md`。
+
+## 历史状态（2026-12-08，Flyway V79）
 
 - **已完成安全升级、多角色 RBAC、应用交接、AI 助手可信度与创造自主性收口（V75–V79）**：
   - 安全发布与回退：线上/草稿云表与策略隔离（含空云表快照、`draft_hidden` 保护默认占位 `notes` 表）；跨 JVM 缓存键 `publishedCacheScope`；全栈服务旧「秒级回滚」统一复用 `rollbackLive`（拒绝未正式发布预览构建 `409 VERSION_NOT_PUBLISHED`）；应用级发布生命周期锁 `app_publish_lock`（`409 PUBLISH_IN_PROGRESS`）；提审云状态变更检测（`409 SUBMITTED_CLOUD_CONFIG_UNAVAILABLE`）与二次漂移校验（`409 REVIEW_CONFIG_DRIFT`）；发布与回退自动备份结果持久化到 `app_release_snapshot` 可在「发布与回退记录」刷新回查。

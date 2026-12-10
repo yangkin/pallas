@@ -114,7 +114,6 @@ zhiye:
         memory-limit: ${ZHIYE_SANDBOX_MEMORY_LIMIT:4Gi}
         ephemeral-storage-request: ${ZHIYE_SANDBOX_EPHEMERAL_REQUEST:1Gi}
         ephemeral-storage-limit: ${ZHIYE_SANDBOX_EPHEMERAL_LIMIT:5Gi}
-      tmp-size-limit: ${ZHIYE_SANDBOX_TMP_LIMIT:2Gi}
       extra-env:
         ZHIYE_MODEL_CONTEXT_WINDOW: ${ZHIYE_MODEL_CONTEXT_WINDOW:220000}
       # 沙箱节点池（键里有 / 时要用 "[...]" 括起来）；留空（ZHIYE_SANDBOX_NODE_POOL=""）时不限节点池

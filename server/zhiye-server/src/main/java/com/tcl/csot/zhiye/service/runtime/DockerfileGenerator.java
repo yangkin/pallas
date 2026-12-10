@@ -25,15 +25,17 @@ public final class DockerfileGenerator {
             sb.append("FROM ").append(props.baseImageNode()).append(" AS frontend-builder\n");
             sb.append("ARG NPM_REGISTRY=").append(props.npmRegistry()).append("\n");
             sb.append("ARG NPM_TARBALL_CDN=").append(props.npmTarballCdn()).append("\n");
-            sb.append("WORKDIR /frontend\n");
+            // 构建目录结构与仓库一致（/src/<frontDir>）：前端脚本常引用仓库根目录的 scripts/ 等文件
+            sb.append("WORKDIR /src\n");
             // 优先仅拷贝依赖清单以命中 Docker/Kaniko 依赖缓存层
-            sb.append("COPY ").append(frontDir).append("/package*.json ./\n");
+            sb.append("COPY ").append(frontDir).append("/package*.json ./").append(frontDir).append("/\n");
+            sb.append("WORKDIR /src/").append(frontDir).append("\n");
             sb.append("RUN if [ -f package.json ]; then \\\n");
             sb.append("      if [ -n \"$NPM_REGISTRY\" ]; then npm config set registry \"$NPM_REGISTRY\"; fi && \\\n");
             appendNpmTarballRewrite(sb);
             sb.append("      (npm ci --no-audit --no-fund || npm install --no-audit --no-fund); \\\n");
             sb.append("    fi\n");
-            sb.append("COPY ").append(frontDir).append("/ ./\n");
+            sb.append("COPY . /src\n");
             sb.append("RUN if [ -f package.json ]; then npm run build; \\\n");
             sb.append("    else mkdir -p dist && cp -r . dist/ 2>/dev/null || true; fi\n\n");
         }
@@ -63,16 +65,16 @@ public final class DockerfileGenerator {
         // 分层缓存：先安装依赖清单（requirements.txt / pyproject.toml），业务代码变更不触发重装
         sb.append("COPY ").append(srcPrefix).append("requirements*.txt ").append(srcPrefix).append("pyproject.toml* ./\n");
         sb.append("RUN if [ -f requirements.txt ]; then \\\n");
-        sb.append("      if [ -n \"$PIP_INDEX_URL\" ]; then pip install --no-cache-dir -i \"$PIP_INDEX_URL\" -r requirements.txt; \\\n");
+        sb.append("      if [ -n \"$PIP_INDEX_URL\" ]; then pip install --no-cache-dir -i \"$PIP_INDEX_URL\" --trusted-host \"$(printf '%s' \"$PIP_INDEX_URL\" | sed -E 's#^https?://([^/]+).*#\\1#')\" -r requirements.txt; \\\n");
         sb.append("      else pip install --no-cache-dir -r requirements.txt; fi; \\\n");
         sb.append("    fi\n");
         sb.append("COPY ").append(backDir.isEmpty() ? "." : backDir + "/").append(" ./\n");
         sb.append("RUN if [ ! -f requirements.txt ] && [ -f pyproject.toml ]; then \\\n");
-        sb.append("      if [ -n \"$PIP_INDEX_URL\" ]; then pip install --no-cache-dir -i \"$PIP_INDEX_URL\" .; \\\n");
+        sb.append("      if [ -n \"$PIP_INDEX_URL\" ]; then pip install --no-cache-dir -i \"$PIP_INDEX_URL\" --trusted-host \"$(printf '%s' \"$PIP_INDEX_URL\" | sed -E 's#^https?://([^/]+).*#\\1#')\" .; \\\n");
         sb.append("      else pip install --no-cache-dir .; fi; \\\n");
         sb.append("    fi\n");
         if (!frontDir.isEmpty()) {
-            sb.append("COPY --from=frontend-builder /frontend/dist ./static\n");
+            sb.append("COPY --from=frontend-builder /src/").append(frontDir).append("/dist ./static\n");
         }
         sb.append("RUN addgroup --gid 10001 appgroup 2>/dev/null || true && \\\n");
         sb.append("    adduser --uid 10001 --gid 10001 --disabled-password --gecos \"\" appuser 2>/dev/null || true && \\\n");
@@ -100,7 +102,7 @@ public final class DockerfileGenerator {
         sb.append("    fi\n");
         sb.append("COPY ").append(backDir.isEmpty() ? "." : backDir + "/").append(" ./\n");
         if (!frontDir.isEmpty()) {
-            sb.append("COPY --from=frontend-builder /frontend/dist ./public\n");
+            sb.append("COPY --from=frontend-builder /src/").append(frontDir).append("/dist ./public\n");
         }
         if (spec.buildCmd() != null && !spec.buildCmd().isBlank()) {
             sb.append("RUN ").append(spec.buildCmd()).append("\n");
@@ -126,7 +128,7 @@ public final class DockerfileGenerator {
         sb.append("RUN if [ -f pom.xml ]; then mvn -B dependency:go-offline || true; fi\n");
         sb.append("COPY ").append(backDir.isEmpty() ? "." : backDir + "/").append(" ./\n");
         if (!frontDir.isEmpty()) {
-            sb.append("COPY --from=frontend-builder /frontend/dist ./src/main/resources/static\n");
+            sb.append("COPY --from=frontend-builder /src/").append(frontDir).append("/dist ./src/main/resources/static\n");
         }
         sb.append("RUN if [ -f pom.xml ]; then \\\n");
         sb.append("      mvn -B -DskipTests -Dcheckstyle.skip=true -Dspotless.check.skip=true package && \\\n");
@@ -147,6 +149,10 @@ public final class DockerfileGenerator {
         sb.append("EXPOSE ").append(port).append("\n");
         String start = spec.startCmd() == null || spec.startCmd().isBlank()
                 ? "java -jar app.jar --server.port=${PORT:-8080}" : spec.startCmd();
+        // 运行镜像里 jar 固定落在 /app/app.jar；启动命令若指向构建产物路径（target/*.jar、build/libs/*.jar），改写为 app.jar，否则容器起不来
+        if (start.matches("(?s).*\\bjava\\b.*")) {
+            start = start.replaceAll("(?:(?:\\.\\.?)?/)?(?:[A-Za-z0-9_.-]+/)*(?:target|build/libs|build)/[^\\s\"'`]+\\.jar", "app.jar");
+        }
         sb.append("CMD [\"sh\", \"-c\", ").append(jsonStr(start)).append("]\n");
     }
 
@@ -169,7 +175,7 @@ public final class DockerfileGenerator {
         sb.append("WORKDIR /app\n");
         sb.append("COPY --from=builder /src/app ./app\n");
         if (!frontDir.isEmpty()) {
-            sb.append("COPY --from=frontend-builder /frontend/dist ./static\n");
+            sb.append("COPY --from=frontend-builder /src/").append(frontDir).append("/dist ./static\n");
         }
         sb.append("RUN mkdir -p /data && chown -R 10001:10001 /app /data 2>/dev/null || true\n");
         sb.append("USER 10001\n");

@@ -668,6 +668,24 @@ public class DatabaseQuotaService {
                 && (cached.value() + pendingNewRows) < (maxRows * 85L / 100L)) {
             return cached.value();
         }
+        // 大上限表（如 100 万行）在远离 80% 阈值时优先走 PG 统计元信息（O(1) 毫秒级），避免每次批量写入全表 count(*)
+        if (maxRows >= 10_000L) {
+            try {
+                Long approx = jdbc.sql("""
+                        select greatest(coalesce(s.n_live_tup, 0), coalesce(c.reltuples::bigint, 0))
+                          from pg_class c
+                          join pg_namespace n on n.oid = c.relnamespace
+                          left join pg_stat_user_tables s on s.relid = c.oid
+                         where n.nspname = ? and c.relname = ?
+                        """).params(schema, table).query(Long.class).optional().orElse(null);
+                if (approx != null && approx >= 0 && (approx + pendingNewRows) < (maxRows * 80L / 100L)) {
+                    tableRowsCache.put(key, new CachedLong(approx, now));
+                    return approx;
+                }
+            } catch (Exception ignored) {
+                // 统计视图异常时平稳回落精确 count(*)
+            }
+        }
         String qt = "\"" + schema.replace("\"", "\"\"") + "\".\"" + table.replace("\"", "\"\"") + "\"";
         Long exact = jdbc.sql("select count(*) from " + qt).query(Long.class).single();
         long v = exact == null ? 0L : exact;

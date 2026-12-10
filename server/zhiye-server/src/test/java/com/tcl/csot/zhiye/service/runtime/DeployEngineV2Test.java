@@ -81,7 +81,8 @@ class DeployEngineV2Test {
         String nodeDf = DockerfileGenerator.generate(
                 new ServiceRuntimeDetector.Spec("node", "Express", "web", "server", "npm run build", "node index.js", 8080, "/health", 512, 500),
                 props);
-        assertTrue(nodeDf.indexOf("COPY web/package*.json ./") < nodeDf.indexOf("COPY web/ ./"));
+        assertTrue(nodeDf.indexOf("COPY web/package*.json ./web/") < nodeDf.indexOf("COPY . /src"));
+        assertTrue(nodeDf.contains("COPY --from=frontend-builder /src/web/dist ./public"));
         assertTrue(nodeDf.indexOf("COPY server/package*.json ./") < nodeDf.indexOf("COPY server/ ./"));
         assertTrue(nodeDf.contains("USER 10001"));
 

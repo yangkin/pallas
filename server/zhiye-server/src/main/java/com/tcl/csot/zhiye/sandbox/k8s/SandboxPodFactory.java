@@ -80,7 +80,9 @@ public final class SandboxPodFactory {
                     .withRunAsUser(p.runAsUser())
                     .withRunAsGroup(p.runAsUser())
                     .withAllowPrivilegeEscalation(false)
-                    .withReadOnlyRootFilesystem(true)
+                    // 沙箱临时文件（Chrome profile、npm 缓存等）直接写容器可写层：落在节点 containerd 所在的大盘上，
+                    // 随容器删除自动清理，用量由 ephemeral-storage 限额约束；不再单独挂 /tmp emptyDir（那会落到 kubelet 分区）
+                    .withReadOnlyRootFilesystem(false)
                     .withPrivileged(false)
                     .withNewCapabilities().withDrop("ALL").endCapabilities()
                     .withNewSeccompProfile().withType("RuntimeDefault").endSeccompProfile()
@@ -88,7 +90,6 @@ public final class SandboxPodFactory {
                 .withVolumeMounts(
                         new VolumeMountBuilder().withName("runtime").withMountPath(POD_WORKSPACE).withSubPath(in.workspaceSubPath()).build(),
                         new VolumeMountBuilder().withName("runtime").withMountPath(POD_AGENT).withSubPath(in.agentSubPath()).build(),
-                        new VolumeMountBuilder().withName("tmp").withMountPath("/tmp").build(),
                         // Chromium 冒烟测试需要比默认 64Mi 大一些的共享内存
                         new VolumeMountBuilder().withName("dshm").withMountPath("/dev/shm").build())
                 .build();
@@ -127,8 +128,6 @@ public final class SandboxPodFactory {
                 .withVolumes(
                         new VolumeBuilder().withName("runtime")
                                 .withNewPersistentVolumeClaim().withClaimName(p.pvcName()).endPersistentVolumeClaim().build(),
-                        new VolumeBuilder().withName("tmp")
-                                .withNewEmptyDir().withSizeLimit(new Quantity(p.tmpSizeLimit())).endEmptyDir().build(),
                         new VolumeBuilder().withName("dshm")
                                 .withNewEmptyDir().withMedium("Memory").withSizeLimit(new Quantity("256Mi")).endEmptyDir().build());
         if (p.runtimeClassName() != null && !p.runtimeClassName().isBlank()) spec.withRuntimeClassName(p.runtimeClassName());

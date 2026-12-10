@@ -1374,3 +1374,18 @@ mark.logs-hl {
 .logs-wf-track {
   height: 6px !important;
 }
+
+/* 右侧详情按内容自然撑高、页面整体滚动：避免 grid stretch 把详情面板压成左侧列表的 max-height，导致底部事件被裁掉且无法滚动 */
+.logs-split {
+  align-items: start;
+}
+
+.logs-detail-pane {
+  overflow: visible;
+}
+
+/* 过程事件列表此前 max-height:580px 与 overflow:hidden 叠加，超出部分被裁掉且没有滚动条；改为随内容展开、由页面滚动 */
+.logs-event-list {
+  max-height: none;
+  overflow: visible;
+}

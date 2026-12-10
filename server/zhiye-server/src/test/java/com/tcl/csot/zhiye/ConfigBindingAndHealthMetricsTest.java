@@ -69,12 +69,12 @@ class ConfigBindingAndHealthMetricsTest extends IntegrationTest {
         assertThat(defaultK8s.extraEnv()).containsEntry("ZHIYE_MODEL_CONTEXT_WINDOW", "220000");
         assertThat(defaultK8s.resources().ephemeralStorageRequest()).isEqualTo("1Gi");
         assertThat(defaultK8s.resources().ephemeralStorageLimit()).isEqualTo("5Gi");
-        assertThat(defaultK8s.tmpSizeLimit()).isEqualTo("2Gi");
 
         ZhiyeProperties defaultZhiye = defaultBinder.bindOrCreate("zhiye", ZhiyeProperties.class);
         assertThat(defaultZhiye.workspace().dailyTaskLimit()).isEqualTo(50);
         assertThat(defaultZhiye.workspace().maxApps()).isEqualTo(10);
         assertThat(defaultZhiye.workspace().secureCookie()).isTrue();
+        assertThat(defaultZhiye.databaseQuota().cloudMaxRowsPerTable()).isEqualTo(1_000_000L);
 
         ServiceRuntimeProperties defaultSvc = defaultBinder.bindOrCreate("zhiye.service-runtime", ServiceRuntimeProperties.class);
         assertThat(defaultSvc.buildNamespace()).isEqualTo("zhiye-builds");
@@ -104,7 +104,8 @@ class ConfigBindingAndHealthMetricsTest extends IntegrationTest {
                 Map.entry("ZHIYE_SERVICE_EGRESS_ALLOWED_CIDRS", "10.110.170.10/32,10.0.0.0/8"),
                 Map.entry("ZHIYE_SERVICE_RUNTIME_BUILD_NAMESPACE", "zhiye"),
                 Map.entry("ZHIYE_SCHEDULER_POOL_SIZE", "12"),
-                Map.entry("ZHIYE_DENO_DIR", "/tmp/deno-cache")
+                Map.entry("ZHIYE_DENO_DIR", "/tmp/deno-cache"),
+                Map.entry("ZHIYE_DB_CLOUD_MAX_ROWS_PER_TABLE", "2000000")
         ));
         Binder overrideBinder = Binder.get(overrideEnv);
 
@@ -115,7 +116,6 @@ class ConfigBindingAndHealthMetricsTest extends IntegrationTest {
         assertThat(k8s.extraEnv()).containsEntry("ZHIYE_MODEL_CONTEXT_WINDOW", "180000");
         assertThat(k8s.resources().ephemeralStorageRequest()).isEqualTo("2Gi");
         assertThat(k8s.resources().ephemeralStorageLimit()).isEqualTo("8Gi");
-        assertThat(k8s.tmpSizeLimit()).isEqualTo("3Gi");
 
         Pod pod = SandboxPodFactory.build(k8s, new SandboxPodFactory.Input(
                 "sb-eph-test", "task_eph", "workspaces/t1", "agents/t1", false, 600, Map.of()));
@@ -132,6 +132,7 @@ class ConfigBindingAndHealthMetricsTest extends IntegrationTest {
         assertThat(zhiye.workspace().dailyTaskLimit()).isEqualTo(75);
         assertThat(zhiye.workspace().maxApps()).isEqualTo(15);
         assertThat(zhiye.workspace().secureCookie()).isFalse();
+        assertThat(zhiye.databaseQuota().cloudMaxRowsPerTable()).isEqualTo(2_000_000L);
 
         ServiceRuntimeProperties svc = overrideBinder.bindOrCreate("zhiye.service-runtime", ServiceRuntimeProperties.class);
         assertThat(svc.buildNamespace()).isEqualTo("zhiye");

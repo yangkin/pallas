@@ -376,19 +376,7 @@ function AppsKpiGrid({
       </article>
 
       {/* 2. 已发布上线 */}
-      <article
-        className={`apps-kpi-card tone-emerald is-clickable ${activeStatus === '已发布' ? 'is-selected' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={onTogglePublished}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onTogglePublished();
-          }
-        }}
-        title="点击快速筛选已发布应用"
-      >
+      <article className="apps-kpi-card tone-emerald">
         <div className="apps-kpi-head">
           <span className="apps-kpi-icon">
             <Icon name="globe" />
@@ -403,9 +391,20 @@ function AppsKpiGrid({
         <div className="apps-kpi-bar">
           <i style={{ width: `${pubPct}%` }} />
         </div>
-        <p className="apps-kpi-foot">
-          {drafts > 0 ? `未发布草稿 ${drafts} 个 · 点击切换筛选` : '所有应用均已发布上线'}
-        </p>
+        <div className="apps-kpi-foot-row">
+          <p className="apps-kpi-foot">{drafts > 0 ? `未发布草稿 ${drafts} 个` : '所有应用均已发布上线'}</p>
+          <button
+            type="button"
+            className={`apps-kpi-filter ${activeStatus === '已发布' ? 'is-on' : ''}`}
+            aria-pressed={activeStatus === '已发布'}
+            onClick={onTogglePublished}
+          >
+            {activeStatus === '已发布' ? '已发布 ✓' : '筛选已发布'}
+          </button>
+          {activeStatus === '已发布' ? (
+            <button type="button" className="apps-kpi-clear" aria-label="清除筛选" onClick={onTogglePublished}>✕</button>
+          ) : null}
+        </div>
       </article>
 
       {/* 3. 累计访问量 */}
@@ -435,19 +434,7 @@ function AppsKpiGrid({
       </article>
 
       {/* 4. 云服务与收藏 */}
-      <article
-        className={`apps-kpi-card tone-amber is-clickable ${activeFilter === '已收藏' ? 'is-selected' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={onToggleFavorite}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onToggleFavorite();
-          }
-        }}
-        title="点击快速筛选已收藏应用"
-      >
+      <article className="apps-kpi-card tone-amber">
         <div className="apps-kpi-head">
           <span className="apps-kpi-icon">
             <Icon name="cloud" />
@@ -462,9 +449,22 @@ function AppsKpiGrid({
         <div className="apps-kpi-meta-pills">
           <span>数据库 · 权限 · 云函数</span>
         </div>
-        <p className="apps-kpi-foot" title={latestApp ? `最近更新：${latestApp.name}` : undefined}>
-          {latestApp ? `最近更新：${latestApp.name}` : '启用云服务即可持久化业务数据'}
-        </p>
+        <div className="apps-kpi-foot-row">
+          <p className="apps-kpi-foot" title={latestApp ? `最近更新：${latestApp.name}` : undefined}>
+            {latestApp ? `最近更新：${latestApp.name}` : '启用云服务即可持久化业务数据'}
+          </p>
+          <button
+            type="button"
+            className={`apps-kpi-filter ${activeFilter === '已收藏' ? 'is-on' : ''}`}
+            aria-pressed={activeFilter === '已收藏'}
+            onClick={onToggleFavorite}
+          >
+            {activeFilter === '已收藏' ? '已收藏 ✓' : '只看收藏'}
+          </button>
+          {activeFilter === '已收藏' ? (
+            <button type="button" className="apps-kpi-clear" aria-label="清除筛选" onClick={onToggleFavorite}>✕</button>
+          ) : null}
+        </div>
       </article>
     </section>
   );

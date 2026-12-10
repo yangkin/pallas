@@ -111,8 +111,8 @@ public record ZhiyeProperties(
             @DefaultValue("262144") int cloudMaxRowBytes,
             /** 共享云服务单个字段值体积上限（字节，默认 128 KB） */
             @DefaultValue("131072") int cloudMaxFieldBytes,
-            /** 共享云服务单张数据表最大行数（默认 50,000 行） */
-            @DefaultValue("50000") long cloudMaxRowsPerTable,
+            /** 共享云服务单张数据表最大行数（默认 1,000,000 行） */
+            @DefaultValue("1000000") long cloudMaxRowsPerTable,
             /** 共享云服务单应用 Schema 默认磁盘占用上限（MB，默认 200 MB） */
             @DefaultValue("200") int cloudDefaultQuotaMb,
             /** 共享云服务单应用写入速率上限：每秒最大写次数（默认 30） */

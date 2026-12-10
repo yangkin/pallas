@@ -34,7 +34,7 @@ export function DataSourceDialog() {
     view.kind === 'catalog'
       ? '可调用 API'
       : view.kind === 'edit'
-        ? '编辑数据源'
+        ? view.source?.provider === 'agw' ? '数据源详情（AGW 只读）' : '编辑数据源'
         : view.kind === 'test'
           ? `试调用 · ${view.source.name}`
           : '企业数据源';
@@ -112,8 +112,8 @@ function SourceList({ onAddApi, onEdit, onTest }: { onAddApi: () => void; onEdit
               </button>
               {s.editable ? (
                 <>
-                  <button type="button" className="icon-button" aria-label={`编辑 ${s.name}`} onClick={() => onEdit(s)}>
-                    <Icon name="edit" />
+                  <button type="button" className="icon-button" aria-label={s.provider === 'agw' ? `查看 ${s.name}` : `编辑 ${s.name}`} onClick={() => onEdit(s)}>
+                    <Icon name={s.provider === 'agw' ? 'eye' : 'edit'} />
                   </button>
                   <button type="button" className="icon-button" aria-label={`删除 ${s.name}`} onClick={() => void remove(s)}>
                     <Icon name="trash" />
@@ -146,6 +146,8 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // AGW 来源的接口契约只能在 AGW 侧维护：Pallas 这里只读查看，不允许改接口信息
+  const readOnly = source?.provider === 'agw';
   const set = (p: Partial<DataSourceInput>) => setF((x) => ({ ...x, ...p }));
   const params = f.params as DataSourceParam[];
   const setParam = (i: number, p: Partial<DataSourceParam>) => set({ params: params.map((x, k) => (k === i ? { ...x, ...p } : x)) });
@@ -178,6 +180,7 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
         void save();
       }}
     >
+      <fieldset className="source-fields" disabled={readOnly}>
       <div className="source-grid">
         <label>
           <span className="field-label">名称</span>
@@ -198,7 +201,7 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
       </div>
       <label>
         <span className="field-label">说明（给 AI 看：数据是什么、什么时候用）</span>
-        <textarea className="field" rows={2} maxLength={500} value={f.description} placeholder="按产线和日期查询每小时的投入、产出和良率" onChange={(e) => set({ description: e.target.value })} />
+        <textarea className="field" rows={4} maxLength={2000} value={f.description} placeholder="给 AI 说明这个数据是什么、什么场景用、怎么传参；可写多行说明" onChange={(e) => set({ description: e.target.value })} />
       </label>
       <div className="source-grid source-grid-url">
         <label>
@@ -298,20 +301,23 @@ export function SourceForm({ source, onDone }: { source: DataSourceInfo | null; 
       {f.authType === 'agw_user' ? <small className="muted-note">发布站点按当前登录访问者的统一认证工号换取用户令牌（预览与试调按当前作者工号），由 AGW 与下游接口按实际调用人校验权限。</small> : null}
       <label>
         <span className="field-label">返回示例（JSON，AI 据此写解析代码）</span>
-        <textarea className="field mono" rows={5} value={f.sample} placeholder='{"rows":[{"hour":8,"input":130,"output":120,"yield":0.92}]}' onChange={(e) => set({ sample: e.target.value })} />
+        <textarea className="field mono" rows={6} value={f.sample} placeholder='{"rows":[{"hour":8,"input":130,"output":120,"yield":0.92}]}' onChange={(e) => set({ sample: e.target.value })} />
       </label>
       {error ? (
         <p className="inline-error" role="alert">
           {error}
         </p>
       ) : null}
+      </fieldset>
       <div className="source-actions">
         <button type="button" className="subtle-button" onClick={() => onDone(null)}>
           返回
         </button>
-        <button type="submit" className="primary-button" disabled={busy}>
-          {busy ? '正在保存…' : source ? '保存' : '登记'}
-        </button>
+        {!readOnly ? (
+          <button type="submit" className="primary-button" disabled={busy}>
+            {busy ? '正在保存…' : source ? '保存' : '登记'}
+          </button>
+        ) : null}
       </div>
     </form>
   );
